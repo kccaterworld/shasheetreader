@@ -1,0 +1,42 @@
+[project]
+name = "shasheetreader"
+version = "0.1.0"
+description = "Turn choral sheet-music PDFs into per-voice rehearsal tracks."
+readme = "README.md"
+authors = [
+    { name = "Kemal", email = "kc@caterworld.xyz" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pillow>=12.3.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.17.0",
+]
+eval = [
+    "cairosvg>=2.9.1",
+    "mido>=1.3.3",
+    "music21>=10.5.0",
+    "pymupdf>=1.28.2",
+    "verovio>=6.3.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.format]
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

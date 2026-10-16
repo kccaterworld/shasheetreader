@@ -1,0 +1,130 @@
+"""Run OMR engines over a corpus of PDFs and record outputs, logs, runtime and peak memory.
+
+Every engine call runs in a systemd user scope with a hard memory cap, so a runaway engine
+is killed on its own instead of exhausting WSL memory.
+
+Layout written to <out>/<engine>/<score>/:
+  *.mxl, *.omr                 Audiveris export and book
+  <score>.collated.musicxml    export with parts re-linked across systems (what we score)
+  log.txt                      engine stdout/stderr
+  run.json                     exit code, wall time, peak RSS, pages, warnings, collation
+
+Usage: uv run --group eval python eval/run_engines.py [--corpus DIR] [--engines audiveris]
+                                                      [--out DIR] [--mem 2G]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import pymupdf
+
+from shasheetreader.omr.audiveris_collation import CollationError
+from shasheetreader.omr.audiveris_postprocess import postprocess
+
+ROOT = Path(__file__).resolve().parent.parent
+AUDIVERIS = ROOT / "tools/audiveris/opt/audiveris/bin/Audiveris"
+OCR_LANGS = "eng+deu+lat"
+
+
+def capped(cmd: list[str], mem: str, log: Path, cwd: Path) -> dict:
+    """Run cmd under a memory cap; return exit code, wall seconds and peak RSS in MB."""
+    timing = log.with_name(log.stem + ".time")
+    full = [
+        "systemd-run", "--user", "--scope", "--quiet",
+        "-p", f"MemoryMax={mem}", "-p", "MemorySwapMax=0",
+        "/usr/bin/time", "-f", "%e %M", "-o", str(timing),
+        *cmd,
+    ]  # fmt: skip
+    start = time.monotonic()
+    with log.open("ab") as fh:
+        code = subprocess.run(full, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd).returncode
+    wall = time.monotonic() - start
+    peak_mb = None
+    if timing.exists():
+        fields = timing.read_text().split()
+        if len(fields) >= 2 and fields[-1].isdigit():
+            peak_mb = int(fields[-1]) // 1024
+        timing.unlink()
+    return {"exit": code, "wall_s": round(wall, 1), "peak_mb": peak_mb, "oom": code in (137, 143)}
+
+
+def run_audiveris(pdf: Path, out: Path, mem: str) -> dict:
+    cmd = [
+        str(AUDIVERIS), "-batch", "-transcribe", "-export",
+        "-constant", f"org.audiveris.omr.text.Language.defaultSpecification={OCR_LANGS}",
+        "-output", str(out), "--", str(pdf.resolve()),
+    ]  # fmt: skip
+    res = capped(cmd, mem, out / "log.txt", out)
+    res["warnings"] = (out / "log.txt").read_text(errors="replace").count("WARN ")
+    mxl, omr = next(out.glob("*.mxl"), None), next(out.glob("*.omr"), None)
+    if mxl and omr:
+        res["collation"] = run_postprocess(mxl, omr, out / f"{pdf.stem}.collated.musicxml")
+    return res
+
+
+def run_postprocess(mxl: Path, omr: Path, dest: Path) -> str:
+    try:
+        r = postprocess(mxl, omr, dest)
+    except CollationError as exc:
+        return f"failed: {exc}"
+    return (
+        f"ok ({r.raw_parts}->{r.parts} parts, octave staves {r.octave_staves}, "
+        f"{r.notes_lowered} notes lowered)"
+    )
+
+
+def ground_truth_for(pdf: Path) -> Path | None:
+    """MusicXML next to the PDF, else LilyPond's MIDI.
+
+    MIDI is skipped when the .ly unfolds repeats, because the PDF writes them only once.
+    """
+    xml = pdf.with_suffix(".musicxml")
+    if xml.exists():
+        return xml
+    mid, ly = pdf.with_suffix(".mid"), pdf.with_suffix(".ly")
+    if mid.exists() and not (ly.exists() and "unfoldRepeats" in ly.read_text(errors="replace")):
+        return mid
+    return None
+
+
+# oemer 0.1.8 was evaluated and dropped (see RESULTS.md); add new candidate engines here.
+ENGINES = {"audiveris": run_audiveris}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--corpus", type=Path, default=ROOT / "eval/corpus")
+    ap.add_argument("--engines", nargs="+", choices=list(ENGINES), default=list(ENGINES))
+    ap.add_argument("--out", type=Path, default=ROOT / "eval/runs" / time.strftime("%Y%m%d-%H%M%S"))
+    ap.add_argument("--mem", default="2G", help="per-process memory cap (systemd MemoryMax)")
+    args = ap.parse_args()
+    # Engines run with cwd set to their output folder, so every path must be absolute.
+    corpus, run_dir = args.corpus.resolve(), args.out.resolve()
+
+    pdfs = sorted(corpus.rglob("*.pdf"))
+    print(f"{len(pdfs)} PDFs -> {run_dir}")
+    failures = 0
+    for engine in args.engines:
+        for pdf in pdfs:
+            # Mutopia files are all named score.pdf, so name runs by corpus path.
+            name = "-".join(pdf.relative_to(corpus).with_suffix("").parts[-3:])
+            out = run_dir / engine / name
+            out.mkdir(parents=True, exist_ok=True)
+            res = ENGINES[engine](pdf, out, args.mem)
+            gt = ground_truth_for(pdf)
+            res.update(pdf=str(pdf), ground_truth=str(gt) if gt else None,
+                       pages=pymupdf.open(pdf).page_count)  # fmt: skip
+            (out / "run.json").write_text(json.dumps(res, indent=2))
+            failures += res["exit"] != 0
+            print(f"{engine:9} {name:32} exit={res['exit']} {res['wall_s']}s {res['peak_mb']}MB")
+    if failures:
+        raise SystemExit(f"{failures} engine run(s) failed; see log.txt in each output folder")
+
+
+if __name__ == "__main__":
+    main()

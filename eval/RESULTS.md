@@ -1,0 +1,112 @@
+# OMR engine evaluation: results
+
+Run `full-1`, 2026-10-15. Corpus: 9 synthetic typeset PDFs (3 Bach chorales × open SATB / closed
+SATB / SATB + piano; 1–2 pages each), with exact MusicXML ground truth. Each engine call was capped
+at 2 GB of RAM. Engines: Audiveris 5.11.0 and oemer 0.1.8 (low-memory wrapper). Full tables are in
+`runs/full-1/report.md` (gitignored; regenerate with the commands in README.md).
+
+## Summary
+
+| | Audiveris (+ our part collation) | oemer |
+| --- | --- | --- |
+| Onset+pitch F1 | **0.987** | 0.077 |
+| Pitch-only F1 | **0.993** | 0.117 |
+| Duration accuracy (matched notes) | **0.999** | 0.909 |
+| Voice accuracy (matched notes) | **0.995** | 0.890 |
+| Lyric accuracy | **0.894** | 0 (no text recognition) |
+| Staves recovered | **all 9 files correct** | none: always 1–2 staves named "Piano" |
+| Staff labels read | yes (needed for piano detection) | no |
+| Mean time per page | **16.5 s** | 403 s |
+| Peak RAM | **1.3 GB** | 1.7 GB (only with our wrapper; >2 GB stock) |
+| Failures | 0 / 9 | 1 / 9 (bwv10_7_open, page 2) |
+
+## Decision
+
+**Use Audiveris.** Oemer flattens every score into a single "Piano" part, joining the staves into
+one long sequence, so it loses which staff and part each note belongs to. Voice extraction depends
+on exactly that information, and oemer is also about 25× slower.
+
+## Findings that shape the pipeline
+
+1. **Part collation is ours to do.** Audiveris links a staff on a later system to a part only when
+   the OCR'd names match exactly, so "S." never joins "Soprano" and the raw export gets twice as
+   many parts. Raw F1 on open/piano layouts was 0.25–0.6. `shasheetreader.omr.audiveris_collation`
+   re-links parts using the `.omr` book (system layouts plus fuzzy name/abbreviation matching).
+   With it, F1 is 0.95–1.00.
+2. **OCR languages must be installed** (eng/deu/lat here). Without them, Audiveris reads no labels
+   or lyrics at all.
+3. **Lyrics in closed score attach to the lower voice** (alto/bass). Normalization must give a
+   shared staff's lyrics to every voice singing at that onset.
+4. **Closed score sometimes gains a stray third voice** per staff. Voice separation must merge or
+   reassign these.
+5. **One closed-score file lost a measure** (bwv101_7_closed: 14 of 15). Still to investigate;
+   measure-duration validation should flag cases like this.
+
+## Real engravings: Mutopia corpus (run `mutopia-1`, Audiveris only)
+
+There are 14 free-licensed LilyPond-engraved choral scores from the Mutopia Project
+(`corpus/mutopia/<id>/`, licenses in each `meta.json`), fetched with `fetch_mutopia.py`. The ground
+truth is LilyPond's MIDI, which has no measures, voices or lyrics, so only whole-piece notes are scored:
+exact (onset, pitch) F1, plus pitch-sequence F1, which tolerates timing drift. Two pieces whose MIDI
+unfolds repeats (Psalm 23, Tantum ergo) are scored for crashes and structure only.
+
+After collation and the octave-clef fix (raw-export pitch-seq F1 in brackets where the clef fix changed it):
+
+| id | piece (layout) | onset+pitch F1 | pitch-seq F1 | bad measures* |
+| --- | --- | --- | --- | --- |
+| 1900 | Bach (SATB open, tenor 8vb) | 0.996 | 0.996 (0.721) | – |
+| 637 | Neumark (SATB closed) | 0.993 | 0.993 | 0/46 |
+| 985 | Bruch (SATB closed) | 0.289 | 0.968 | 9/28 |
+| 1828 | Spohr (TTBB) | 0.202 | 0.869 (0.500) | 5/30 |
+| 1704 | Schreck (SATB closed) | 0.808 | 0.808 | 2/42 |
+| 622 | Silcher (TTTB) | 0.544 | 0.789 (0.427) | – |
+| 1708 | Mozart (TTBB) | 0.644 | 0.766 (0.451) | – |
+| 1709 | Brahms (SATB closed) | 0.118 | 0.729 | 11/32 |
+| 621 | Reger (SATB closed) | 0.435 | 0.723 | 5/24 |
+| 1707 | Mendelssohn (SATB closed) | 0.183 | 0.549 | 19/56 |
+| 799 | Cornelius (TTBB) | 0.166 | 0.498 (0.071) | 5/46 |
+| 796 | Janequin (Renaissance, 20 pp) | 0.025 | 0.284 (0.249) | – |
+
+\* Inner measures whose voices don't fill the time signature in Audiveris's output (– = not computed).
+
+All 14 ran without crashing, at 18–250 s and at most 1.6 GB. After the collation fix, part
+collation succeeded on all 14 (Psalm 23: 19 raw parts → 5).
+
+What the failures come from:
+
+1. **Octave-treble (tenor) clefs are read as plain treble,** which put every tenor note +12 semitones
+   off. **Fixed** in `shasheetreader.omr.audiveris_clefs`. It measures how far ink extends below the
+   bottom staff line under each G clef in Audiveris's binarized page. Plain clefs reached at most
+   1.6 interlines, clefs with an "8" at least 2.44, so the threshold is 2.0. Detections are combined
+   by a per-staff majority vote across systems, and a "Tenor"/"T." label decides on its own. On
+   both corpora it found all 6 octave-clef staves on every system, with no false positives on 300+
+   plain treble clefs. Mutopia mean pitch-seq F1 went 0.60 → 0.75 and onset+pitch F1 0.34 → 0.45;
+   1900 (Bach, open SATB) went 0.72 → 0.996.
+2. **Rhythm misreads cause timing drift** (now the largest remaining error source). Pitches are mostly right (985 has a pitch-seq F1 of 0.97), but lost or added time
+   shifts every later onset. Misread measures strongly match measures whose contents don't fill
+   the time signature (0 bad measures in the 0.99 piece; 9–19 in the worst ones), so the planned
+   measure-duration validation is a good trigger for error reports.
+3. **No part names on most LilyPond scores** (Audiveris falls back to "Voice"). Classification
+   must work from layout and clefs when labels are missing.
+4. **Multiple verses of lyrics** are common, and the pipeline will need to handle them.
+5. **Early-music engraving** (Janequin) fails badly. That matches the spec's v1 scope, which leaves it out.
+6. **Collation had to align measures by number,** because Audiveris sometimes omits a measure from a part
+   instead of padding it.
+
+## Running oemer 0.1.8 (for any future re-test)
+
+- Use its own venv (its dependencies conflict with ours), pinning `onnxruntime==1.19.2` (newer versions
+  reject its model: "pads must not contain negative values") and `opencv-python<5` (OpenCV 5
+  changed the `HoughLinesP` output shape, which crashes `oemer.bbox.find_lines`).
+- Stock oemer needs more than 2 GB per page because it hard-codes inference `batch_size=16`. Calling
+  `oemer.ete.main()` after patching `ete.inference` to `batch_size=2`, and creating onnxruntime
+  sessions with `enable_cpu_mem_arena=False`, cut the peak to about 1.6 GB. Render DPI does not
+  matter: pages are resized to about 3.7 MP internally.
+
+## Caveats
+
+- Engraving coverage so far: Verovio (synthetic) and LilyPond (Mutopia). Sibelius, Finale,
+  MuseScore and Dorico PDFs, divisi, solos and tuplets are still untested. CPDL hosts many of
+  these but blocks automated downloads.
+- Audiveris is AGPL-3.0. Running it unmodified as a subprocess is fine. If we ever patch it (for
+  example, its part collation), the modified source must be offered to users of the web service.
