@@ -11,6 +11,7 @@ from pathlib import Path
 from statistics import mean
 
 from mxl_notes import compare, compare_events, extract_staves, midi_events, musicxml_events
+from run_engines import split_of
 
 COLUMNS = [
     "onset_pitch_f1", "pitch_only_f1", "pitch_seq_f1", "duration_acc", "voice_acc", "lyric_acc",
@@ -26,6 +27,7 @@ def score_one(run_dir: Path) -> dict:
     row = {"score": run_dir.name, **{k: run[k] for k in ("exit", "wall_s", "peak_mb", "pages")}}
     row["warnings"] = run.get("warnings")
     row["collation"] = run.get("collation")
+    row["pdf"] = run.get("pdf", "")
     if not outputs:
         row["error"] = "no MusicXML output"
         return row
@@ -75,6 +77,30 @@ def _fmt(v) -> str:
     return "–" if v is None else f"{v:.3f}" if isinstance(v, float) else str(v)
 
 
+def split_summary(results: dict[str, list[dict]]) -> list[str]:
+    lines = ["", "## Target metric by split (mean onset+pitch F1; goal >= 0.85)", ""]
+    lines += [
+        "| engine | split | scored | onset_pitch_f1 | pitch_seq_f1 | worst |",
+        "|---|---|---|---|---|---|",
+    ]
+    found = False
+    for engine, rows in results.items():
+        groups: dict[str, list[dict]] = {}
+        for r in rows:
+            s = split_of(r.get("pdf", ""))
+            if s and r.get("onset_pitch_f1") is not None:
+                groups.setdefault(s, []).append(r)
+        for s, rs in sorted(groups.items()):
+            found = True
+            worst = min(rs, key=lambda r: r["onset_pitch_f1"])
+            seq = [r["pitch_seq_f1"] for r in rs if r.get("pitch_seq_f1") is not None]
+            worst_label = f"{worst['score']} {worst['onset_pitch_f1']:.3f}"
+            cells = [engine, s, len(rs), mean(r["onset_pitch_f1"] for r in rs),
+                     mean(seq) if seq else None, worst_label]  # fmt: skip
+            lines.append("| " + " | ".join(_fmt(c) for c in cells) + " |")
+    return lines if found else []
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("run", type=Path)
@@ -99,6 +125,7 @@ def main() -> None:
         peak = max((r["peak_mb"] or 0 for r in rows), default=None)
         cells = [engine, len(ok), len(rows) - len(ok), *means, spp, peak]
         lines.append("| " + " | ".join(_fmt(c) for c in cells) + " |")
+    lines += split_summary(results)
     for engine, rows in results.items():
         lines += ["", f"## {engine}", ""]
         lines += ["| score | exit | s | MB | " + " | ".join(COLUMNS)

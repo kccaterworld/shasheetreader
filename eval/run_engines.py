@@ -53,13 +53,15 @@ def capped(cmd: list[str], mem: str, log: Path, cwd: Path) -> dict:
     return {"exit": code, "wall_s": round(wall, 1), "peak_mb": peak_mb, "oom": code in (137, 143)}
 
 
-def run_audiveris(pdf: Path, out: Path, mem: str) -> dict:
+def run_audiveris(pdf: Path, out: Path, mem: str, constants: list[str]) -> dict:
+    constants = [f"org.audiveris.omr.text.Language.defaultSpecification={OCR_LANGS}", *constants]
     cmd = [
         str(AUDIVERIS), "-batch", "-transcribe", "-export",
-        "-constant", f"org.audiveris.omr.text.Language.defaultSpecification={OCR_LANGS}",
+        *(arg for c in constants for arg in ("-constant", c)),
         "-output", str(out), "--", str(pdf.resolve()),
     ]  # fmt: skip
     res = capped(cmd, mem, out / "log.txt", out)
+    res["constants"] = constants
     res["warnings"] = (out / "log.txt").read_text(errors="replace").count("WARN ")
     mxl, omr = next(out.glob("*.mxl"), None), next(out.glob("*.omr"), None)
     if mxl and omr:
@@ -76,6 +78,16 @@ def run_postprocess(mxl: Path, omr: Path, dest: Path) -> str:
         f"ok ({r.raw_parts}->{r.parts} parts, octave staves {r.octave_staves}, "
         f"{r.notes_lowered} notes lowered)"
     )
+
+
+def split_of(pdf: Path | str) -> str | None:
+    """Corpus split ('dev', 'test', 'out_of_scope') from a split.json beside the piece folders."""
+    piece = Path(pdf).parent
+    split_file = piece.parent / "split.json"
+    if not split_file.exists() or not piece.name.isdigit():
+        return None
+    split = json.loads(split_file.read_text())
+    return next((k for k in ("dev", "test", "out_of_scope") if int(piece.name) in split[k]), None)
 
 
 def ground_truth_for(pdf: Path) -> Path | None:
@@ -102,11 +114,15 @@ def main() -> None:
     ap.add_argument("--engines", nargs="+", choices=list(ENGINES), default=list(ENGINES))
     ap.add_argument("--out", type=Path, default=ROOT / "eval/runs" / time.strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--mem", default="2G", help="per-process memory cap (systemd MemoryMax)")
+    ap.add_argument("--constant", action="append", default=[], metavar="KEY=VALUE",
+                    help="extra Audiveris -constant (repeatable)")  # fmt: skip
+    ap.add_argument("--split", choices=["dev", "test", "out_of_scope"],
+                    help="only PDFs in this corpus split")  # fmt: skip
     args = ap.parse_args()
     # Engines run with cwd set to their output folder, so every path must be absolute.
     corpus, run_dir = args.corpus.resolve(), args.out.resolve()
 
-    pdfs = sorted(corpus.rglob("*.pdf"))
+    pdfs = sorted(p for p in corpus.rglob("*.pdf") if not args.split or split_of(p) == args.split)
     print(f"{len(pdfs)} PDFs -> {run_dir}")
     failures = 0
     for engine in args.engines:
@@ -115,7 +131,7 @@ def main() -> None:
             name = "-".join(pdf.relative_to(corpus).with_suffix("").parts[-3:])
             out = run_dir / engine / name
             out.mkdir(parents=True, exist_ok=True)
-            res = ENGINES[engine](pdf, out, args.mem)
+            res = ENGINES[engine](pdf, out, args.mem, args.constant)
             gt = ground_truth_for(pdf)
             res.update(pdf=str(pdf), ground_truth=str(gt) if gt else None,
                        pages=pymupdf.open(pdf).page_count)  # fmt: skip
