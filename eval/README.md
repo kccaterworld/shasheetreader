@@ -41,6 +41,9 @@ uv run --group eval python eval/run_engines.py --mem 2G        # eval/runs/<time
 uv run --group eval python eval/score_runs.py eval/runs/<timestamp>
 ```
 
+After a run, add its timing row to the Performance table in the top-level README:
+`uv run --group eval python eval/perf_summary.py eval/runs/<timestamp>`.
+
 Every engine call runs in a `systemd-run --user --scope` with a hard memory cap. WSL here has about 7.7 GB,
 and an uncapped engine run once exhausted it and crashed the editor.
 
