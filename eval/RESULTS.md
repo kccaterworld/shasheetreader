@@ -144,6 +144,10 @@ measures were repaired. That warning does not predict accuracy — 1900 scores 1
 measures, while the worst piece (632, 0.293) has 3. Notes trimmed and engine export errors do
 track real breakage: only 1553 has them, and it is the one piece whose output is unusable.
 
+So `measure_duration_repaired` was made warning-only, and trimming an overfull measure became its
+own kind, `notes_discarded`, which is reportable. Re-counted over the same 14 pieces, 1 piece
+(1553) now sends a report instead of 12.
+
 ## Running oemer 0.1.8 (for any future re-test)
 
 - Use its own venv (its dependencies conflict with ours), pinning `onnxruntime==1.19.2` (newer versions

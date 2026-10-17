@@ -114,7 +114,7 @@ Implement the backend as independent stages with explicit inputs and outputs, ea
    - Normalize pitches, durations, onset times, ties, accidentals, key signatures, time signatures, tempo markings, and lyrics.
    - Keep part, staff, and voice identifiers separate.
    - Keep source identifiers and measure boundaries.
-   - Validate measure durations against time signatures. A mismatch is an auto-report trigger.
+   - Validate measure durations against time signatures. A mismatch is repaired and warned about; see §11.2 for why it is not a report trigger.
 
 4. **Part and staff classification (automatic)**
    - Identify vocal parts from explicit labels, instrument metadata, lyrics, staff grouping, and consistency across systems.
@@ -428,7 +428,9 @@ A report is sent when:
 
 - The user clicks **Report error**.
 - The backend or OMR engine crashes or fails.
-- An auto-detected issue occurs: unclassifiable staves, a measure-duration mismatch, or OMR engine warnings. Extend this list as implementation reveals new failure signatures.
+- An auto-detected issue occurs. The current list (`REPORTABLE` in `omr/base.py`; extend it as implementation reveals new failure signatures): unclassifiable staves, failed part collation, a missing clef, a repaired time signature, notes discarded from an overfull measure, and OMR engine export errors.
+
+A measure whose duration had to be **repaired** is warning-only, not a report trigger. Measured on the Mutopia test split, it fires on 11 of 14 pieces and carries no accuracy signal — the piece scoring F1 1.000 had 8 padded measures, the worst piece (0.293) had 3. Reporting it would mean emailing nearly every upload. Discarding notes from an overfull measure *is* reported, since data is lost.
 
 Low-confidence voice assignments are **not** reported; the user sees them as warnings.
 

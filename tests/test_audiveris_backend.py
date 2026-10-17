@@ -7,7 +7,8 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from shasheetreader.omr.audiveris import AudiverisBackend, inspect_pdf
+from shasheetreader.omr.audiveris import AudiverisBackend, _repair_warnings, inspect_pdf
+from shasheetreader.omr.audiveris_postprocess import PostprocessReport
 from shasheetreader.omr.base import (
     InvalidPdfError,
     OmrFailedError,
@@ -112,6 +113,28 @@ def test_exit_zero_without_output_is_a_failure(pdf, tmp_path):
     backend = AudiverisBackend(executable=fake_audiveris(tmp_path, "pass"))
     with pytest.raises(OmrFailedError):
         backend.recognize(pdf, tmp_path / "work")
+
+
+def _report(**kw) -> PostprocessReport:
+    base = dict(
+        raw_parts=4, parts=4, octave_staves=[], notes_lowered=0, time_signature_fixes=[],
+        rhythm_notes_fixed=0, measures_padded=0, notes_trimmed=0,
+    )  # fmt: skip
+    return PostprocessReport(**(base | kw))
+
+
+def test_padding_warns_but_does_not_report():
+    """Padding short measures is routine on real scores and does not predict accuracy."""
+    warnings = _repair_warnings(_report(measures_padded=8, rhythm_notes_fixed=3))
+    assert [w.kind for w in warnings] == [WarningKind.MEASURE_DURATION_REPAIRED]
+    assert not any(w.reportable for w in warnings)
+
+
+def test_discarded_notes_are_reported_separately():
+    warnings = _repair_warnings(_report(measures_padded=2, notes_trimmed=5))
+    kinds = [w.kind for w in warnings]
+    assert kinds == [WarningKind.MEASURE_DURATION_REPAIRED, WarningKind.NOTES_DISCARDED]
+    assert [w.reportable for w in warnings] == [False, True]
 
 
 def test_constants_and_prefix_are_passed(pdf, tmp_path):

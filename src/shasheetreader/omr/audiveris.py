@@ -107,13 +107,19 @@ def _repair_warnings(r: PostprocessReport) -> list[OmrWarning]:
                 f"{r.notes_lowered} notes lowered",
             )
         )
-    changed = r.rhythm_notes_fixed + r.measures_padded + r.notes_trimmed
-    if changed:
+    if r.rhythm_notes_fixed or r.measures_padded:
         out.append(
             OmrWarning(
                 WarningKind.MEASURE_DURATION_REPAIRED,
                 f"{r.rhythm_notes_fixed} note durations repaired, "
-                f"{r.measures_padded} measures padded, {r.notes_trimmed} notes trimmed",
+                f"{r.measures_padded} measures padded",
+            )
+        )
+    if r.notes_trimmed:
+        out.append(
+            OmrWarning(
+                WarningKind.NOTES_DISCARDED,
+                f"{r.notes_trimmed} notes dropped from overfull measures",
             )
         )
     return out

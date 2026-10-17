@@ -15,7 +15,8 @@ from typing import Protocol
 class WarningKind(StrEnum):
     MISSING_CLEF = "missing_clef"  # engine found no clef at a staff start
     TIME_SIGNATURE_REPAIRED = "time_signature_repaired"
-    MEASURE_DURATION_REPAIRED = "measure_duration_repaired"  # padded, trimmed or rhythm-fixed
+    MEASURE_DURATION_REPAIRED = "measure_duration_repaired"  # padded or rhythm-fixed
+    NOTES_DISCARDED = "notes_discarded"  # an overfull measure was trimmed: notes were thrown away
     OCTAVE_CLEF_APPLIED = "octave_clef_applied"
     COLLATION_FAILED = "collation_failed"  # parts could not be re-linked across systems
     ENGINE_EXPORT_ERROR = "engine_export_error"
@@ -24,10 +25,15 @@ class WarningKind(StrEnum):
 
 
 # Spec §11.2: these are auto-detected issues that send an error report.
+#
+# Repairing a measure's duration is deliberately absent. On the Mutopia test split it fires on 11
+# of 14 pieces and does not predict accuracy: the piece scoring 1.000 has 8 padded measures, while
+# the worst piece (F1 0.293) has 3. Padding a short measure is routine; discarding notes from an
+# overfull one is not, so NOTES_DISCARDED carries the signal instead. See eval/RESULTS.md.
 REPORTABLE = {
     WarningKind.MISSING_CLEF,
     WarningKind.TIME_SIGNATURE_REPAIRED,
-    WarningKind.MEASURE_DURATION_REPAIRED,
+    WarningKind.NOTES_DISCARDED,
     WarningKind.COLLATION_FAILED,
     WarningKind.ENGINE_EXPORT_ERROR,
 }
