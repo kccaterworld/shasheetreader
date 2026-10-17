@@ -93,6 +93,45 @@ What the failures come from:
 6. **Collation had to align measures by number,** because Audiveris sometimes omits a measure from a part
    instead of padding it.
 
+## Accuracy push to ≥ 85% exact onset+pitch F1 (2026-10-17)
+
+Corpus: all 38 single-file Mutopia choir pieces, with a deterministic split in
+`corpus/mutopia/split.json` (`sha1(id) % 3 == 0` → test). That gives 21 scorable dev pieces, 13
+scorable test pieces, and Janequin marked out of scope (early-music notation). The target metric is
+mean exact onset+pitch F1.
+
+| step | dev | test |
+| --- | --- | --- |
+| Baseline (300 DPI, collation + octave clefs) | 0.481 | 0.443 |
+| Render PDFs at 400 DPI (`ImageLoading.pdfResolution=400`) | 0.564 | – |
+| + repair misread time signatures (9/8 → 6/8) | 0.564 | – |
+| + pad short measures with invisible rests | 0.737 | – |
+| + shared-notehead dot repair | 0.759 | – |
+| + voice-rhythm repair from a complete partner voice, trim overfull measures | 0.818 | – |
+| + infer a missing time signature (missed common-time "C") | 0.832 | – |
+| + pad a short first measure unless every part treats it as a pickup | 0.866 | – |
+| + partner voices from other staves as a fallback | 0.871 | 0.777 |
+| + leave measures short in every part beside repeats/double bars alone | **0.890** | **0.855** |
+
+The synthetic corpus stayed at 0.987 throughout. `ClefBuilder.maxPartGap=1.2` fixed missed bass
+clefs at 300 DPI but added nothing at 400 DPI, so it isn't used.
+
+What the repairs do (all in `src/shasheetreader/omr/`, applied by `audiveris_postprocess.py`):
+a measure lasts as long as its time signature, so misreads stay inside the measure where they
+happen instead of shifting everything after it. Voices on a staff, and to a lesser degree across
+staves, share rhythm, so a voice that comes out too short or too long is repaired from a
+complete voice's note at the same onset.
+
+Honesty notes:
+
+- Five test pieces (621, 637, 985, 1707, 1900) were looked at during the earlier clef work,
+  though not their rhythm errors.
+- The last row's fix was prompted by a test piece (1900, whose repeat completion got padded). The
+  rule is generic and also raised dev from 0.871 to 0.890, but the test set is no longer fully
+  untouched. A fresh held-out set of non-LilyPond engravings is the next real check.
+- Still weak: 632 (0.29 on the test set, still unexplained) and 855 (0.68). On dev, 733 (0.68)
+  and 798 (0.56) remain low.
+
 ## Running oemer 0.1.8 (for any future re-test)
 
 - Use its own venv (its dependencies conflict with ours), pinning `onnxruntime==1.19.2` (newer versions
