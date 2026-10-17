@@ -55,3 +55,33 @@ def test_misread_time_signature_is_corrected_from_measure_contents():
 def test_time_signature_kept_when_measures_disagree():
     score = _part([[3], [3], [2], [1], [3], [3]], beats="3", beat_type="4")
     assert repair_time_signatures(score) == []
+
+
+def test_voice_that_lost_a_shared_dot_gets_partners_duration():
+    # 3/4, divisions=2. Voice 1: dotted quarter (3) + eighth + quarter = 6 (full).
+    # Voice 2 shares the first notehead but was read as a plain quarter (2): 5, one eighth short.
+    from shasheetreader.omr.shared_note_repair import repair_shared_notes
+
+    m = ET.fromstring(
+        """<measure number="2">
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>3</duration>
+          <voice>1</voice><type>quarter</type><dot/></note>
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration>
+          <voice>1</voice><type>eighth</type></note>
+        <note><pitch><step>F</step><octave>4</octave></pitch><duration>2</duration>
+          <voice>1</voice><type>quarter</type></note>
+        <backup><duration>6</duration></backup>
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration>
+          <voice>2</voice><type>quarter</type></note>
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration>
+          <voice>2</voice><type>eighth</type></note>
+        <note><pitch><step>B</step><octave>3</octave></pitch><duration>2</duration>
+          <voice>2</voice><type>quarter</type></note>
+        </measure>"""
+    )
+    score = _part([[6]], divisions=2)  # measure 1 carries divisions and the 3/4 time signature
+    score.find("part").append(m)
+    assert repair_shared_notes(score) == 1
+    shared = m.findall("note")[3]
+    assert shared.findtext("duration") == "3"
+    assert shared.find("dot") is not None

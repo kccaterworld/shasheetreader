@@ -1,4 +1,8 @@
-"""Fix known Audiveris export problems: collation, octave clefs, time signatures, short measures."""
+"""Fix known Audiveris export problems.
+
+Order: part collation, octave clefs, time signatures, shared-notehead durations, then padding
+of measures that are still short.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from shasheetreader.omr.audiveris_clefs import (
 )
 from shasheetreader.omr.audiveris_collation import collate, merge_parts, read_book_systems
 from shasheetreader.omr.measure_padding import pad_short_measures
+from shasheetreader.omr.shared_note_repair import repair_shared_notes
 from shasheetreader.omr.timesig_repair import TimeSigFix, repair_time_signatures
 
 
@@ -24,6 +29,7 @@ class PostprocessReport:
     octave_staves: list[tuple[int, int]]  # (part index, staff number) lowered an octave
     notes_lowered: int
     time_signature_fixes: list[TimeSigFix]
+    shared_notes_fixed: int
     measures_padded: int
 
 
@@ -42,6 +48,7 @@ def postprocess(mxl: Path, omr: Path, dest: Path) -> PostprocessReport:
     staves = octave_staves(find_clef_sightings(omr), collate(systems), names)
     lowered = apply_octave_clefs(merged, staves)
     ts_fixes = repair_time_signatures(merged)
+    shared = repair_shared_notes(merged)
     padded = pad_short_measures(merged)  # after time-signature repair: it uses bar lengths
     ET.ElementTree(merged).write(dest, encoding="utf-8", xml_declaration=True)
     return PostprocessReport(
@@ -50,5 +57,6 @@ def postprocess(mxl: Path, omr: Path, dest: Path) -> PostprocessReport:
         octave_staves=sorted(staves),
         notes_lowered=lowered,
         time_signature_fixes=ts_fixes,
+        shared_notes_fixed=shared,
         measures_padded=padded,
     )
