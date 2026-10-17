@@ -1,7 +1,7 @@
 """Fix known Audiveris export problems.
 
-Order: part collation, octave clefs, time signatures, shared-notehead durations, then padding
-of measures that are still short.
+Order: part collation, octave clefs, time signatures, voice rhythms, then trimming
+and padding of measures that are still too long or short.
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ from shasheetreader.omr.audiveris_clefs import (
     octave_staves,
 )
 from shasheetreader.omr.audiveris_collation import collate, merge_parts, read_book_systems
-from shasheetreader.omr.measure_padding import pad_short_measures
-from shasheetreader.omr.shared_note_repair import repair_shared_notes
+from shasheetreader.omr.measure_padding import pad_short_measures, trim_overfull_measures
+from shasheetreader.omr.rhythm_repair import repair_voice_rhythms
 from shasheetreader.omr.timesig_repair import TimeSigFix, repair_time_signatures
 
 
@@ -29,8 +29,9 @@ class PostprocessReport:
     octave_staves: list[tuple[int, int]]  # (part index, staff number) lowered an octave
     notes_lowered: int
     time_signature_fixes: list[TimeSigFix]
-    shared_notes_fixed: int
+    rhythm_notes_fixed: int
     measures_padded: int
+    notes_trimmed: int
 
 
 def read_mxl(mxl: Path) -> ET.Element:
@@ -48,7 +49,8 @@ def postprocess(mxl: Path, omr: Path, dest: Path) -> PostprocessReport:
     staves = octave_staves(find_clef_sightings(omr), collate(systems), names)
     lowered = apply_octave_clefs(merged, staves)
     ts_fixes = repair_time_signatures(merged)
-    shared = repair_shared_notes(merged)
+    rhythm = repair_voice_rhythms(merged)
+    trimmed = trim_overfull_measures(merged)
     padded = pad_short_measures(merged)  # after time-signature repair: it uses bar lengths
     ET.ElementTree(merged).write(dest, encoding="utf-8", xml_declaration=True)
     return PostprocessReport(
@@ -57,6 +59,7 @@ def postprocess(mxl: Path, omr: Path, dest: Path) -> PostprocessReport:
         octave_staves=sorted(staves),
         notes_lowered=lowered,
         time_signature_fixes=ts_fixes,
-        shared_notes_fixed=shared,
+        rhythm_notes_fixed=rhythm,
         measures_padded=padded,
+        notes_trimmed=trimmed,
     )

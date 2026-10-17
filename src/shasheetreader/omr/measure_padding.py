@@ -56,3 +56,45 @@ def pad_short_measures(score: ET.Element) -> int:
                     ET.SubElement(rest, tag).text = value
             padded += 1
     return padded
+
+
+def trim_overfull_measures(score: ET.Element) -> int:
+    """Shorten a voice's last note where the voice runs past the bar line; return notes trimmed.
+
+    The counterpart of padding: an extra flag or dot misread earlier in the measure would
+    otherwise push every later measure late. Only the last note is shortened, and only when it
+    is longer than the excess, so no note is dropped.
+    """
+    from shasheetreader.omr.rhythm_repair import scan_notes
+
+    trimmed = 0
+    for part in score.findall("part"):
+        divisions, bar = 1, None
+        measures = part.findall("measure")
+        for i, m in enumerate(measures):
+            for d in m.iter("divisions"):
+                divisions = int(d.text)
+            for t in m.iter("time"):
+                beats, beat_type = t.findtext("beats"), t.findtext("beat-type")
+                if beats and beat_type and beats.isdigit() and beat_type.isdigit():
+                    bar = Fraction(int(beats) * 4, int(beat_type))
+            if bar is None or i == len(measures) - 1:
+                continue
+            limit = bar * divisions
+            if limit.denominator != 1:
+                continue
+            notes = scan_notes(m)
+            last: dict[str, object] = {}
+            for n in notes:
+                last[n.voice] = n
+            for n in last.values():
+                excess = n.onset + n.duration - int(limit)
+                if excess <= 0 or n.duration <= excess:
+                    continue
+                for el in (n.el, *n.chord_members):
+                    el.find("duration").text = str(n.duration - excess)
+                backup = next((el for el in list(m)[n.index + 1 :] if el.tag == "backup"), None)
+                if backup is not None:
+                    backup.find("duration").text = str(int(backup.findtext("duration")) - excess)
+                trimmed += 1
+    return trimmed

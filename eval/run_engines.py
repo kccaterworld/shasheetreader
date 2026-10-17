@@ -77,8 +77,8 @@ def run_postprocess(mxl: Path, omr: Path, dest: Path) -> str:
     ts = [f"m{f.measure} {f.old}->{f.new}" for f in r.time_signature_fixes]
     return (
         f"ok ({r.raw_parts}->{r.parts} parts, octave staves {r.octave_staves}, "
-        f"{r.notes_lowered} notes lowered, time sigs {ts}, {r.shared_notes_fixed} shared notes, "
-        f"{r.measures_padded} measures padded)"
+        f"{r.notes_lowered} notes lowered, time sigs {ts}, {r.rhythm_notes_fixed} rhythm fixes, "
+        f"{r.measures_padded} measures padded, {r.notes_trimmed} trimmed)"
     )
 
 

@@ -60,7 +60,7 @@ def test_time_signature_kept_when_measures_disagree():
 def test_voice_that_lost_a_shared_dot_gets_partners_duration():
     # 3/4, divisions=2. Voice 1: dotted quarter (3) + eighth + quarter = 6 (full).
     # Voice 2 shares the first notehead but was read as a plain quarter (2): 5, one eighth short.
-    from shasheetreader.omr.shared_note_repair import repair_shared_notes
+    from shasheetreader.omr.rhythm_repair import repair_voice_rhythms
 
     m = ET.fromstring(
         """<measure number="2">
@@ -81,7 +81,15 @@ def test_voice_that_lost_a_shared_dot_gets_partners_duration():
     )
     score = _part([[6]], divisions=2)  # measure 1 carries divisions and the 3/4 time signature
     score.find("part").append(m)
-    assert repair_shared_notes(score) == 1
+    assert repair_voice_rhythms(score) == 1
     shared = m.findall("note")[3]
     assert shared.findtext("duration") == "3"
     assert shared.find("dot") is not None
+
+
+def test_overfull_inner_measure_trims_last_note_to_the_bar_line():
+    from shasheetreader.omr.measure_padding import trim_overfull_measures
+
+    score = _part([[3], [2, 2], [3]])  # 3/4: middle measure runs one beat over
+    assert trim_overfull_measures(score) == 1
+    assert [_total(m) for m in score.findall("part/measure")] == [3, 3, 3]
