@@ -93,3 +93,12 @@ def test_overfull_inner_measure_trims_last_note_to_the_bar_line():
     score = _part([[3], [2, 2], [3]])  # 3/4: middle measure runs one beat over
     assert trim_overfull_measures(score) == 1
     assert [_total(m) for m in score.findall("part/measure")] == [3, 3, 3]
+
+
+def test_missing_time_signature_is_inferred_from_measures():
+    score = _part([[4]] * 6)
+    attrs = score.find(".//attributes")
+    attrs.remove(attrs.find("time"))
+    fixes = repair_time_signatures(score)
+    assert [(f.old, f.new) for f in fixes] == [("none", "4/4")]
+    assert [el.tag for el in attrs] == ["divisions", "time"]
