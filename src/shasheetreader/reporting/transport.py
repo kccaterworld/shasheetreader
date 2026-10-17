@@ -1,0 +1,45 @@
+"""The one place that talks to the network, so everything above it is testable without one.
+
+Brevo and Discord are plain JSON POSTs. Calls block, so run them off the event loop
+(`asyncio.to_thread`) when FastAPI sends a report.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True)
+class HttpResponse:
+    status: int
+    body: str
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+
+class Http(Protocol):
+    def post_json(self, url: str, payload: dict, headers: dict[str, str]) -> HttpResponse: ...
+
+
+class UrllibHttp:
+    def __init__(self, timeout_s: float = 30.0):
+        self.timeout_s = timeout_s
+
+    def post_json(self, url: str, payload: dict, headers: dict[str, str]) -> HttpResponse:
+        data = json.dumps(payload).encode()
+        request = urllib.request.Request(  # noqa: S310 - fixed https endpoints from config
+            url, data=data, headers={"Content-Type": "application/json", **headers}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                return HttpResponse(response.status, response.read().decode(errors="replace"))
+        except urllib.error.HTTPError as exc:
+            return HttpResponse(exc.code, exc.read().decode(errors="replace"))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return HttpResponse(0, f"{type(exc).__name__}: {exc}")

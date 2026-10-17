@@ -52,3 +52,25 @@ uv run ruff check && uv run ruff format --check
 
 Audiveris and its OCR languages go in `tools/` and `~/.config/AudiverisLtd/` (see
 [eval/README.md](eval/README.md)).
+
+### Error reporting
+
+When recognition loses data or crashes, the server emails the developer a zip (PDF, MusicXML,
+logs, `report.json`) via Brevo and pings a Discord webhook with metadata only. Everything is
+configured by environment variable; with no key and no recipient, reporting stays off and reports
+are only logged.
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `BREVO_API_KEY` | – | Brevo transactional-email key. Email is off without it. |
+| `REPORT_EMAIL_TO` | – | where reports go. Email is off without it. |
+| `REPORT_EMAIL_FROM` / `_NAME` | `reports@shasheetreader.invalid` | verified Brevo sender |
+| `DISCORD_WEBHOOK_URL` | – | metadata ping. Off without it. |
+| `REPORTS_PER_HOUR` | 50 | hard cap across all reports |
+| `REPORT_DEDUPE_HOURS` | 24 | same signature is sent once per window; user reports are exempt |
+| `REPORT_MAX_ATTACHMENT_MB` | 8 | over this, the report is sent without attachments |
+
+What triggers a report is deliberately narrow: notes discarded from an overfull measure, a failed
+part collation, a missing clef, a repaired time signature, an engine export error, or a crash —
+plus anything a user reports. Padded measures only warn; see spec §11.2 for the measurements
+behind that.
