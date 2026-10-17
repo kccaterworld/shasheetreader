@@ -102,3 +102,23 @@ def test_missing_time_signature_is_inferred_from_measures():
     fixes = repair_time_signatures(score)
     assert [(f.old, f.new) for f in fixes] == [("none", "4/4")]
     assert [el.tag for el in attrs] == ["divisions", "time"]
+
+
+def test_short_first_measure_is_padded_when_another_part_fills_it():
+    score = _part([[3], [3], [3]])
+    full_first = _part([[1, 1, 1], [3], [3]]).find("part")
+    full_first.set("id", "P2")
+    score.append(full_first)
+    short_first = _part([[1, 1], [3], [3]]).find("part")
+    short_first.set("id", "P3")
+    score.append(short_first)
+    assert pad_short_measures(score) == 1
+    assert _total(score.findall("part")[2].find("measure")) == 3
+
+
+def test_first_measure_short_everywhere_is_a_pickup():
+    score = _part([[1], [3], [3]])
+    other = _part([[1], [3], [3]]).find("part")
+    other.set("id", "P2")
+    score.append(other)
+    assert pad_short_measures(score) == 0

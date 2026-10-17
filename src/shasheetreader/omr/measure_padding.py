@@ -3,7 +3,8 @@
 A measure lasts as long as its time signature says, however much music was recognized in it.
 When OMR drops a note or a dot, the measure comes out short, and every later note would play
 early. Appending an invisible rest restores its length and keeps the error local.
-The first measure (possibly a pickup) and the last (possibly completing it) are left alone.
+The last measure (possibly completing a pickup) is left alone, and so is the first when it is
+short in every part (a pickup).
 """
 
 from __future__ import annotations
@@ -26,9 +27,28 @@ def _timing(m: ET.Element) -> tuple[int, int]:
     return pos, longest
 
 
+def _first_measure_is_pickup(score: ET.Element) -> bool:
+    """A short first measure is a pickup only if it is short in every part.
+
+    When one part fills it, the others merely lost notes and should be padded.
+    """
+    for part in score.findall("part"):
+        m = part.find("measure")
+        if m is None or m.get("implicit") == "yes":
+            return True
+        divisions = int(m.findtext(".//divisions") or 1)
+        beats, beat_type = m.findtext(".//time/beats"), m.findtext(".//time/beat-type")
+        if not (beats and beat_type and beats.isdigit() and beat_type.isdigit()):
+            return True
+        if _timing(m)[1] >= Fraction(int(beats) * 4, int(beat_type)) * divisions:
+            return False
+    return True
+
+
 def pad_short_measures(score: ET.Element) -> int:
     """Pad short inner measures in place; return how many were padded (summed over parts)."""
     padded = 0
+    pickup = _first_measure_is_pickup(score)
     for part in score.findall("part"):
         divisions, bar = 1, None  # bar length in quarters, from the current time signature
         measures = part.findall("measure")
@@ -39,7 +59,9 @@ def pad_short_measures(score: ET.Element) -> int:
                 beats, beat_type = t.findtext("beats"), t.findtext("beat-type")
                 if beats and beat_type and beats.isdigit() and beat_type.isdigit():
                     bar = Fraction(int(beats) * 4, int(beat_type))
-            if bar is None or i == 0 or i == len(measures) - 1 or m.get("implicit") == "yes":
+            if bar is None or (i == 0 and pickup) or i == len(measures) - 1:
+                continue
+            if i > 0 and m.get("implicit") == "yes":
                 continue
             end, longest = _timing(m)
             missing = bar * divisions - longest
