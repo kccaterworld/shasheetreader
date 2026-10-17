@@ -19,6 +19,7 @@ from statistics import median
 
 from music21 import converter, stream
 from mxl_notes import _frac, midi_events
+from run_engines import scored_outputs
 
 
 def describe(n) -> str:
@@ -40,7 +41,7 @@ def main() -> None:
     for onset, pitch, _ in gt:
         by_pitch[pitch].append(onset)
 
-    out = next(args.piece.glob("*.collated.musicxml"))
+    out = scored_outputs(args.piece)[0]
     score = converter.parse(str(out)).stripTies()
     drift: dict[int, list[Fraction]] = defaultdict(list)  # measure number -> offsets
     for part in score.parts:

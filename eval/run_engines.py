@@ -1,71 +1,60 @@
-"""Run OMR engines over a corpus of PDFs and record outputs, logs, runtime and peak memory.
+"""Run the OMR backend over a corpus of PDFs and record outputs, warnings, runtime and memory.
 
-Every engine call runs in a systemd user scope with a hard memory cap, so a runaway engine
-is killed on its own instead of exhausting WSL memory.
+The eval goes through the same AudiverisBackend the pipeline uses, so it measures what ships.
+Every engine call runs in a systemd user scope with a hard memory cap, so a runaway engine is
+killed on its own instead of exhausting WSL memory.
 
 Layout written to <out>/<engine>/<score>/:
   *.mxl, *.omr                 Audiveris export and book
-  <score>.collated.musicxml    export with parts re-linked across systems (what we score)
-  log.txt                      engine stdout/stderr
-  run.json                     exit code, wall time, peak RSS, pages, warnings, collation
+  <score>.corrected.musicxml   backend output after all repairs (what we score)
+  audiveris.log                engine stdout/stderr
+  run.json                     exit code, wall time, peak RSS, pages, warnings
 
-Usage: uv run --group eval python eval/run_engines.py [--corpus DIR] [--engines audiveris]
-                                                      [--out DIR] [--mem 2G]
+Usage: uv run --group eval python eval/run_engines.py [--corpus DIR] [--split dev]
+                                                      [--constant KEY=VALUE] [--out DIR] [--mem 2G]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import time
 from pathlib import Path
 
 import pymupdf
 
+from shasheetreader.omr.audiveris import DEFAULT_CONSTANTS, AudiverisBackend
 from shasheetreader.omr.audiveris_collation import CollationError
 from shasheetreader.omr.audiveris_postprocess import postprocess
+from shasheetreader.omr.base import OmrError
 
 ROOT = Path(__file__).resolve().parent.parent
-AUDIVERIS = ROOT / "tools/audiveris/opt/audiveris/bin/Audiveris"
-OCR_LANGS = "eng+deu+lat"
-
-
-def capped(cmd: list[str], mem: str, log: Path, cwd: Path) -> dict:
-    """Run cmd under a memory cap; return exit code, wall seconds and peak RSS in MB."""
-    timing = log.with_name(log.stem + ".time")
-    full = [
-        "systemd-run", "--user", "--scope", "--quiet",
-        "-p", f"MemoryMax={mem}", "-p", "MemorySwapMax=0",
-        "/usr/bin/time", "-f", "%e %M", "-o", str(timing),
-        *cmd,
-    ]  # fmt: skip
-    start = time.monotonic()
-    with log.open("ab") as fh:
-        code = subprocess.run(full, stdout=fh, stderr=subprocess.STDOUT, cwd=cwd).returncode
-    wall = time.monotonic() - start
-    peak_mb = None
-    if timing.exists():
-        fields = timing.read_text().split()
-        if len(fields) >= 2 and fields[-1].isdigit():
-            peak_mb = int(fields[-1]) // 1024
-        timing.unlink()
-    return {"exit": code, "wall_s": round(wall, 1), "peak_mb": peak_mb, "oom": code in (137, 143)}
 
 
 def run_audiveris(pdf: Path, out: Path, mem: str, constants: list[str]) -> dict:
-    constants = [f"org.audiveris.omr.text.Language.defaultSpecification={OCR_LANGS}", *constants]
-    cmd = [
-        str(AUDIVERIS), "-batch", "-transcribe", "-export",
-        *(arg for c in constants for arg in ("-constant", c)),
-        "-output", str(out), "--", str(pdf.resolve()),
+    timing = out / "time.txt"
+    prefix = [
+        "systemd-run", "--user", "--scope", "--quiet",
+        "-p", f"MemoryMax={mem}", "-p", "MemorySwapMax=0",
+        "/usr/bin/time", "-f", "%e %M", "-o", str(timing),
     ]  # fmt: skip
-    res = capped(cmd, mem, out / "log.txt", out)
-    res["constants"] = constants
-    res["warnings"] = (out / "log.txt").read_text(errors="replace").count("WARN ")
-    mxl, omr = next(out.glob("*.mxl"), None), next(out.glob("*.omr"), None)
-    if mxl and omr:
-        res["collation"] = run_postprocess(mxl, omr, out / f"{pdf.stem}.collated.musicxml")
+    settings = dict(DEFAULT_CONSTANTS) | dict(c.split("=", 1) for c in constants)
+    backend = AudiverisBackend(constants=settings, command_prefix=prefix, timeout_s=3600)
+    start = time.monotonic()
+    res: dict = {"constants": [f"{k}={v}" for k, v in settings.items()]}
+    try:
+        result = backend.recognize(pdf, out)
+        res.update(exit=0, warnings=len(result.warnings), needs_report=result.needs_report,
+                   collation="; ".join(f"{w.kind.value}: {w.message}" for w in result.warnings
+                                       if w.kind.value != "engine_warning"))  # fmt: skip
+    except OmrError as exc:
+        res.update(exit=1, error=f"{type(exc).__name__}: {exc.detail}")
+    res["wall_s"] = round(time.monotonic() - start, 1)
+    res["peak_mb"] = None
+    if timing.exists():
+        fields = timing.read_text().split()
+        if fields and fields[-1].isdigit():
+            res["peak_mb"] = int(fields[-1]) // 1024
     return res
 
 
@@ -80,6 +69,15 @@ def run_postprocess(mxl: Path, omr: Path, dest: Path) -> str:
         f"{r.notes_lowered} notes lowered, time sigs {ts}, {r.rhythm_notes_fixed} rhythm fixes, "
         f"{r.measures_padded} measures padded, {r.notes_trimmed} trimmed)"
     )
+
+
+def scored_outputs(piece_dir: Path) -> list[Path]:
+    """The MusicXML to score for a piece: backend output, else older runs' re-collated output,
+    else the raw engine export."""
+    for pattern in ("*.corrected.musicxml", "*.collated.musicxml"):
+        if found := sorted(piece_dir.glob(pattern)):
+            return found
+    return sorted(p for p in piece_dir.glob("*") if p.suffix in (".mxl", ".musicxml"))
 
 
 def split_of(pdf: Path | str) -> str | None:

@@ -9,7 +9,11 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "pillow>=12.3.0",
+    "pymupdf>=1.28.2",
 ]
+
+[project.scripts]
+shasheetreader-omr = "shasheetreader.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]

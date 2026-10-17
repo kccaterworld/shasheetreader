@@ -1013,6 +1013,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "pillow" },
+    { name = "pymupdf" },
 ]
 
 [package.dev-dependencies]
@@ -1029,7 +1030,10 @@ eval = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pillow", specifier = ">=12.3.0" }]
+requires-dist = [
+    { name = "pillow", specifier = ">=12.3.0" },
+    { name = "pymupdf", specifier = ">=1.28.2" },
+]
 
 [package.metadata.requires-dev]
 dev = [

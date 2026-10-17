@@ -18,7 +18,7 @@ from mxl_notes import (
     midi_events,
     musicxml_events,
 )
-from run_engines import split_of
+from run_engines import scored_outputs, split_of
 
 COLUMNS = [
     "onset_pitch_f1", "pitch_only_f1", "pitch_seq_f1", "duration_acc", "voice_acc", "lyric_acc",
@@ -28,10 +28,7 @@ DETAIL_COLUMNS = ["bad_measures", "staves", "measures", "voices", "names", "erro
 
 def score_one(run_dir: Path) -> dict:
     run = json.loads((run_dir / "run.json").read_text())
-    # Score our re-collated Audiveris output when present; it is what the pipeline will consume.
-    outputs = sorted(run_dir.glob("*.collated.musicxml")) or sorted(
-        p for p in run_dir.glob("*") if p.suffix in (".mxl", ".musicxml")
-    )
+    outputs = scored_outputs(run_dir)
     row = {"score": run_dir.name, **{k: run[k] for k in ("exit", "wall_s", "peak_mb", "pages")}}
     row["warnings"] = run.get("warnings")
     row["collation"] = run.get("collation")

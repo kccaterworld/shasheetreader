@@ -16,7 +16,7 @@ for d in sorted((run / "audiveris").iterdir()):
     if not (mxl and omr and (d / "run.json").exists()):
         continue
     info = json.loads((d / "run.json").read_text())
-    info["collation"] = run_postprocess(mxl, omr, d / f"{mxl.stem}.collated.musicxml")
+    info["collation"] = run_postprocess(mxl, omr, d / f"{mxl.stem}.corrected.musicxml")
     (d / "run.json").write_text(json.dumps(info, indent=2))
     print(d.name, info["collation"])
 subprocess.run([sys.executable, str(Path(__file__).with_name("score_runs.py")), str(run)],

@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 
 from mxl_notes import midi_events, musicxml_events
-from run_engines import split_of
+from run_engines import scored_outputs, split_of
 
 
 def classify(ref, other) -> Counter:
@@ -54,7 +54,7 @@ def main() -> None:
         gt_path = info.get("ground_truth")
         if split_of(info["pdf"]) != args.split or not gt_path or not gt_path.endswith(".mid"):
             continue
-        outs = sorted(d.glob("*.collated.musicxml"))
+        outs = scored_outputs(d)
         if not outs:
             continue
         gt, out = midi_events(Path(gt_path)), musicxml_events(outs)
