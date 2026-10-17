@@ -73,6 +73,27 @@ def extract_staves(paths: list[Path]) -> list[Staff]:
     return staves
 
 
+def incomplete_measures(paths: list[Path]) -> tuple[int, int]:
+    """(inner measures with a voice that doesn't fill the time signature, inner measures).
+
+    First and last measures are skipped: pickups and final bars are legitimately short.
+    """
+    bad = total = 0
+    for path in paths:
+        for part in converter.parse(str(path)).parts:
+            measures = list(part.getElementsByClass(stream.Measure))
+            for m in measures[1:-1]:
+                ts = m.getContextByClass("TimeSignature")
+                if ts is None:
+                    continue
+                total += 1
+                bar = _frac(ts.barDuration.quarterLength)
+                voices = [v for v in (list(m.voices) or [m]) if v.notesAndRests]
+                if any(_frac(v.highestTime) != bar for v in voices):
+                    bad += 1
+    return bad, total
+
+
 # --- Whole-piece comparison, for ground truth that has no measures (MIDI) ---------------------
 
 Event = tuple[Fraction, int, Fraction]  # absolute onset (quarters), MIDI pitch, duration

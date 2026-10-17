@@ -10,12 +10,20 @@ import json
 from pathlib import Path
 from statistics import mean
 
-from mxl_notes import compare, compare_events, extract_staves, midi_events, musicxml_events
+from mxl_notes import (
+    compare,
+    compare_events,
+    extract_staves,
+    incomplete_measures,
+    midi_events,
+    musicxml_events,
+)
 from run_engines import split_of
 
 COLUMNS = [
     "onset_pitch_f1", "pitch_only_f1", "pitch_seq_f1", "duration_acc", "voice_acc", "lyric_acc",
 ]  # fmt: skip
+DETAIL_COLUMNS = ["bad_measures", "staves", "measures", "voices", "names", "error"]
 
 
 def score_one(run_dir: Path) -> dict:
@@ -61,7 +69,9 @@ def score_against_midi(gt: Path, outputs: list[Path]) -> dict:
     """MIDI has no measures, voices or lyrics: compare whole-piece note events only."""
     m = compare_events(midi_events(gt), musicxml_events(outputs))
     staves = extract_staves(outputs)
+    bad, total = incomplete_measures(outputs)
     return {
+        "bad_measures": f"{bad}/{total}",
         "onset_pitch_f1": m["onset_pitch"]["f1"],
         "pitch_seq_f1": m["pitch_sequence"]["f1"],
         "duration_acc": m["duration_acc"],
@@ -128,14 +138,10 @@ def main() -> None:
     lines += split_summary(results)
     for engine, rows in results.items():
         lines += ["", f"## {engine}", ""]
-        lines += ["| score | exit | s | MB | " + " | ".join(COLUMNS)
-                  + " | staves | measures | voices/staff | names | error |"]  # fmt: skip
-        lines += ["|" + "---|" * (len(COLUMNS) + 10)]
+        keys = ["score", "exit", "wall_s", "peak_mb", *COLUMNS, *DETAIL_COLUMNS]
+        lines += ["| " + " | ".join(keys) + " |", "|" + "---|" * len(keys)]
         for r in rows:
-            cells = [r["score"], r["exit"], r["wall_s"], r["peak_mb"],
-                     *(r.get(c) for c in COLUMNS), r.get("staves"), r.get("measures"),
-                     r.get("voices"), r.get("names"), r.get("error", "")]  # fmt: skip
-            lines.append("| " + " | ".join(_fmt(c) for c in cells) + " |")
+            lines.append("| " + " | ".join(_fmt(r.get(k, "")) for k in keys) + " |")
     (args.run / "report.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 
