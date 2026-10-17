@@ -74,9 +74,10 @@ def run_postprocess(mxl: Path, omr: Path, dest: Path) -> str:
         r = postprocess(mxl, omr, dest)
     except CollationError as exc:
         return f"failed: {exc}"
+    ts = [f"m{f.measure} {f.old}->{f.new}" for f in r.time_signature_fixes]
     return (
         f"ok ({r.raw_parts}->{r.parts} parts, octave staves {r.octave_staves}, "
-        f"{r.notes_lowered} notes lowered)"
+        f"{r.notes_lowered} notes lowered, time sigs {ts}, {r.measures_padded} measures padded)"
     )
 
 

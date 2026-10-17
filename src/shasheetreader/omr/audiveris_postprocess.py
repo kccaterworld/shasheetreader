@@ -1,4 +1,4 @@
-"""Fix known Audiveris export problems using its .omr book: part collation, then octave clefs."""
+"""Fix known Audiveris export problems: collation, octave clefs, time signatures, short measures."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from shasheetreader.omr.audiveris_clefs import (
     octave_staves,
 )
 from shasheetreader.omr.audiveris_collation import collate, merge_parts, read_book_systems
+from shasheetreader.omr.measure_padding import pad_short_measures
+from shasheetreader.omr.timesig_repair import TimeSigFix, repair_time_signatures
 
 
 @dataclass
@@ -21,6 +23,8 @@ class PostprocessReport:
     parts: int
     octave_staves: list[tuple[int, int]]  # (part index, staff number) lowered an octave
     notes_lowered: int
+    time_signature_fixes: list[TimeSigFix]
+    measures_padded: int
 
 
 def read_mxl(mxl: Path) -> ET.Element:
@@ -37,10 +41,14 @@ def postprocess(mxl: Path, omr: Path, dest: Path) -> PostprocessReport:
     names = {i: sp.findtext("part-name") or "" for i, sp in enumerate(merged.iter("score-part"))}
     staves = octave_staves(find_clef_sightings(omr), collate(systems), names)
     lowered = apply_octave_clefs(merged, staves)
+    ts_fixes = repair_time_signatures(merged)
+    padded = pad_short_measures(merged)  # after time-signature repair: it uses bar lengths
     ET.ElementTree(merged).write(dest, encoding="utf-8", xml_declaration=True)
     return PostprocessReport(
         raw_parts=len(score.findall("part")),
         parts=len(merged.findall("part")),
         octave_staves=sorted(staves),
         notes_lowered=lowered,
+        time_signature_fixes=ts_fixes,
+        measures_padded=padded,
     )

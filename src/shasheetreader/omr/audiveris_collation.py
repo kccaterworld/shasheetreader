@@ -144,7 +144,7 @@ def _carried_attributes(measures: list[ET.Element], upto: int) -> ET.Element | N
     return attrs
 
 
-def _measure_length(m: ET.Element) -> int:
+def measure_length(m: ET.Element) -> int:
     """Duration of a measure's content, in its own divisions."""
     pos = longest = 0
     for el in m:
@@ -176,7 +176,7 @@ def _rest_measure(master: list[ET.Element], idx: int) -> ET.Element:
         ET.SubElement(attrs, "divisions").text = divisions
     note = ET.SubElement(m, "note")
     ET.SubElement(note, "rest", measure="yes")
-    ET.SubElement(note, "duration").text = str(_measure_length(src))
+    ET.SubElement(note, "duration").text = str(measure_length(src))
     return m
 
 
