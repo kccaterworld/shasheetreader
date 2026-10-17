@@ -81,25 +81,67 @@ def _set_duration(note: ScannedNote, partner: ScannedNote) -> None:
             at += 1
 
 
+def _bar_states(part: ET.Element) -> list[tuple[ET.Element, int, int | None]]:
+    """(measure, divisions, bar length in divisions or None) for each measure of a part."""
+    divisions, bar, out = 1, None, []
+    for m in part.findall("measure"):
+        for d in m.iter("divisions"):
+            divisions = int(d.text)
+        for t in m.iter("time"):
+            beats, beat_type = t.findtext("beats"), t.findtext("beat-type")
+            if beats and beat_type and beats.isdigit() and beat_type.isdigit():
+                bar = Fraction(int(beats) * 4, int(beat_type))
+        length = bar * divisions if bar is not None else None
+        out.append((m, divisions, int(length) if length and length.denominator == 1 else None))
+    return out
+
+
+def _complete_notes(m: ET.Element, bar: int) -> list[ScannedNote]:
+    notes = scan_notes(m)
+    ends: dict[str, int] = {}
+    for n in notes:
+        ends[n.voice] = max(ends.get(n.voice, 0), n.onset + n.duration)
+    return [n for n in notes if ends[n.voice] == bar]
+
+
 def repair_voice_rhythms(score: ET.Element) -> int:
-    """Fix voices whose measure is too short or long; return the number of notes changed."""
+    """Fix voices whose measure is too short or long; return the number of notes changed.
+
+    Partners come from complete voices on the same staff first; failing that, from complete
+    voices in other parts at the same measure (choral voices across staves usually share
+    rhythm too).
+    """
+    parts = [_bar_states(p) for p in score.findall("part")]
     fixed = 0
-    for part in score.findall("part"):
-        divisions, bar = 1, None
-        for m in part.findall("measure"):
-            for d in m.iter("divisions"):
-                divisions = int(d.text)
-            for t in m.iter("time"):
-                beats, beat_type = t.findtext("beats"), t.findtext("beat-type")
-                if beats and beat_type and beats.isdigit() and beat_type.isdigit():
-                    bar = Fraction(int(beats) * 4, int(beat_type))
+    for states in parts:
+        for m, _, bar in states:
+            if bar is not None:
+                fixed += _repair_measure(m, bar)
+    for pi, states in enumerate(parts):
+        for i, (m, divisions, bar) in enumerate(states):
             if bar is None:
                 continue
-            fixed += _repair_measure(m, int(bar * divisions))
+            extra = []
+            for pj, other in enumerate(parts):
+                if pj == pi or i >= len(other) or other[i][2] is None:
+                    continue
+                om, odiv, obar = other[i]
+                for n in _complete_notes(om, obar):
+                    onset, dur = (
+                        Fraction(n.onset * divisions, odiv),
+                        Fraction(n.duration * divisions, odiv),
+                    )
+                    if onset.denominator == dur.denominator == 1:
+                        extra.append(
+                            ScannedNote(n.el, -1, "other", "other", int(onset), int(dur), n.pitch)
+                        )
+            if extra:
+                fixed += _repair_measure(m, bar, extra)
     return fixed
 
 
-def _repair_measure(m: ET.Element, bar: int) -> int:
+def _repair_measure(m: ET.Element, bar: int, extra: list[ScannedNote] = ()) -> int:
+    """Repair voices in one measure; `extra` holds complete-voice notes from other parts."""
     fixed = 0
     for _ in range(6):  # each pass fixes at most one note per voice; positions then shift
         notes = scan_notes(m)
@@ -107,25 +149,26 @@ def _repair_measure(m: ET.Element, bar: int) -> int:
         for n in notes:
             ends[n.voice] = max(ends.get(n.voice, 0), n.onset + n.duration)
         complete = {v for v, e in ends.items() if e == bar}
+        own = [o for o in notes if o.voice in complete]
         changed = False
         for voice, end in ends.items():
             delta = bar - end  # >0: voice too short, <0: too long
-            if delta == 0 or not complete:
+            if delta == 0:
                 continue
-            best = None
+            best = None  # (rank, note, partner); lower rank is better
             for n in (x for x in notes if x.voice == voice):
-                for o in notes:
-                    aligned = o.staff == n.staff and o.onset == n.onset
-                    if o.voice in complete and aligned and o.duration - n.duration == delta:
-                        same_pitch = n.pitch is not None and o.pitch == n.pitch
-                        # Prefer the shared-notehead case, then the earliest note.
-                        if best is None or (same_pitch and not best[2]):
-                            best = (n, o, same_pitch)
-                if best and best[2]:
-                    break
+                for rank_base, pool, same_staff in ((0, own, True), (2, extra, False)):
+                    for o in pool:
+                        aligned = o.onset == n.onset and (not same_staff or o.staff == n.staff)
+                        if aligned and o.duration - n.duration == delta:
+                            # Prefer the shared-notehead case, then this staff, then earliest.
+                            same_pitch = n.pitch is not None and o.pitch == n.pitch
+                            rank = rank_base + (0 if same_pitch else 1)
+                            if best is None or rank < best[0]:
+                                best = (rank, n, o)
             if best is None:
                 continue
-            n, partner, _ = best
+            _, n, partner = best
             _set_duration(n, partner)
             # Later voices in this measure start after a <backup>; keep them aligned.
             backup = next((el for el in list(m)[n.index + 1 :] if el.tag == "backup"), None)
