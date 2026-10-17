@@ -3,8 +3,8 @@
 A measure lasts as long as its time signature says, however much music was recognized in it.
 When OMR drops a note or a dot, the measure comes out short, and every later note would play
 early. Appending an invisible rest restores its length and keeps the error local.
-The last measure (possibly completing a pickup) is left alone, and so is the first when it is
-short in every part (a pickup).
+Measures that are short in every part at the start, the end, or beside a repeat sign or double
+bar are written short on purpose (pickups and their completions) and are left alone.
 """
 
 from __future__ import annotations
@@ -27,41 +27,58 @@ def _timing(m: ET.Element) -> tuple[int, int]:
     return pos, longest
 
 
-def _first_measure_is_pickup(score: ET.Element) -> bool:
-    """A short first measure is a pickup only if it is short in every part.
+def _bar_states(part: ET.Element) -> list[tuple[ET.Element, int, Fraction | None]]:
+    """(measure, divisions, bar length in quarters or None) for each measure of a part."""
+    divisions, bar, out = 1, None, []
+    for m in part.findall("measure"):
+        for d in m.iter("divisions"):
+            divisions = int(d.text)
+        for t in m.iter("time"):
+            beats, beat_type = t.findtext("beats"), t.findtext("beat-type")
+            if beats and beat_type and beats.isdigit() and beat_type.isdigit():
+                bar = Fraction(int(beats) * 4, int(beat_type))
+        out.append((m, divisions, bar))
+    return out
 
-    When one part fills it, the others merely lost notes and should be padded.
-    """
-    for part in score.findall("part"):
-        m = part.find("measure")
-        if m is None or m.get("implicit") == "yes":
+
+def _at_section_boundary(m: ET.Element, following: ET.Element | None) -> bool:
+    """Repeat signs or double bars around a measure, where partial measures are written."""
+    for bl in m.findall("barline"):
+        if bl.get("location", "right") == "right" and (
+            bl.find("repeat") is not None
+            or bl.findtext("bar-style") in ("light-heavy", "light-light")
+        ):
             return True
-        divisions = int(m.findtext(".//divisions") or 1)
-        beats, beat_type = m.findtext(".//time/beats"), m.findtext(".//time/beat-type")
-        if not (beats and beat_type and beats.isdigit() and beat_type.isdigit()):
-            return True
-        if _timing(m)[1] >= Fraction(int(beats) * 4, int(beat_type)) * divisions:
-            return False
-    return True
+    if following is not None:
+        for bl in following.findall("barline"):
+            if bl.get("location") == "left" and bl.find("repeat") is not None:
+                return True
+    return False
 
 
 def pad_short_measures(score: ET.Element) -> int:
-    """Pad short inner measures in place; return how many were padded (summed over parts)."""
+    """Pad short measures in place; return how many were padded (summed over parts).
+
+    A measure that is short in every part is written that way when it is the first (pickup),
+    the last, or next to a repeat sign or double bar (completing a pickup), and is left alone.
+    Otherwise a part that is short merely lost notes, and is padded.
+    """
+    parts = [_bar_states(p) for p in score.findall("part")]
+    n = min((len(states) for states in parts), default=0)
+
+    def fills(m: ET.Element, divisions: int, bar: Fraction | None) -> bool:
+        return bar is not None and _timing(m)[1] >= bar * divisions
+
+    # Does any part fill measure i? If so, a short part there lost notes.
+    filled = [any(fills(*states[i]) for states in parts) for i in range(n)]
     padded = 0
-    pickup = _first_measure_is_pickup(score)
-    for part in score.findall("part"):
-        divisions, bar = 1, None  # bar length in quarters, from the current time signature
-        measures = part.findall("measure")
-        for i, m in enumerate(measures):
-            for d in m.iter("divisions"):
-                divisions = int(d.text)
-            for t in m.iter("time"):
-                beats, beat_type = t.findtext("beats"), t.findtext("beat-type")
-                if beats and beat_type and beats.isdigit() and beat_type.isdigit():
-                    bar = Fraction(int(beats) * 4, int(beat_type))
-            if bar is None or (i == 0 and pickup) or i == len(measures) - 1:
+    for states in parts:
+        for i, (m, divisions, bar) in enumerate(states):
+            if bar is None or i >= n:
                 continue
-            if i > 0 and m.get("implicit") == "yes":
+            following = states[i + 1][0] if i + 1 < len(states) else None
+            intentional = i in (0, n - 1) or _at_section_boundary(m, following)
+            if not filled[i] and (intentional or m.get("implicit") == "yes"):
                 continue
             end, longest = _timing(m)
             missing = bar * divisions - longest

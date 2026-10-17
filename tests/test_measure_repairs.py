@@ -122,3 +122,11 @@ def test_first_measure_short_everywhere_is_a_pickup():
     other.set("id", "P2")
     score.append(other)
     assert pad_short_measures(score) == 0
+
+
+def test_measure_short_everywhere_before_a_repeat_is_left_alone():
+    score = _part([[1], [3], [2], [1, 2], [3]])  # pickup, full, completes pickup :|, ...
+    m3 = score.findall("part/measure")[2]
+    bl = ET.SubElement(m3, "barline", location="right")
+    ET.SubElement(bl, "repeat", direction="backward")
+    assert pad_short_measures(score) == 0
