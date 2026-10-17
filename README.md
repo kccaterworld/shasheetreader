@@ -31,6 +31,7 @@ repair step on Audiveris's output.
 
 | date | runs | Audiveris settings | pieces / pages | s/page (overall) | s/page (range) | 1-page PDF, median s | peak MB (median / max) | post-process, median s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-10-17 | test-backend (run via the pipeline's OMR backend) | pdfResolution=400 | 14 / 24 | 25.5 | 21.6–38.2 | 25.8 | 1122 / 1715 | 0.12 |
 | 2026-10-17 | dev-dpi400, test-dpi400 | pdfResolution=400 | 37 / 67 | 26.0 | 20.9–35.4 | 26.7 | 1164 / 1770 | 0.10 |
 | 2026-10-17 | mutopia-2 | defaults (300 DPI) | 38 / 87 | 14.7 | 11.3–24.1 | 18.1 | 1055 / 1716 | 0.08 |
 

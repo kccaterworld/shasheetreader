@@ -37,9 +37,29 @@ done
 
 ```bash
 uv run --group eval python eval/make_synthetic.py --count 3   # eval/corpus/synthetic/
+uv run --group eval python eval/fetch_mutopia.py --download    # eval/corpus/mutopia/
 uv run --group eval python eval/run_engines.py --mem 2G        # eval/runs/<timestamp>/
 uv run --group eval python eval/score_runs.py eval/runs/<timestamp>
 ```
+
+`run_engines.py` calls the same `AudiverisBackend` the web pipeline uses, so a run exercises the
+engine settings, the post-processing repairs and the warning list exactly as a real upload would.
+`--split dev|test` restricts the corpus, `--constant K=V` overrides an engine setting, and `--mem`
+sets the memory cap.
+
+Each piece gets a folder under `eval/runs/<id>/audiveris/<piece>/`:
+
+| file | what it is |
+| --- | --- |
+| `score.corrected.musicxml` | post-processed MusicXML — the only file scored |
+| `score.mxl` | Audiveris's raw export, before repairs |
+| `score.omr` | Audiveris book: staves, clefs, interline, binarized pages |
+| `audiveris.log` | engine stdout/stderr, parsed for warnings |
+| `run.json` | exit code, wall seconds, peak MB, pages, warnings, repair summary |
+
+Re-running the repairs on existing engine output takes seconds, no engine needed:
+`uv run --group eval python eval/repostprocess.py eval/runs/<id>` rewrites every
+`score.corrected.musicxml` in place, then score the run again.
 
 After a run, add its timing row to the Performance table in the top-level README:
 `uv run --group eval python eval/perf_summary.py eval/runs/<timestamp>`.
@@ -47,10 +67,22 @@ After a run, add its timing row to the Performance table in the top-level README
 Every engine call runs in a `systemd-run --user --scope` with a hard memory cap. WSL here has about 7.7 GB,
 and an uncapped engine run once exhausted it and crashed the editor.
 
+## Looking into a bad score
+
+```bash
+uv run --group eval python eval/error_breakdown.py eval/runs/<id> --split dev   # pitch/timing/missing
+uv run --group eval python eval/diagnose.py eval/runs/<id>/audiveris/<piece>    # where time drifts
+```
+
 ## Corpus
 
 - `corpus/synthetic/`: generated from music21's public-domain Bach chorales. Each chorale comes in
   three layouts (open SATB, closed SATB, SATB + piano), with exact ground truth. Regenerable, so not committed.
+- `corpus/mutopia/`: 38 LilyPond-engraved choral pieces from Mutopia (`fetch_mutopia.py`). Ground
+  truth is LilyPond's own MIDI, so scoring compares whole-piece note events, not measures or voices.
+  `split.json` fixes the dev/test split (`sha1(id) % 3 == 0` is test; never tune on test) and lists
+  pieces out of scope. Pieces whose `.ly` uses `unfoldRepeats` get no ground truth: their MIDI
+  plays repeats the engraving only marks.
 - `corpus/cpdl/`: CPDL scores downloaded by hand (PDF + MusicXML with the same stem). CPDL blocks
   automated downloads.
 - `corpus/user/`: the owner's own choir PDFs (gitignored). Engine metrics only, unless a

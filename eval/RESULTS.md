@@ -132,6 +132,18 @@ Honesty notes:
 - Still weak: 632 (0.29 on the test set, still unexplained) and 855 (0.68). On dev, 733 (0.68)
   and 798 (0.56) remain low.
 
+## Pipeline integration check (2026-10-17)
+
+`run_engines.py` now calls `AudiverisBackend` instead of invoking Audiveris itself, so the eval
+and the web pipeline share one code path. Re-running the held-out test split through the backend
+(`eval/runs/test-backend`) reproduced the earlier score exactly: 13 scored, mean onset+pitch F1
+0.855, pitch-sequence F1 0.939, worst 632 at 0.293 — identical to `test-dpi400`.
+
+Reporting, measured on that run: 12 of 14 pieces set `needs_report`, and 11 of them only because
+measures were repaired. That warning does not predict accuracy — 1900 scores 1.000 with 8 padded
+measures, while the worst piece (632, 0.293) has 3. Notes trimmed and engine export errors do
+track real breakage: only 1553 has them, and it is the one piece whose output is unusable.
+
 ## Running oemer 0.1.8 (for any future re-test)
 
 - Use its own venv (its dependencies conflict with ours), pinning `onnxruntime==1.19.2` (newer versions
