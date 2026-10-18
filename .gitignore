@@ -24,3 +24,6 @@ eval/corpus/synthetic/
 .DS_Store
 java/out/
 models/
+eval/corpus/mutopia-scan-*/
+eval/corpus/scans/*
+!eval/corpus/scans/README.md
