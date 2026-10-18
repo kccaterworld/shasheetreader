@@ -5,7 +5,8 @@ pixels it has, and accuracy depends on that resolution. A real upload arrives at
 scanner was set to, so the question is whether enlarging it first helps: interpolation adds no
 information, but glyphs become bigger relative to the engine's fixed pixel thresholds.
 
-Usage: uv run --group eval python eval/upscale_scans.py --corpus eval/corpus/mutopia-scan-medium
+Usage: uv run --group eval python eval/upscale_scans.py --dpi 400 \
+           --corpus eval/corpus/mutopia-scan-medium
 """
 
 from __future__ import annotations
@@ -22,32 +23,58 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def upscale_pdf(source: Path, dest: Path, factor: float, quality: int = 90) -> int:
+def page_image(doc: pymupdf.Document, page: pymupdf.Page) -> Image.Image:
+    """The page's own pixels.
+
+    `page.get_pixmap()` renders at 72 DPI by default, which *shrinks* a scan by a factor of four
+    and destroys it, so the embedded image is taken directly whenever there is exactly one.
+    """
+    images = page.get_images()
+    if len(images) == 1:
+        raw = doc.extract_image(images[0][0])
+        return Image.open(BytesIO(raw["image"]))
+    return _rendered(page, dpi=400)
+
+
+def _rendered(page: pymupdf.Page, dpi: int) -> Image.Image:
+    pixmap = page.get_pixmap(dpi=dpi)
+    return Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+
+
+def upscale_pdf(source: Path, dest: Path, dpi: int, quality: int = 90) -> tuple[int, str]:
+    """Re-encode every page's image at `dpi`. Returns the page count and the size change."""
     doc = pymupdf.open(source)
     out = pymupdf.open()
+    note = ""
     for page in doc:
-        pixmap = page.get_pixmap()  # the embedded image at its own resolution
-        image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
-        size = (round(image.width * factor), round(image.height * factor))
-        image = image.resize(size, Image.LANCZOS)
+        image = page_image(doc, page)
+        inches = page.rect.width / 72
+        target = (round(dpi * inches), round(dpi * inches * page.rect.height / page.rect.width))
+        if target[0] < image.width:
+            raise ValueError(
+                f"{source.name} page is already {image.width / inches:.0f} DPI; "
+                f"upscaling to {dpi} would shrink it"
+            )
+        note = f"{image.width}x{image.height} -> {target[0]}x{target[1]}"
+        image = image.convert("L").resize(target, Image.LANCZOS)
         buffer = BytesIO()
-        image.convert("L").save(buffer, format="JPEG", quality=quality)
+        image.save(buffer, format="JPEG", quality=quality)
         new_page = out.new_page(width=page.rect.width, height=page.rect.height)
         new_page.insert_image(new_page.rect, stream=buffer.getvalue())
     dest.parent.mkdir(parents=True, exist_ok=True)
     out.save(dest, deflate=True)
-    return doc.page_count
+    return doc.page_count, note
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--corpus", type=Path, required=True)
     ap.add_argument("--out", type=Path)
-    ap.add_argument("--factor", type=float, default=400 / 300, help="300 DPI -> 400 DPI by default")
+    ap.add_argument("--dpi", type=int, default=400, help="resolution to enlarge pages to")
     ap.add_argument("--split", choices=["dev", "test"])
     args = ap.parse_args()
 
-    out_root = args.out or args.corpus.with_name(f"{args.corpus.name}-up{args.factor:.2f}")
+    out_root = args.out or args.corpus.with_name(f"{args.corpus.name}-up{args.dpi}")
     split_file = args.corpus / "split.json"
     split = json.loads(split_file.read_text()) if split_file.exists() else {}
     wanted = set(split.get(args.split, [])) if args.split else None
@@ -61,12 +88,12 @@ def main() -> None:
         if wanted is not None and (not piece.isdigit() or int(piece) not in wanted):
             continue
         dest_dir = out_root / piece
-        pages = upscale_pdf(pdf, dest_dir / pdf.name, args.factor)
+        pages, note = upscale_pdf(pdf, dest_dir / pdf.name, args.dpi)
         for pattern in ("*.mid", "*.musicxml", "*.ly", "meta.json"):
             for found in pdf.parent.glob(pattern):
                 shutil.copy2(found, dest_dir / found.name)
         made += 1
-        print(f"{piece:8} {pages} page(s) x{args.factor:.2f}")
+        print(f"{piece:8} {pages} page(s)  {note}")
     print(f"\n{made} score(s) -> {out_root}")
 
 
