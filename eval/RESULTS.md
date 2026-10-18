@@ -224,13 +224,28 @@ can repair that.
 
 An ablation on the held-out split, same corpus, one factor removed at a time:
 
-| degradation | test F1 |
+| condition | test F1 |
 | --- | --- |
-| none (typeset vector PDF, 400 DPI) | 0.855 |
-| medium scan | 0.621 |
-| medium scan, page held perfectly straight | 0.616 |
+| none (typeset vector PDF, rendered at 400 DPI) | 0.855 |
+| perfect rasterization, 300 DPI, no damage | 0.767 |
+| medium scan damage, 400 DPI | 0.704 |
+| medium scan damage, 300 DPI | 0.621 |
+| medium scan damage, 300 DPI, page perfectly straight | 0.616 |
 
-Skew costs essentially nothing (0.005), so deskewing is **not** the scan fix it looked like.
+Three things follow.
+
+**Skew costs essentially nothing** (0.005), so deskewing is not the scan fix it appeared to be —
+which is worth knowing, because it is the first preprocessing step the spec lists for scans.
+
+**Resolution is the biggest single factor.** Rasterizing at 300 DPI with no damage at all already
+costs 0.088, and the same damage at 400 DPI instead of 300 recovers 0.083 of the loss. Audiveris
+renders a vector PDF at whatever DPI it is told, but an image PDF gives it only the pixels it has.
+
+**It is bimodal per piece, not a gradual blur.** Rasterized cleanly at 300 DPI, 11 of 13 pieces
+lose about 0.02 and two collapse: 1539 (0.885 -> 0.226) and 621 (0.918 -> 0.530). 621 then
+recovers to 0.921 with full scan damage at 400 DPI, while 1539 stays near 0.22 at every
+resolution tried, so its PDF rasterizes badly for some other reason. The octave-clef decision is
+identical across all four conditions for every piece, so these swings are engine-side, not ours.
 
 1708 keeps a large gap to its typeset 0.938: on the scan Audiveris emits export errors and finds
 32 measures instead of 38, which is an engine failure, not this heuristic.
