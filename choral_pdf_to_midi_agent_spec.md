@@ -473,7 +473,10 @@ Built now, targeting whichever engine wins the evaluation (Audiveris's trainable
 - **Synthetic data:** render choral MusicXML corpora (CPDL, OpenScore, etc.) to images with Verovio and/or MuseScore, with augmentation (fonts, spacing, noise), using the MusicXML as perfect labels.
 - **Hand-corrected error cases** from the diagnostics CLI.
 - **Existing OMR datasets** (check licenses before use).
-- Runs locally on the owner's NVIDIA GPU (WSL).
+- Runs locally. **Correction after implementation:** Audiveris 5.11 replaced DL4J with a small
+  pure-Java neural net, so retraining its classifier is a CPU job of a few seconds and the GPU is
+  not used. The owner's GPU would only matter if a deep-learning engine were trained instead
+  (a replacement for Audiveris, or a future segmentation model).
 - Promote a trained model only if it beats the current model on the held-out evaluation corpus.
 
 ---

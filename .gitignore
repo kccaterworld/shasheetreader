@@ -22,3 +22,5 @@ eval/corpus/synthetic/
 .vscode/
 .idea/
 .DS_Store
+java/out/
+models/

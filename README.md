@@ -96,3 +96,24 @@ shasheetreader-reports export-training out/              # manifest.jsonl for tr
 
 `replay` is the one that matters after a code change: it answers whether a given report would
 still happen today.
+
+### Training pipeline
+
+Audiveris 5.11 classifies symbols with a small neural net written in plain Java (`PoorManAlgebra`;
+no DL4J, **no GPU path**), so retraining is a few CPU seconds, not a GPU job. It only exposes
+training through its Swing Trainer window, so `java/org/audiveris/omr/classifier/HeadlessTrainer.java`
+starts that application and trains inside it — a display is required (WSLg provides one). Audiveris
+itself is unmodified; the driver is compiled separately against `audiveris.jar`.
+
+```bash
+shasheetreader-train status                    # which model Audiveris is using
+shasheetreader-train build eval/runs/<id>      # sample well-read books, merge into one repository
+shasheetreader-train run eval/runs/<id>        # build, train, re-score, promote only if better
+shasheetreader-train rollback                  # back to the model shipped with Audiveris
+```
+
+Two safeguards matter. **Labels come from Audiveris's own reading**, so only pieces scoring at
+least F1 0.98 in a scored eval run are sampled (`--min-f1`) — training on a misread symbol teaches
+the misreading. And a user model in `~/.config/AudiverisLtd/audiveris/train/` silently overrides
+the shipped one for *every* later run, including evaluations, so `run` archives the old model into
+`models/`, scores the candidate on the held-out split, and rolls back unless it wins by `--margin`.
