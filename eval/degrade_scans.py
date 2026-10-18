@@ -47,6 +47,12 @@ PROFILES = {
     "heavy": Profile(dpi=200, skew_deg=1.5, blur=0.9, noise=15, paper=228, jpeg_quality=55),
     # "medium" with the page held straight: isolates what skew alone costs.
     "medium-noskew": Profile(dpi=300, skew_deg=0.0, blur=0.6, noise=9, paper=240, jpeg_quality=70),
+    # Undamaged rasterizations: isolate what turning a vector PDF into pixels costs, by
+    # resolution. Audiveris renders a vector PDF at 400 DPI but can only use what an image has.
+    "clean300": Profile(dpi=300, skew_deg=0.0, blur=0.0, noise=0, paper=255, jpeg_quality=95),
+    "clean400": Profile(dpi=400, skew_deg=0.0, blur=0.0, noise=0, paper=255, jpeg_quality=95),
+    # A real scan done at a higher setting: the same damage, more pixels to carry it.
+    "medium400": Profile(dpi=400, skew_deg=0.8, blur=0.8, noise=9, paper=240, jpeg_quality=70),
 }
 
 

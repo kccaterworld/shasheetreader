@@ -204,6 +204,34 @@ produced a false positive, and none changed any typeset decision.
 Result: dev scans 0.768 -> **0.803**, with 622 going 0.398 -> 0.853 and 1708 0.233 -> 0.531.
 Typeset dev stayed at 0.890 and the held-out typeset test split at 0.855, both unchanged.
 
+### What the held-out split then exposed
+
+Running the degraded **test** split showed the dev fix had treated a symptom. Octave clefs there
+measured depths of 0.24-1.20 — below even a plain clef's 1.5, so the ink was not being found at
+all. A scanned staff line slopes: 34 px across the page at 0.72 degrees, or 1.6 interlines. The
+code took `max(y)` over the line's points — its lowest end, at the far side of the page — as the
+staff bottom, so the search began *below* the clef. `line_y_at` now interpolates the line's
+height at the clef's own x, and scan detection matches typeset on every piece checked
+(1539, 801, 1900, 1703, 621).
+
+That corrected the detection but moved the score little: held-out scans 0.582 -> 0.621, dev scans
+unchanged at 0.803, both typeset splits unchanged. The remaining damage is engine-level. On 1539,
+of the 142 notes at a correct onset only 48 have a correct pitch; the rest are off by one or two
+semitones, which is Audiveris reading note heads a step off their staff line. No post-processing
+can repair that.
+
+### What the damage actually is
+
+An ablation on the held-out split, same corpus, one factor removed at a time:
+
+| degradation | test F1 |
+| --- | --- |
+| none (typeset vector PDF, 400 DPI) | 0.855 |
+| medium scan | 0.621 |
+| medium scan, page held perfectly straight | 0.616 |
+
+Skew costs essentially nothing (0.005), so deskewing is **not** the scan fix it looked like.
+
 1708 keeps a large gap to its typeset 0.938: on the scan Audiveris emits export errors and finds
 32 measures instead of 38, which is an engine failure, not this heuristic.
 

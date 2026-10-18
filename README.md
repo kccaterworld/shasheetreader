@@ -18,6 +18,7 @@ Mean exact onset+pitch F1 against ground truth (goal: at least 0.85). Details an
 | Mutopia held-out test | 13 | 0.855 |
 | Synthetic (Verovio-engraved Bach chorales) | 9 | 0.987 |
 | Mutopia dev, degraded to scan quality | 21 | 0.803 |
+| Mutopia test, degraded to scan quality | 13 | 0.621 |
 
 ## Performance
 
