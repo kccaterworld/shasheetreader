@@ -33,6 +33,8 @@ repair step on Audiveris's output.
 
 | date | runs | Audiveris settings | pieces / pages | s/page (overall) | s/page (range) | 1-page PDF, median s | peak MB (median / max) | post-process, median s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-10-18 | test-scan-medium400 (scans at 400 DPI) | pdfResolution=400 | 14 / 24 | 30.7 | 25.8–42.0 | 30.0 | 1276 / 1866 | 0.11 |
+| 2026-10-18 | test-scan-medium (scans at 300 DPI) | pdfResolution=400 | 14 / 24 | 32.9 | 28.7–45.9 | 33.0 | 1364 / 1625 | 0.12 |
 | 2026-10-18 | dev-scan-medium (degraded scans) | pdfResolution=400 | 23 / 43 | 31.0 | 25.6–42.8 | 35.1 | 1379 / 1675 | 0.13 |
 | 2026-10-17 | test-backend (run via the pipeline's OMR backend) | pdfResolution=400 | 14 / 24 | 25.5 | 21.6–38.2 | 25.8 | 1122 / 1715 | 0.12 |
 | 2026-10-17 | dev-dpi400, test-dpi400 | pdfResolution=400 | 37 / 67 | 26.0 | 20.9–35.4 | 26.7 | 1164 / 1770 | 0.10 |
@@ -44,6 +46,12 @@ once deployed.
 
 400 DPI is the current setting. It costs about 75% more time per page than 300 DPI, but it is
 needed for accuracy: dev F1 rose from 0.48 to 0.56 before any repairs.
+
+Scans are different: a PDF of page images gives the engine only the pixels it already has, and
+that resolution is the single biggest factor in how well a scan reads. Scanning at 400 DPI scored
+0.704 on the held-out split against 0.621 at 300 DPI, and enlarging a 300 DPI scan afterwards does
+not recover it (0.596). **Advise users to scan at 400 DPI or more.** See
+[eval/RESULTS.md](eval/RESULTS.md) for the full ablation.
 
 ## Development
 

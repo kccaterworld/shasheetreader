@@ -231,6 +231,7 @@ An ablation on the held-out split, same corpus, one factor removed at a time:
 | medium scan damage, 400 DPI | 0.704 |
 | medium scan damage, 300 DPI | 0.621 |
 | medium scan damage, 300 DPI, page perfectly straight | 0.616 |
+| medium scan damage, 300 DPI, upscaled to 400 before OMR | 0.596 |
 
 Three things follow.
 
@@ -240,6 +241,20 @@ which is worth knowing, because it is the first preprocessing step the spec list
 **Resolution is the biggest single factor.** Rasterizing at 300 DPI with no damage at all already
 costs 0.088, and the same damage at 400 DPI instead of 300 recovers 0.083 of the loss. Audiveris
 renders a vector PDF at whatever DPI it is told, but an image PDF gives it only the pixels it has.
+
+**Resolution cannot be recovered after the fact.** Enlarging a 300 DPI scan to 400 DPI with
+Lanczos before OMR scores 0.596 — *worse* than leaving it at 300 (0.621), and well short of
+scanning at 400 in the first place (0.704). It is not uniformly bad: it helps 7 of 13 pieces, and
+621 jumps 0.556 -> 0.915, matching its native-400 score of 0.921. But two pieces collapse (637
+0.959 -> 0.347, 985 0.546 -> 0.357) because the re-encoded page loses a measure, and one missing
+measure shifts every onset after it, which onset+pitch F1 punishes completely. Their
+pitch-sequence F1 stays high, which is the signature of a shift rather than a misreading. So
+upscaling is not safe as an automatic pipeline step; the advice to users is to scan at 400 DPI.
+
+An earlier version of this experiment reported 0.154. That was a bug, not a result:
+`page.get_pixmap()` renders at 72 DPI by default, so the "upscaled" pages were 795x1123 instead of
+3307x4677. `upscale_scans.py` now reads the embedded image directly and refuses to produce
+something smaller than its input.
 
 **It is bimodal per piece, not a gradual blur.** Rasterized cleanly at 300 DPI, 11 of 13 pieces
 lose about 0.02 and two collapse: 1539 (0.885 -> 0.226) and 621 (0.918 -> 0.530). 621 then
