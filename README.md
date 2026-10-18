@@ -17,6 +17,7 @@ Mean exact onset+pitch F1 against ground truth (goal: at least 0.85). Details an
 | Mutopia dev (LilyPond engravings) | 21 | 0.890 |
 | Mutopia held-out test | 13 | 0.855 |
 | Synthetic (Verovio-engraved Bach chorales) | 9 | 0.987 |
+| Mutopia dev, degraded to scan quality | 21 | 0.768 |
 
 ## Performance
 
@@ -31,6 +32,7 @@ repair step on Audiveris's output.
 
 | date | runs | Audiveris settings | pieces / pages | s/page (overall) | s/page (range) | 1-page PDF, median s | peak MB (median / max) | post-process, median s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-10-18 | dev-scan-medium (degraded scans) | pdfResolution=400 | 23 / 43 | 31.0 | 25.6–42.8 | 35.1 | 1379 / 1675 | 0.13 |
 | 2026-10-17 | test-backend (run via the pipeline's OMR backend) | pdfResolution=400 | 14 / 24 | 25.5 | 21.6–38.2 | 25.8 | 1122 / 1715 | 0.12 |
 | 2026-10-17 | dev-dpi400, test-dpi400 | pdfResolution=400 | 37 / 67 | 26.0 | 20.9–35.4 | 26.7 | 1164 / 1770 | 0.10 |
 | 2026-10-17 | mutopia-2 | defaults (300 DPI) | 38 / 87 | 14.7 | 11.3–24.1 | 18.1 | 1055 / 1716 | 0.08 |

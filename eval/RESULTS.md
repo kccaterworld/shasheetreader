@@ -148,6 +148,40 @@ So `measure_duration_repaired` was made warning-only, and trimming an overfull m
 own kind, `notes_discarded`, which is reportable. Re-counted over the same 14 pieces, 1 piece
 (1553) now sends a report instead of 12.
 
+## Scanned scores: the degradation study (2026-10-18)
+
+Real scans have no ground truth, so `eval/degrade_scans.py` renders corpus PDFs to bitmaps and
+damages them like a photocopier (300 DPI, up to 0.8 degrees of skew, Gaussian blur, additive
+grain, off-white paper, JPEG 70) while keeping the LilyPond MIDI. The dev split, typeset against
+degraded:
+
+| | typeset | scanned (medium) |
+| --- | --- | --- |
+| mean onset+pitch F1 | 0.890 | **0.768** |
+| median change per piece | – | −0.033 |
+| notes exactly right | 91.9% | 77.5% |
+| wrong pitch | 5.2% | **15.4%** |
+| wrong timing | 2.5% | 3.4% |
+| missing | 0.4% | 3.7% |
+| time per page | 26.0 s | 31.0 s |
+
+The mean is misleading: **the median piece loses almost nothing (−0.033)**, and 16 of 21 stay
+within 0.09. The drop is carried by five pieces that collapse — 1708 (−0.704), 622 (−0.443),
+732 (−0.346), 1702 (−0.331), 986 (−0.282).
+
+Four of those five are the *same bug*: octave-treble clef detection fails on a degraded page.
+1708 lowers 190 notes when typeset and none when scanned; 622 lowers 100 and then none. Their
+errors are almost purely pitch (1708: 180 of 269 wrong notes; 622: 86 of 93), which is the
+signature of a tenor part left an octave high. `ink_depth_below` in `audiveris_clefs.py` measures
+ink under the bottom staff line, and scan grain plus skew defeats that measurement.
+
+So scan support is mostly not a general robustness problem at this quality level — it is one
+heuristic that needs to survive noise. Engine export errors also appear on scans (1708, 986) that
+were absent when typeset.
+
+Not yet measured: the `light` and `heavy` profiles, the test split, and real scans (no ground
+truth; use `eval/scan_report.py`).
+
 ## Training Audiveris's classifier (2026-10-18)
 
 Findings from building the training pipeline, since the spec assumed otherwise:
