@@ -102,6 +102,24 @@ def has_octave_eight(depth: float, mass: float) -> bool:
     return depth >= OCTAVE_DEPTH or (depth >= BORDERLINE_DEPTH and mass >= OCTAVE_MASS)
 
 
+def line_y_at(points: list[tuple[float, float]], x: float) -> float:
+    """Height of a staff line at one x, interpolating between the points Audiveris recorded.
+
+    A scanned page is never quite straight: a 0.7 degree skew moves a staff line by over an
+    interline across the page. Taking the line's lowest point as "the" bottom line then starts
+    the search below the clef entirely, and every clef reads as plain.
+    """
+    ordered = sorted(points)
+    if not ordered:
+        raise ValueError("staff line has no points")
+    if x <= ordered[0][0]:
+        return ordered[0][1]
+    for (x0, y0), (x1, y1) in zip(ordered, ordered[1:], strict=False):
+        if x <= x1:
+            return y0 if x1 == x0 else y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return ordered[-1][1]
+
+
 def find_clef_sightings(omr: Path) -> list[ClefSighting]:
     """Every plain G clef that starts a staff, per system, with whether an "8" hangs below it."""
     sightings = []
@@ -114,7 +132,7 @@ def find_clef_sightings(omr: Path) -> list[ClefSighting]:
             img = Image.open(io.BytesIO(z.read(f"sheet#{n}/BINARY.png"))).convert("L")
             interline = int(sheet_xml.find(".//scale/interline").get("main"))
             staff_pos: dict[str, tuple[int, int, int]] = {}
-            bottom_line: dict[str, int] = {}
+            bottom_line: dict[str, list[tuple[float, float]]] = {}
             n_systems = 0
             for s, system in enumerate(sheet_xml.iter("system")):
                 n_systems += 1
@@ -123,8 +141,10 @@ def find_clef_sightings(omr: Path) -> list[ClefSighting]:
                         staff_pos[staff.get("id")] = (system_index + s, p, k)
                         lines = staff.findall("lines/line")
                         if lines:
-                            ys = [float(pt.get("y")) for pt in lines[-1].findall("point")]
-                            bottom_line[staff.get("id")] = round(max(ys))
+                            bottom_line[staff.get("id")] = [
+                                (float(pt.get("x")), float(pt.get("y")))
+                                for pt in lines[-1].findall("point")
+                            ]
             # The leftmost clef on each staff is the system-start clef.
             first_clef: dict[str, ET.Element] = {}
             for clef in sheet_xml.iter("clef"):
@@ -140,8 +160,10 @@ def find_clef_sightings(omr: Path) -> list[ClefSighting]:
                     continue
                 b = clef.find("bounds")
                 bounds = tuple(int(b.get(k)) for k in ("x", "y", "w", "h"))
-                depth = ink_depth_below(img, bounds, bottom_line[st], interline)
-                mass = ink_mass_below(img, bounds, bottom_line[st], interline)
+                # Measure from the staff line where the clef actually sits, not where it ends.
+                line_y = round(line_y_at(bottom_line[st], bounds[0] + bounds[2] / 2))
+                depth = ink_depth_below(img, bounds, line_y, interline)
+                mass = ink_mass_below(img, bounds, line_y, interline)
                 sys_i, part_i, staff_i = staff_pos[st]
                 sightings.append(
                     ClefSighting(sys_i, part_i, staff_i, has_octave_eight(depth, mass))

@@ -45,6 +45,8 @@ PROFILES = {
     "medium": Profile(dpi=300, skew_deg=0.8, blur=0.6, noise=9, paper=240, jpeg_quality=70),
     # A phone photo or a third-generation copy.
     "heavy": Profile(dpi=200, skew_deg=1.5, blur=0.9, noise=15, paper=228, jpeg_quality=55),
+    # "medium" with the page held straight: isolates what skew alone costs.
+    "medium-noskew": Profile(dpi=300, skew_deg=0.0, blur=0.6, noise=9, paper=240, jpeg_quality=70),
 }
 
 

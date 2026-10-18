@@ -10,6 +10,7 @@ from shasheetreader.omr.audiveris_clefs import (
     ink_depth_below,
     ink_mass_below,
     is_tenor_name,
+    line_y_at,
     octave_staves,
 )
 
@@ -54,6 +55,21 @@ def test_mass_finds_the_eight_where_depth_is_blurred_away():
     clef = (40, 28, 20, 120)
     assert ink_mass_below(plain, clef, bottom, IL) == 0.0
     assert ink_mass_below(octave, clef, bottom, IL) > 0.02
+
+
+def test_line_height_follows_a_skewed_staff():
+    """A scanned staff line slopes; measuring from its lowest end starts below the clef."""
+    line = [(100.0, 500.0), (1100.0, 534.0)]  # 0.7 degrees over a page, as a scan produces
+    assert line_y_at(line, 100) == 500.0
+    assert line_y_at(line, 600) == pytest.approx(517.0)
+    assert line_y_at(line, 1100) == 534.0
+    assert line_y_at(line, 50) == 500.0  # clamped outside the recorded span
+    assert line_y_at(line, 2000) == 534.0
+    assert line_y_at([(5.0, 42.0)], 999) == 42.0
+
+
+def test_line_height_is_flat_for_a_typeset_staff():
+    assert line_y_at([(396.0, 511.5), (3140.0, 511.5)], 1000) == 511.5
 
 
 def test_borderline_depth_needs_ink_where_an_eight_would_be():
