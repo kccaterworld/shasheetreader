@@ -157,7 +157,7 @@ degraded:
 
 | | typeset | scanned (medium) |
 | --- | --- | --- |
-| mean onset+pitch F1 | 0.890 | **0.768** |
+| mean onset+pitch F1 | 0.890 | **0.768** (0.803 after the fix below) |
 | median change per piece | – | −0.033 |
 | notes exactly right | 91.9% | 77.5% |
 | wrong pitch | 5.2% | **15.4%** |
@@ -179,8 +179,36 @@ So scan support is mostly not a general robustness problem at this quality level
 heuristic that needs to survive noise. Engine export errors also appear on scans (1708, 986) that
 were absent when typeset.
 
-Not yet measured: the `light` and `heavy` profiles, the test split, and real scans (no ground
-truth; use `eval/scan_report.py`).
+### The fix: corroborate a borderline clef depth
+
+Measured over the dev split's 171 system-start G clefs:
+
+| | typeset | scanned |
+| --- | --- | --- |
+| plain clefs, 95th percentile depth | 1.57 | 1.64 |
+| octave clefs, median depth | 2.57 | 2.33 |
+| octave clefs, minimum depth | 1.52 | 1.60 |
+
+Scanning pulls genuine octave clefs to about 1.9 — under the 2.0 threshold — while plain clefs
+stay near 1.6, so the two classes nearly touch. Rather than simply lowering the threshold into
+that gap, a borderline depth (1.6–2.0) now has to be confirmed by ink *mass* in the band 1.75–2.9
+interlines below the staff, where a plain clef's tail cannot reach and lyrics are not yet. Blur
+moves ink about but does not delete it, so mass survives scanning better than following a
+connected trail downwards. Deep ink alone is still conclusive.
+
+Candidate rules, scored by whether the scan decision matches the typeset decision over 9 octave
+staves: the old rule missed 2, `depth >= 1.75` matched all 9, and the rule chosen (deep, **or**
+borderline with mass) matched all 9 as well while leaving the confident path untouched. No rule
+produced a false positive, and none changed any typeset decision.
+
+Result: dev scans 0.768 -> **0.803**, with 622 going 0.398 -> 0.853 and 1708 0.233 -> 0.531.
+Typeset dev stayed at 0.890 and the held-out typeset test split at 0.855, both unchanged.
+
+1708 keeps a large gap to its typeset 0.938: on the scan Audiveris emits export errors and finds
+32 measures instead of 38, which is an engine failure, not this heuristic.
+
+Not yet measured: the `light` and `heavy` profiles and real scans (no ground truth; use
+`eval/scan_report.py`).
 
 ## Training Audiveris's classifier (2026-10-18)
 

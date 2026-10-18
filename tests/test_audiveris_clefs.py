@@ -6,7 +6,9 @@ from PIL import Image, ImageDraw
 from shasheetreader.omr.audiveris_clefs import (
     ClefSighting,
     apply_octave_clefs,
+    has_octave_eight,
     ink_depth_below,
+    ink_mass_below,
     is_tenor_name,
     octave_staves,
 )
@@ -43,6 +45,22 @@ def test_lyrics_far_below_are_not_counted():
     img, bottom = _page_with_clef(tail_below=1.5, eight=False)
     ImageDraw.Draw(img).rectangle([40, bottom + 3 * IL, 60, bottom + 3 * IL + 8], fill=0)
     assert ink_depth_below(img, (40, 28, 20, 120), bottom, IL) < 2.0
+
+
+def test_mass_finds_the_eight_where_depth_is_blurred_away():
+    """Scanning softens the "8"'s edges, so the ink trail stops short of the 2.0 threshold."""
+    plain, bottom = _page_with_clef(tail_below=1.5, eight=False)
+    octave, _ = _page_with_clef(tail_below=1.5, eight=True)
+    clef = (40, 28, 20, 120)
+    assert ink_mass_below(plain, clef, bottom, IL) == 0.0
+    assert ink_mass_below(octave, clef, bottom, IL) > 0.02
+
+
+def test_borderline_depth_needs_ink_where_an_eight_would_be():
+    assert has_octave_eight(depth=2.5, mass=0.0)  # deep ink is conclusive on its own
+    assert has_octave_eight(depth=1.9, mass=0.05)  # blurred "8", confirmed by its ink
+    assert not has_octave_eight(depth=1.9, mass=0.0)  # a long tail and nothing under it
+    assert not has_octave_eight(depth=1.4, mass=0.9)  # ink below, but no "8" reaching up to it
 
 
 @pytest.mark.parametrize("name", ["Tenor", "T.", "T1", "Tenor I, II", "Ten. 2", "Tenöre", "T"])

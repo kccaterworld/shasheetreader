@@ -17,7 +17,7 @@ Mean exact onset+pitch F1 against ground truth (goal: at least 0.85). Details an
 | Mutopia dev (LilyPond engravings) | 21 | 0.890 |
 | Mutopia held-out test | 13 | 0.855 |
 | Synthetic (Verovio-engraved Bach chorales) | 9 | 0.987 |
-| Mutopia dev, degraded to scan quality | 21 | 0.768 |
+| Mutopia dev, degraded to scan quality | 21 | 0.803 |
 
 ## Performance
 
