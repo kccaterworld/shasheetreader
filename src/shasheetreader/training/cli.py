@@ -123,10 +123,32 @@ def _eval_score(corpus: Path, out: Path, split: str) -> float:
     return statistics.mean(scores) if scores else 0.0
 
 
+def _check_not_contaminated(sources: dict[str, Path], run: Path, split: str) -> None:
+    """Refuse to judge a model on pieces it was trained on."""
+    sys.path.insert(0, str(ROOT / "eval"))
+    from run_engines import split_of  # noqa: PLC0415 - eval harness is not an installed package
+
+    def piece_split(piece: str) -> str | None:
+        info = json.loads((run / "audiveris" / piece / "run.json").read_text())
+        return split_of(info["pdf"])
+
+    overlap = sorted(piece for piece in sources if piece_split(piece) == split)
+    if overlap:
+        raise ValueError(
+            f"{len(overlap)} harvested piece(s) are in the '{split}' split "
+            f"({', '.join(overlap[:4])}): train on dev and judge on test, or pass a different "
+            f"--split. A model judged on its own training data proves nothing."
+        )
+
+
 def cmd_run(args) -> int:
-    if cmd_build(args) != 0:
+    sources = harvest_run(args)
+    if not sources:
         return 1
+    _check_not_contaminated(sources, args.run, args.split)
     merged = args.out or args.run / "samples-merged.zip"
+    total = merge_repositories(sources, merged)
+    print(f"merged {len(sources)} book(s), {total} samples -> {merged}")
 
     print("\nscoring the current model on the held-out split ...")
     before = _eval_score(args.corpus, args.run.parent / f"{args.run.name}-before", args.split)

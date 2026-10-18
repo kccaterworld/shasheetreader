@@ -38,11 +38,14 @@ def harvest(book: Path, timeout_s: float = 900, command_prefix: list[str] | None
     executable = find_audiveris()
     # Audiveris runs with cwd set to the book folder, so the path it is given must be absolute.
     book = book.resolve()
+    samples = book.with_name(book.stem + SAMPLE_SUFFIX)
+    # Sampling appends to any repository already beside the book, so a second harvest would
+    # otherwise duplicate every symbol and weight those pieces more heavily in training.
+    samples.unlink(missing_ok=True)
     command = [*(command_prefix or []), str(executable), "-batch", "-sample", "--", str(book)]
     completed = subprocess.run(
         command, capture_output=True, text=True, timeout=timeout_s, cwd=book.parent
     )
-    samples = book.with_name(book.stem + SAMPLE_SUFFIX)
     if not samples.exists():
         tail = (completed.stderr or completed.stdout or "")[-500:]
         raise RuntimeError(f"no samples written for {book.name}: {tail}")

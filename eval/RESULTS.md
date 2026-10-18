@@ -148,6 +148,29 @@ So `measure_duration_repaired` was made warning-only, and trimming an overfull m
 own kind, `notes_discarded`, which is reportable. Re-counted over the same 14 pieces, 1 piece
 (1553) now sends a report instead of 12.
 
+## Training Audiveris's classifier (2026-10-18)
+
+Findings from building the training pipeline, since the spec assumed otherwise:
+
+- Audiveris 5.11 has **no DL4J and no GPU path**. Its shape classifier is a small neural net in
+  plain Java (`PoorManAlgebra`, `res/basic-classifier.zip` in the jar). Training 667 samples for
+  20 epochs takes about 4 seconds on CPU.
+- `-batch -sample <book.omr>` exports labelled symbols headless, as `<book>-samples.zip`. It
+  *appends* to any repository already beside the book, so harvesting must delete it first.
+- Training itself is not headless: `BasicClassifier.train()` plots progress through Audiveris's
+  Swing application, so a display is needed. `java/.../HeadlessTrainer.java` starts Audiveris's
+  own Trainer application and trains inside it; under WSL, WSLg supplies the display.
+- A trained model lands in `~/.config/AudiverisLtd/audiveris/train/basic-classifier.zip`, which
+  Audiveris silently prefers over the shipped one for **every** later run, evaluations included.
+  That is why `shasheetreader-train run` archives, measures and rolls back automatically.
+- The repository Audiveris trains on is larger than what we contribute: 124 harvested samples
+  became 667, the rest being its own font-generated samples.
+
+Scale, measured on the held-out run: only 2 of 14 pieces clear the F1 0.98 gate, giving 124
+samples. That is far too few to beat a model trained on Audiveris's full repository, so the first
+real candidate should come from the synthetic corpus, where pages score about 0.99 and can be
+generated in bulk.
+
 ## Running oemer 0.1.8 (for any future re-test)
 
 - Use its own venv (its dependencies conflict with ours), pinning `onnxruntime==1.19.2` (newer versions

@@ -6,6 +6,7 @@ cover the parts that decide *what* is learned and *which* model ends up installe
 
 import json
 import re
+import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -143,6 +144,27 @@ def test_install_samples(train_dir, tmp_path):
     repository = make_repository(tmp_path / "a.zip", {"score": "1"})
     installed = install_samples(repository)
     assert installed == train_dir / "samples.zip" and installed.exists()
+
+
+def test_harvest_clears_an_earlier_repository(tmp_path, monkeypatch):
+    """Sampling appends, so a repeat harvest would duplicate every symbol."""
+    from shasheetreader.training import samples as samples_module
+
+    book = tmp_path / "score.omr"
+    book.write_bytes(b"book")
+    stale = make_repository(tmp_path / "score-samples.zip", {"score": "1"})
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen["existed"] = stale.exists()
+        make_repository(stale, {"score": "1"})
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(samples_module, "find_audiveris", lambda: Path("/fake/audiveris"))
+    monkeypatch.setattr(samples_module.subprocess, "run", fake_run)
+    result = samples_module.harvest(book)
+    assert seen["existed"] is False  # the old repository was removed before sampling
+    assert result.count == 2
 
 
 def test_driver_source_matches_the_class_the_wrapper_runs():
