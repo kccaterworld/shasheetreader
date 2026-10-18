@@ -452,6 +452,8 @@ Use a stable, machine-parseable format (a fixed subject prefix such as `[choral-
 ## 12. Local Diagnostics CLI
 
 A CLI that the developer runs locally to understand failures and improve the system.
+Implemented as `shasheetreader-reports` (`src/shasheetreader/diagnostics/`); see the README
+for the commands and the environment variables.
 
 Capabilities:
 

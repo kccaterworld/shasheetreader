@@ -74,3 +74,25 @@ What triggers a report is deliberately narrow: notes discarded from an overfull 
 part collation, a missing clef, a repaired time signature, an engine export error, or a crash —
 plus anything a user reports. Padded measures only warn; see spec §11.2 for the measurements
 behind that.
+
+### Diagnostics CLI
+
+`shasheetreader-reports` runs locally and turns reports into fixes and test data. Reports live in
+`~/.shasheetreader/reports/` (override with `SHASHEETREADER_REPORTS`); mailbox credentials come
+from `IMAP_HOST`, `IMAP_USER`, `IMAP_PASSWORD` and `IMAP_FOLDER` and never leave the machine
+(for Gmail, use an app password).
+
+```bash
+shasheetreader-reports pull              # fetch new bundles over IMAP
+shasheetreader-reports list --stage omr  # newest first
+shasheetreader-reports stats             # cluster by signature: same signature = same bug
+shasheetreader-reports show <id>
+shasheetreader-reports replay <id>       # re-run today's code, diff the warnings
+shasheetreader-reports brief <id> --replay --out fix.md   # hand fix.md to a coding agent
+shasheetreader-reports promote <id> corrected.musicxml    # into eval/corpus/regression/
+shasheetreader-reports bench             # score the regression corpus via the eval harness
+shasheetreader-reports export-training out/              # manifest.jsonl for training
+```
+
+`replay` is the one that matters after a code change: it answers whether a given report would
+still happen today.
