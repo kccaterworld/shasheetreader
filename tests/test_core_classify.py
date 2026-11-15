@@ -42,6 +42,20 @@ def test_named_singers_win():
     assert all(p.confidence >= 0.9 for p in s.parts)
 
 
+def test_named_singers_without_lyrics_stay_singers():
+    """Hymns print the words once, under the soprano; the other named lines still sing."""
+    s = _score(
+        _part("P1", "Soprano", lyric="a"),
+        _part("P2", "Alto"),
+        _part("P3", "Tenor"),
+        _part("P4", "Bass"),
+        _part("P5", "", lyric="x"),  # a stray lyric on an unnamed staff is still not a singer
+    )
+    classify(s)
+    assert [p.kind for p in s.parts[:4]] == [PartKind.VOCAL] * 4
+    assert s.part("P5").kind is PartKind.ACCOMPANIMENT
+
+
 def test_piano_is_not_vocal():
     """A named piano was classified, so the all-vocal fallback must not promote it."""
     s = _score(_part("P1", "Piano", staves=2))

@@ -38,6 +38,7 @@ INSTRUMENT_WORDS = {
     "horn", "corno", "corni", "trompet", "tromba", "trombe", "trumpet", "trombone",
     "tromboni", "trombones", "tuba", "percussion", "timpani", "drums", "harpa", "harp",
 }  # fmt: skip
+NAMED_SINGER = 0.85  # confidence of a vocal name without lyrics; lyrics alone give 0.6
 # "S1", "A.II", "Ten.3", etc. — a vocal-section stub plus an index. "B2" also matches.
 _SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)$", re.IGNORECASE)
 
@@ -47,7 +48,9 @@ def classify(score: Score) -> None:
     for part in score.parts:
         _initial_class(part, score)
 
-    any_singer = any(p.kind is PartKind.VOCAL and (p.confidence or 0) >= 0.9 for p in score.parts)
+    # A vocal name is what makes a part a labelled singer; lyrics are often printed only under the
+    # top line of a hymn, so a named Alto without lyrics counts as much as a Soprano with them.
+    any_singer = any(_named_singer(p) for p in score.parts)
     if any_singer:
         # A score with named singers: a bare, instrument-named or unknown staff is accompaniment.
         for part in score.parts:
@@ -55,7 +58,7 @@ def classify(score: Score) -> None:
                 part.kind = PartKind.ACCOMPANIMENT
                 part.confidence = 0.65
                 part.evidence.append("the score has labelled singers, so this is not one")
-            elif part.kind is PartKind.VOCAL and (part.confidence or 0) < 0.9:
+            elif part.kind is PartKind.VOCAL and not _named_singer(part):
                 # A lyric-only guess next to named singers is almost certainly a lyric that got
                 # attached to an accompaniment staff by mistake.
                 part.kind = PartKind.ACCOMPANIMENT
@@ -74,6 +77,10 @@ def classify(score: Score) -> None:
             score.warnings.append("classification_fallback: unclassified parts treated as vocal")
         else:
             score.warnings.append("no_vocal_parts: every part is a named instrument")
+
+
+def _named_singer(part: Part) -> bool:
+    return part.kind is PartKind.VOCAL and (part.confidence or 0) >= NAMED_SINGER
 
 
 def _named_instrument(part: Part) -> bool:
@@ -104,7 +111,7 @@ def _initial_class(part: Part, score: Score) -> None:
     two_staves = len(part.staff_ids) >= 2
     if vocal_hit:
         part.kind = PartKind.VOCAL
-        part.confidence = 0.9 if has_lyrics else 0.85
+        part.confidence = 0.9 if has_lyrics else NAMED_SINGER
     elif has_lyrics and not two_staves:
         part.kind = PartKind.VOCAL
         part.confidence = 0.6  # lyrics alone are a weak signal; the second round may revisit
