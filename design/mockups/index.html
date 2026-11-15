@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Player mockups</title>
+<style>
+  :root { --bg: #f4f4f2; --card: #fff; --text: #1b1b1a; --muted: #6b6b66; --line: #e2e2dd; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #141413; --card: #1d1d1b; --text: #ecece8; --muted: #9a9a93; --line: #2c2c29; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 1320px; margin: 0 auto; padding: 40px 16px 64px; }
+  h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -.01em; }
+  .lead { color: var(--muted); margin: 0 0 28px; max-width: 70ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+  a.card { display: block; text-decoration: none; color: inherit; background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; overflow: hidden; transition: transform .15s, box-shadow .15s; }
+  a.card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px -14px rgba(0,0,0,.35); }
+  .frame { position: relative; aspect-ratio: 1440 / 900; overflow: hidden; border-bottom: 1px solid var(--line); background: #ddd; }
+  .frame iframe { position: absolute; top: 0; left: 0; width: 1440px; height: 900px; border: 0; pointer-events: none;
+    transform-origin: 0 0; }
+  .meta { padding: 14px 16px 16px; }
+  .meta h2 { margin: 0 0 2px; font-size: 18px; }
+  .meta p { margin: 0; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Player page: four styles</h1>
+  <p class="lead">The same player page — a real engraving of Bach's BWV 101.7, with the note counts, files and
+    warning the pipeline produces for it — in four looks. Click one to try it: play, mute, solo, change the tempo,
+    feature a voice, show the warned measures, open “Report a problem”. Each also works at phone width.</p>
+  <div class="grid">
+    <a class="card" href="nocturne.html"><div class="frame"><iframe src="nocturne.html#beat=9" loading="lazy" tabindex="-1" title="Nocturne preview"></iframe></div>
+      <div class="meta"><h2>Nocturne</h2><p>Concert hall at night: warm black, cream paper, gold.</p></div></a>
+    <a class="card" href="studio.html"><div class="frame"><iframe src="studio.html#beat=9" loading="lazy" tabindex="-1" title="Studio preview"></iframe></div>
+      <div class="meta"><h2>Studio</h2><p>A recording console: graphite, neon voices, channel strips.</p></div></a>
+    <a class="card" href="folio.html"><div class="frame"><iframe src="folio.html#beat=9" loading="lazy" tabindex="-1" title="Folio preview"></iframe></div>
+      <div class="meta"><h2>Folio</h2><p>Editorial print: paper, ink and one vermilion accent.</p></div></a>
+    <a class="card" href="chorus.html"><div class="frame"><iframe src="chorus.html#beat=9" loading="lazy" tabindex="-1" title="Chorus preview"></iframe></div>
+      <div class="meta"><h2>Chorus</h2><p>Bright and friendly: soft gradients, big touch targets.</p></div></a>
+  </div>
+</main>
+<script>
+  // Scale each 1440x900 preview to its card's width
+  const fit = () => document.querySelectorAll('.frame').forEach((f) => {
+    f.querySelector('iframe').style.transform = `scale(${f.clientWidth / 1440})`;
+  });
+  new ResizeObserver(fit).observe(document.body);
+  fit();
+</script>
+</body>
+</html>

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en" data-theme="{{THEME_KEY}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shasheetreader · {{THEME_NAME}}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="{{FONTS}}">
+<style>
+{{STYLE}}
+</style>
+</head>
+<body>
+<nav class="mock-switcher" aria-label="Mockups">
+  <span>Mockup · <b>{{THEME_NAME}}</b> — {{THEME_BLURB}}</span>
+  <span class="mock-links">{{SWITCHER}}</span>
+</nav>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="shasheetreader home">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="3" y="5" width="26" height="3.2" rx="1.6" fill="var(--v1)"/>
+        <rect x="3" y="11.3" width="26" height="3.2" rx="1.6" fill="var(--v2)"/>
+        <rect x="3" y="17.6" width="26" height="3.2" rx="1.6" fill="var(--v3)"/>
+        <rect x="3" y="23.9" width="26" height="3.2" rx="1.6" fill="var(--v4)"/>
+        <ellipse cx="12" cy="19" rx="5.6" ry="4.2" transform="rotate(-20 12 19)" fill="var(--mark-ink)"/>
+        <rect x="16.4" y="3" width="2.2" height="16" rx="1" fill="var(--mark-ink)"/>
+      </svg>
+      <span class="wordmark">shasheetreader</span>
+    </a>
+    <div class="piece">
+      <p class="eyebrow">Rehearsal tracks</p>
+      <h1>Nimm von uns, Herr, du treuer Gott</h1>
+      <p class="byline">Chorale BWV 101.7 · J. S. Bach</p>
+    </div>
+    <ul class="meta" aria-label="Score facts">
+      <li>4 voices</li><li>15 measures</li><li>4/4</li><li>1 flat</li>
+    </ul>
+    <div class="actions">
+      <button class="btn ghost" data-open-report>Report a problem</button>
+      <a class="btn primary" href="#" download title="{{FILE_STEM}}_all.zip">Download all</a>
+    </div>
+  </header>
+
+  <section class="score-panel" aria-label="Score">
+    <div class="panel-head">
+      <h2>Score</h2>
+      <div class="seg" role="group" aria-label="Order">
+        <button class="on" aria-pressed="true">Performed</button>
+        <button aria-pressed="false">As written</button>
+      </div>
+      <label class="switch"><input type="checkbox" checked data-colour><span>Colour voices</span></label>
+    </div>
+    <div class="score" data-scroll>
+      <div class="score-inner">
+        {{SCORE}}
+        <div class="flags" aria-hidden="true"></div>
+        <div class="cursor" aria-hidden="true"><span class="count"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="mixer" aria-label="Voices">
+    <div class="panel-head">
+      <h2>Voices</h2>
+      <p class="hint">The featured voice leads the practice mix.</p>
+    </div>
+    <div class="voices">{{VOICES}}
+    </div>
+  </aside>
+
+  <section class="warnings" aria-label="Warnings">
+    <div class="panel-head"><h2>Worth a listen</h2><span class="badge">2</span></div>
+    <ul>
+      <li class="warn" data-measures="4,5,9,10,14">
+        <span class="tag">Timing</span>
+        <p>Measures 4, 8 and 12 are split at the fermata and don't fill 4/4. Kept as written.</p>
+        <button class="link" data-show>Show in score</button>
+      </li>
+      <li class="warn info">
+        <span class="tag">Tempo</span>
+        <p>No tempo marking found, so playback starts at 100 BPM.</p>
+      </li>
+    </ul>
+    <p class="honesty">Recognition is automatic and can be wrong. Listen through once before you rehearse.</p>
+  </section>
+
+  <section class="downloads" aria-label="Downloads">
+    <div class="panel-head"><h2>Downloads</h2></div>
+    <a class="dl-all" href="#" download title="{{FILE_STEM}}_all.zip">
+      <span>Everything</span><small>8 MIDI files · zip</small>
+    </a>
+    <ul class="dl-list">{{DOWNLOADS}}
+    </ul>
+    <p class="fine">Practice mixes use the mixer settings above.</p>
+  </section>
+
+  <footer class="transport" aria-label="Playback">
+    <button class="play" data-play aria-label="Play">
+      <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
+      <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
+    </button>
+    <div class="timeline">
+      <span class="now" data-now>0:00</span>
+      <div class="scrub" data-scrub><div class="fill"></div></div>
+      <span class="total" data-total>0:29</span>
+    </div>
+    <div class="tempo">
+      <label for="tempo">Tempo <output data-bpm>100</output> <span>BPM</span></label>
+      <input id="tempo" type="range" min="40" max="180" value="100" data-tempo>
+    </div>
+    <div class="toggles">
+      <label class="switch"><input type="checkbox" data-metronome><span>Click</span></label>
+      <label class="switch"><input type="checkbox" checked data-countin><span>Count-in</span></label>
+      <span class="beat" data-beat aria-hidden="true"></span>
+    </div>
+  </footer>
+</div>
+
+<dialog class="report" data-report>
+  <form method="dialog" class="report-form">
+    <h2>Report a problem</h2>
+    <p class="lead">Tell us what sounds wrong. Every report helps fix the next score.</p>
+    <label>What's wrong? <span class="opt">(optional)</span>
+      <textarea rows="3" placeholder="e.g. the tenor is an octave too high from measure 6"></textarea>
+    </label>
+    <div class="row">
+      <label>Measure <input type="number" min="0" max="12" placeholder="any"></label>
+      <label>Voice
+        <select><option>Any</option><option>Soprano</option><option>Alto</option><option>Tenor</option><option>Bass</option></select>
+      </label>
+    </div>
+    <p class="notice" role="note">Including your PDF in the error report — it will be sent to the developer.</p>
+    <div class="buttons">
+      <button class="btn ghost" value="cancel">Cancel</button>
+      <button class="btn primary" value="send" data-send>Send report</button>
+    </div>
+    <p class="sent" hidden>Sent. Thank you — the developer gets your PDF and this score's data.</p>
+  </form>
+</dialog>
+
+<script>
+{{SCRIPT}}
+</script>
+</body>
+</html>
