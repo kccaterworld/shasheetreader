@@ -27,3 +27,5 @@ models/
 eval/corpus/mutopia-scan-*/
 eval/corpus/scans/*
 !eval/corpus/scans/README.md
+real-pdfs/
+eval/corpus/real/
