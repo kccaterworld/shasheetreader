@@ -25,10 +25,16 @@ from shasheetreader.core.model import (
     Staff,
 )
 
-ITALIAN_TEMPO = {
+# Tempo words to BPM (spec §5: a metronome mark wins, then a word, then 100). Choral editions
+# use German as often as Italian; modifiers ("sehr", "leicht", "ziemlich") are ignored.
+TEMPO_WORDS = {
     "grave": 40, "largo": 50, "lento": 55, "larghetto": 60, "adagio": 70,
     "andante": 76, "andantino": 80, "moderato": 100, "allegretto": 112,
     "allegro": 130, "vivace": 150, "presto": 170, "prestissimo": 200,
+    "langsam": 60, "getragen": 56, "gehalten": 66, "ruhig": 66, "innig": 66,
+    "mäßig": 92, "massig": 92, "maessig": 92, "bewegt": 112, "munter": 126, "frisch": 126,
+    "lebhaft": 132, "schnell": 152, "rasch": 152,
+    "slowly": 60, "slow": 60, "moderately": 96, "lively": 132, "fast": 150, "quickly": 150,
 }  # fmt: skip
 
 
@@ -242,6 +248,12 @@ def _normalize_part(
                 tempo = _find_tempo(child)
                 if tempo and score.tempo_source == "default":
                     score.tempo_bpm, score.tempo_source = tempo
+                jump = _jump(child)
+                if jump and not any(w.startswith("unexpanded_jump") for w in score.warnings):
+                    score.warnings.append(
+                        f"unexpanded_jump: '{jump}' in measure {measure.number} is not followed;"
+                        " that part plays in written order"
+                    )
 
     report.unresolved_ties += sum(1 for still_open in open_ties.values() if still_open)
 
@@ -349,6 +361,25 @@ def _apply_barlines(measure_el: ET.Element, measure: Measure) -> None:
             measure.endings = measure.endings + voltas
 
 
+_JUMP_WORDS = re.compile(
+    r"\b(d\.?\s?c\.?|d\.?\s?s\.?|da capo|dal segno|to coda|al fine)\b", re.IGNORECASE
+)
+
+
+def _jump(direction_el: ET.Element) -> str | None:
+    """D.C., D.S. and Coda marks, which `performance.expand` does not follow yet."""
+    sound = direction_el.find("sound")
+    if sound is not None:
+        for attr in ("dacapo", "dalsegno", "tocoda"):
+            if sound.get(attr):
+                return attr
+    for words in direction_el.findall("direction-type/words"):
+        match = _JUMP_WORDS.search(words.text or "")
+        if match:
+            return match.group(0)
+    return None
+
+
 def _find_tempo(direction_el: ET.Element) -> tuple[float, str] | None:
     """Prefer a metronome mark, else an Italian word (spec §5 timing)."""
     sound = direction_el.find("sound")
@@ -360,7 +391,10 @@ def _find_tempo(direction_el: ET.Element) -> tuple[float, str] | None:
         if per_minute:
             return float(per_minute), "metronome"
     for words_el in direction_el.findall("direction-type/words"):
-        word = (words_el.text or "").strip().lower()
-        if word in ITALIAN_TEMPO:
-            return float(ITALIAN_TEMPO[word]), f"italian:{word}"
+        tokens = re.findall(r"[^\W\d_]+", (words_el.text or "").lower())
+        if len(tokens) > 4:  # a long phrase is a lyric misread as a direction, not a tempo
+            continue
+        for token in tokens:
+            if token in TEMPO_WORDS:
+                return float(TEMPO_WORDS[token]), f"word:{token}"
     return None

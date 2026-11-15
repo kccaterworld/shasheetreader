@@ -5,6 +5,8 @@ import textwrap
 from fractions import Fraction
 from pathlib import Path
 
+import pytest
+
 from shasheetreader.core.normalize import normalize
 
 
@@ -304,7 +306,44 @@ def test_italian_tempo(tmp_path):
 </part>""",
     )
     score, _ = normalize(path)
-    assert score.tempo_bpm == 76.0 and score.tempo_source == "italian:andante"
+    assert score.tempo_bpm == 76.0 and score.tempo_source == "word:andante"
+
+
+@pytest.mark.parametrize("words,bpm", [
+    ("Adagio.", 70), ("Langsam", 60), ("Leicht bewegt", 112), ("Sehr mäßig", 92),
+])  # fmt: skip
+def test_tempo_words_with_modifiers_and_punctuation(tmp_path, words, bpm):
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    <direction><direction-type><words>{words}</words></direction-type></direction>
+    {_note("C", 4, 16)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert score.tempo_bpm == bpm
+
+
+def test_long_phrases_are_not_tempo_words(tmp_path):
+    """Lyrics Audiveris misfiles as directions must not set the tempo."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    <direction><direction-type><words>nur er qui cket mich langsam</words></direction-type>
+    </direction>
+    {_note("C", 4, 16)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert score.tempo_source == "default"
 
 
 def test_mxl_zip_is_read(tmp_path):

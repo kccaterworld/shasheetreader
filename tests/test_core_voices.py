@@ -64,7 +64,7 @@ def test_artifact_voice_is_absorbed_where_a_voice_is_silent():
     assert len(score.voices) == 2
     alto = score.voices[1]
     assert any(e.onset == 3 and e.pitch.name == "D4" for e in score.events_of(alto.voice_id))
-    assert any("separate voice" in w for w in alto.warnings)
+    assert any("separate voice" in n for n in alto.notes)
 
 
 def test_divisi_becomes_two_full_length_lines():

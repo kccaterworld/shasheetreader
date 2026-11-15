@@ -136,7 +136,8 @@ class Voice:
     method: str = ""  # how it was assigned, for the warning text and the diagnostics CLI
     confidence: float | None = None
     divisi_of: str | None = None  # "Soprano" when this is S1 or S2
-    warnings: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # shown to the user (spec §8.3)
+    notes: list[str] = field(default_factory=list)  # diagnostics only: logs, reports, CLI
 
 
 @dataclass

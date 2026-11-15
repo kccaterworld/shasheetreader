@@ -62,7 +62,7 @@ def assign_voices(score: Score) -> None:
                 warnings=list(line.warnings),
             )
             if absorbed.get(line.source_id):
-                voice.warnings.append(
+                voice.notes.append(
                     f"took {absorbed[line.source_id]} notes the engine left in a separate voice"
                 )
             voices.append(voice)
