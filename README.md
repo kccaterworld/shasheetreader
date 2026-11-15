@@ -4,8 +4,15 @@ Turns choral sheet-music PDFs into per-voice rehearsal tracks (isolated and part
 MIDI, plus in-browser playback). See [the spec](choral_pdf_to_midi_agent_spec.md) for the full
 design and [eval/README.md](eval/README.md) for the OMR evaluation setup.
 
-**Status:** Milestone 1 (OMR). Audiveris was chosen over oemer
-([eval/RESULTS.md](eval/RESULTS.md)), and post-processing repairs its common errors.
+**Status:** Milestones 1-3 done: OMR (Audiveris, with post-processing repairs), error reporting
+and diagnostics, and the musical core that turns recognized MusicXML into named rehearsal MIDI.
+Next is the web app (Milestone 4).
+
+```bash
+uv run shasheetreader score.pdf --out out/          # PDF -> one MIDI pair per voice + a zip
+uv run shasheetreader score.pdf --out out/ --written --tempo 84
+uv run shasheetreader score.musicxml --out out/     # skip OMR
+```
 
 ## Accuracy
 
@@ -19,6 +26,10 @@ Mean exact onset+pitch F1 against ground truth (goal: at least 0.85). Details an
 | Synthetic (Verovio-engraved Bach chorales) | 9 | 0.987 |
 | Mutopia dev, degraded to scan quality | 21 | 0.803 |
 | Mutopia test, degraded to scan quality | 13 | 0.621 |
+
+The downloadable MIDI files score the same as the recognized notes they come from (dev 0.908,
+test 0.847, from `eval/e2e_midi.py`), so the musical core — normalization, classification, voice
+separation, export — adds no measurable error of its own. Accuracy is limited by OMR.
 
 ## Performance
 

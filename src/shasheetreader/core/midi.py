@@ -12,6 +12,7 @@ represented exactly, which is a rounding error of about 1 ms at 100 BPM.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -45,8 +46,9 @@ def ticks(quarters: Fraction) -> int:
 
 
 def sanitize(name: str) -> str:
-    """A filesystem-safe fragment: letters, digits, dash, underscore."""
-    clean = re.sub(r"\s+", "_", (name or "").strip())
+    """A filesystem-safe fragment: letters, digits, dash, underscore. "schönes" -> "schones"."""
+    ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
+    clean = re.sub(r"\s+", "_", ascii_name.strip())
     clean = re.sub(r"[^A-Za-z0-9_\-]", "", clean)
     return clean or "untitled"
 

@@ -150,7 +150,7 @@ def test_ticks_rounding():
 
 
 def test_sanitize_handles_awkward_titles():
-    assert sanitize("Brich, o schönes Morgenlicht!") == "Brich_o_schnes_Morgenlicht"
+    assert sanitize("Brich, o schönes Morgenlicht!") == "Brich_o_schones_Morgenlicht"
     assert sanitize("") == "untitled"
     assert sanitize("///") == "untitled"
 

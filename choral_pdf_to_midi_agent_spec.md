@@ -534,6 +534,12 @@ Implement in milestones. Each milestone must be runnable and tested before movin
 
 ### Milestone 3: Musical core
 
+**Status (2026-11-15): done**, in `src/shasheetreader/core/` and `pipeline.py`, with the CLI
+`shasheetreader`. Exported MIDI scores dev 0.908 / test 0.847 against ground truth, the same as
+the recognized notes. Not yet done: D.C./D.S./Coda expansion (warned about), and re-scoring
+voice assignments from stem and beam geometry when the engine's voice numbers look wrong
+(§7 strategy step 4); today the engine's numbers are trusted, with artifact voices absorbed.
+
 - MusicXML → internal model (exact `Fraction` timing).
 - Automatic part/staff classification with fallback.
 - Rule-based voice separation, divisi handling, performance-order expansion.

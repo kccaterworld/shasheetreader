@@ -148,6 +148,47 @@ So `measure_duration_repaired` was made warning-only, and trimming an overfull m
 own kind, `notes_discarded`, which is reportable. Re-counted over the same 14 pieces, 1 piece
 (1553) now sends a report instead of 12.
 
+## The musical core, end to end (2026-11-15)
+
+`eval/e2e_midi.py` runs normalization, classification, voice separation and MIDI export on each
+piece's corrected MusicXML (written order, as LilyPond's MIDI is), pools the notes of every
+exported file, and scores them against the ground-truth MIDI:
+
+| | OMR stage (music21 reading) | exported MIDI |
+| --- | --- | --- |
+| dev | 0.890 | **0.908** |
+| test | 0.855 | **0.847** |
+
+What it took, measured on the 37 Audiveris outputs rather than assumed:
+
+- **Measure placement.** The first version advanced every bar by its time signature, which put
+  20 of 37 pieces out of step with music21. An unmarked pickup (Audiveris rarely writes
+  `implicit="yes"`) or a half bar beside a repeat is short in *every* part, and there the
+  content is right; an *overfull* bar is extra notes the engine invented, and there the time
+  signature is right. Scored against the true MIDI, that rule beats music21's own reading on dev
+  (0.908 vs 0.890; 733 goes 0.676 -> 0.936). On test it trails by 0.008, all from 632, whose
+  two staves disagree about the length of the pickup, and 730, where Audiveris turned a slur
+  between equal notes into a tie (we hold the note, as the MusicXML says; music21 mishandles
+  the tie across voices and lands on the right answer by accident).
+- **Chord notes.** The first normalizer gave chord members zero duration, and the MIDI writer
+  skips zero-length notes, so every chord note after the first would have been silent.
+- **Artifact voices.** Almost every closed-SATB staff came back as two real voices plus one or
+  two of 1-20 notes. Those notes now go to the main voice that is resting at that moment.
+- **Divisi.** In-voice chords are rare (at most 8 per voice), so a voice splits into two
+  full-length lines only when chords are at least 10% of its onsets. The one piece that crosses
+  that line, Brahms's *In stiller Nacht* (1709), really does divide: the true MIDI has five
+  notes sounding at every one of those onsets, the basses splitting in octaves. It is exported
+  as Soprano, Alto 1, Alto 2, Tenor, Bass 1, Bass 2. Because spec §7 copies unison passages into
+  both divisi lines, the pooled eval counts each such note once.
+- **Names.** Mutopia labels every staff "Voice"; four singers over generic staves are named
+  Soprano, Alto, Tenor, Bass top-down, and names are kept unique since they become file names.
+- **Tempo.** No piece had a metronome mark that survived OMR; the words were German as often as
+  Italian ("Langsam", "Leicht bewegt", "Sehr mäßig") and often punctuated ("Adagio.").
+
+Known limits: D.C., D.S. and Coda are not followed (a warning says so and that stretch plays in
+written order); voice assignment trusts Audiveris's voice numbers and does not yet re-score
+them from stems and beams.
+
 ## Scanned scores: the degradation study (2026-10-18)
 
 Real scans have no ground truth, so `eval/degrade_scans.py` renders corpus PDFs to bitmaps and
