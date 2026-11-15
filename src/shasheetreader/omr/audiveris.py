@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -36,6 +36,48 @@ DEFAULT_CONSTANTS = {
     "org.audiveris.omr.image.ImageLoading.pdfResolution": "400",
     "org.audiveris.omr.text.Language.defaultSpecification": "eng+deu+lat",
 }
+# Java heap for Audiveris. Its launcher allows 8 GB, so the heap grows lazily and a
+# memory-capped process is killed instead of collecting garbage. With 1.5 GB a 27-page score
+# peaked at 1.7 GB resident (2.5 GB uncapped) at the same speed.
+DEFAULT_HEAP_MB = 1536
+
+
+def heap_from_env() -> int | None:
+    """AUDIVERIS_HEAP_MB, or the default; 0 keeps the launcher's own setting."""
+    value = int(os.environ.get("AUDIVERIS_HEAP_MB", DEFAULT_HEAP_MB))
+    return value or None
+
+
+# Audiveris holds every sheet in memory while it exports a book. 27 pages peaked at 1.7 GB with
+# the heap above; 61 pages did not fit in 2 GB at all. Longer PDFs are read in batches.
+DEFAULT_BATCH_PAGES = 20
+
+
+def batch_pages_from_env() -> int:
+    """AUDIVERIS_BATCH_PAGES, or the default."""
+    return max(1, int(os.environ.get("AUDIVERIS_BATCH_PAGES", DEFAULT_BATCH_PAGES)))
+
+
+def page_batches(pages: int, size: int) -> list[tuple[int, int]]:
+    """Inclusive 1-based page ranges of at most size pages, as even as possible (61, 20 ->
+    16 + 15 + 15 + 15), so no batch is a lonely last page."""
+    count = -(-pages // size)
+    base, extra = divmod(pages, count)
+    ranges, first = [], 1
+    for k in range(count):
+        last = first + base + (1 if k < extra else 0) - 1
+        ranges.append((first, last))
+        first = last + 1
+    return ranges
+
+
+def extract_pages(pdf: Path, first: int, last: int, dest: Path) -> None:
+    """Write pages first..last (1-based, inclusive) of pdf to dest."""
+    with pymupdf.open(pdf) as src, pymupdf.open() as part:
+        part.insert_pdf(src, from_page=first - 1, to_page=last - 1)
+        part.save(dest)
+
+
 _REPO_TOOL = Path(__file__).resolve().parents[3] / "tools/audiveris/opt/audiveris/bin/Audiveris"
 _LOG_LINE = re.compile(r"^(WARN|ERROR)\s+\[[^\]]*\]\s+\S+\s+\d+\s+\|\s+(.*)$")
 
@@ -48,6 +90,34 @@ def find_audiveris() -> Path | None:
         if c and Path(c).is_file() and os.access(c, os.X_OK):
             return Path(c)
     return None
+
+
+def launch_command(exe: Path, heap_mb: int | None) -> list[str]:
+    """The command that starts Audiveris, with its Java heap capped at heap_mb if given.
+
+    The packaged launcher hard-codes -Xmx8G in lib/app/Audiveris.cfg, so the JVM lets its heap
+    grow towards 8 GB before collecting garbage and a memory-capped process is killed instead.
+    With a heap size, run the bundled Java directly with the launcher's own classpath and
+    options. Anything that isn't a packaged install is run as is.
+    """
+    root = exe.resolve().parent.parent
+    cfg, java = root / "lib/app" / f"{exe.name}.cfg", root / "lib/runtime/bin/java"
+    if heap_mb is None or not (cfg.is_file() and java.is_file()):
+        return [str(exe)]
+    app_dir = str(cfg.parent)
+    main, classpath, options = None, [], []
+    for line in cfg.read_text().splitlines():
+        key, _, value = line.partition("=")
+        value = value.replace("$APPDIR", app_dir)
+        if key == "app.mainclass":
+            main = value
+        elif key == "app.classpath":
+            classpath.append(value)
+        elif key == "java-options" and not value.startswith("-Xmx"):
+            options.append(value)
+    if main is None:
+        return [str(exe)]
+    return [str(java), *options, f"-Xmx{heap_mb}m", "-cp", os.pathsep.join(classpath), main]
 
 
 @dataclass
@@ -143,6 +213,8 @@ class AudiverisBackend:
     constants: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_CONSTANTS))
     timeout_s: float = 900
     command_prefix: list[str] = field(default_factory=list)  # e.g. a memory-capping wrapper
+    heap_mb: int | None = field(default_factory=heap_from_env)
+    batch_pages: int = field(default_factory=batch_pages_from_env)
     name: str = "audiveris"
 
     def recognize(self, pdf: Path, workdir: Path) -> OmrResult:
@@ -151,8 +223,64 @@ class AudiverisBackend:
         if exe is None:
             raise OmrNotInstalledError("Audiveris not found (set AUDIVERIS_BIN)")
         workdir.mkdir(parents=True, exist_ok=True)
+        start = time.monotonic()
+        ranges = page_batches(info.pages, self.batch_pages)
+        out = workdir / f"{pdf.stem}.corrected.musicxml"
+        if len(ranges) == 1:
+            batch = self._read(exe, pdf, workdir, out, self.timeout_s)
+            warnings, raw, log = batch.warnings, batch.raw_outputs, batch.log
+        else:
+            # Audiveris loads every sheet back into memory to export a book, so memory grows
+            # with the page count. Long PDFs are read in batches, each in its own process.
+            warnings, raw, scores, logs = [], [], [], []
+            for first, last in ranges:
+                folder = workdir / f"pages-{first:03d}-{last:03d}"
+                folder.mkdir(exist_ok=True)
+                part = folder / pdf.name
+                extract_pages(pdf, first, last, part)
+                left = self.timeout_s - (time.monotonic() - start)
+                batch = self._read(exe, part, folder, folder / out.name, left)
+                warnings += [
+                    replace(w, message=f"pages {first}-{last}: {w.message}") for w in batch.warnings
+                ]
+                raw += batch.raw_outputs
+                scores.append(batch.musicxml)
+                logs.append((first, last, batch.log))
+            joined, _ = join_movements([ET.parse(s).getroot() for s in scores])
+            ET.ElementTree(joined).write(out, encoding="utf-8", xml_declaration=True)
+            log = workdir / "audiveris.log"
+            log.write_text(
+                "".join(
+                    f"===== pages {first}-{last} =====\n{path.read_text(errors='replace')}"
+                    for first, last, path in logs
+                )
+            )
+            warnings.append(
+                OmrWarning(
+                    WarningKind.ENGINE_WARNING,
+                    f"read in {len(ranges)} batches of at most {self.batch_pages} pages; joined",
+                )
+            )
+        warnings += [
+            OmrWarning(WarningKind.SCANNED_PAGES, "page looks scanned", page=p)
+            for p in info.scanned_pages
+        ]
+        return OmrResult(
+            musicxml=out,
+            raw_outputs=raw,
+            log=log,
+            pages=info.pages,
+            seconds=time.monotonic() - start,
+            warnings=warnings,
+        )
+
+    def _read(self, exe: Path, pdf: Path, workdir: Path, out: Path, timeout_s: float) -> OmrResult:
+        """One Audiveris process over one PDF, repaired into out."""
+        if timeout_s <= 0:
+            raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
         log = workdir / "audiveris.log"
-        cmd = [*self.command_prefix, str(exe), "-batch", "-transcribe", "-export"]
+        cmd = [*self.command_prefix, *launch_command(exe, self.heap_mb)]
+        cmd += ["-batch", "-transcribe", "-export"]
         for key, value in self.constants.items():
             cmd += ["-constant", f"{key}={value}"]
         cmd += ["-output", str(workdir), "--", str(pdf.resolve())]
@@ -165,7 +293,7 @@ class AudiverisBackend:
                     stdout=fh,
                     stderr=subprocess.STDOUT,
                     cwd=workdir,
-                    timeout=self.timeout_s,
+                    timeout=timeout_s,
                     check=False,
                 )
         except subprocess.TimeoutExpired as exc:
@@ -185,10 +313,6 @@ class AudiverisBackend:
             )
 
         warnings = _log_warnings(text)
-        warnings += [
-            OmrWarning(WarningKind.SCANNED_PAGES, "page looks scanned", page=p)
-            for p in info.scanned_pages
-        ]
         if len(mxls) > 1:
             warnings.append(
                 OmrWarning(
@@ -196,7 +320,6 @@ class AudiverisBackend:
                     f"Audiveris split the score into {len(mxls)} movements; joined them",
                 )
             )
-        out = workdir / f"{pdf.stem}.corrected.musicxml"
         try:
             if omr is None:
                 raise CollationError("no .omr book was written")
@@ -209,7 +332,7 @@ class AudiverisBackend:
             musicxml=out,
             raw_outputs=[*mxls, *([omr] if omr else [])],
             log=log,
-            pages=info.pages,
+            pages=0,
             seconds=seconds,
             warnings=warnings,
         )
