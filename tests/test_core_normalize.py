@@ -163,7 +163,7 @@ def test_pickup_advances_by_actual_length_not_time_signature(tmp_path):
 
 
 def test_chord_members_share_an_onset(tmp_path):
-    """A chord is multiple notes at the same onset, each with duration (first) or zero (rest)."""
+    """A chord is several notes at one onset; members must not be silenced in MIDI."""
     path = _write(
         tmp_path,
         HEAD
@@ -179,8 +179,8 @@ def test_chord_members_share_an_onset(tmp_path):
     score, _ = normalize(path)
     assert len(score.events) == 3
     assert {e.onset for e in score.events} == {Fraction(0)}
-    assert score.events[0].duration == Fraction(4)
-    assert score.events[1].duration == Fraction(0)  # chord member rides on the root
+    # Every chord member sounds for its full length; only the cursor ignores it.
+    assert [e.duration for e in score.events] == [Fraction(4)] * 3
 
 
 def test_lyrics_are_attached(tmp_path):
@@ -218,22 +218,77 @@ def test_repeat_barlines(tmp_path):
     assert m.repeat_start and m.repeat_end
 
 
-def test_measure_mismatch_is_reported(tmp_path):
-    """A short measure is noted even without the repair pass having touched it."""
+def test_short_middle_measure_is_reported_and_followed(tmp_path):
+    """A half bar beside a repeat is left short by the repairs; later bars must not shift."""
     path = _write(
         tmp_path,
         HEAD
         + f"""
 <part id="P1">
   <measure number="1">{_attributes()}
-    {_note("C", 4, 8)}
+    {_note("C", 4, 16)}
+  </measure>
+  <measure number="2">
+    {_note("D", 4, 8)}
+  </measure>
+  <measure number="3">
+    {_note("E", 4, 16)}
   </measure>
 </part>""",
     )
     score, report = normalize(path)
-    assert report.measure_mismatches == [(1, Fraction(2), Fraction(4))]
-    # The measure is still exactly as long as the time signature says.
-    assert score.measures[0].length == Fraction(4)
+    assert report.measure_mismatches == [(2, Fraction(2), Fraction(4))]
+    assert [m.start for m in score.measures] == [Fraction(0), Fraction(4), Fraction(6)]
+    assert score.events[2].onset == Fraction(6)
+
+
+def test_unmarked_pickup_is_detected(tmp_path):
+    """Audiveris rarely writes implicit="yes"; a short first bar is still a pickup."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    {_note("G", 4, 4)}
+  </measure>
+  <measure number="2">
+    {_note("C", 5, 16)}
+  </measure>
+</part>""",
+    )
+    score, report = normalize(path)
+    assert score.measures[0].is_pickup and report.pickup_quarter_length == Fraction(1)
+    assert report.measure_mismatches == []
+    assert score.events[1].onset == Fraction(1)
+
+
+def test_parts_agree_on_the_longest_voice(tmp_path):
+    """Measure geometry is shared: one part's short bar must not desynchronise the other."""
+    two_parts = HEAD.replace(
+        "</part-list>",
+        '<score-part id="P2"><part-name>Bass</part-name></score-part></part-list>',
+    )
+    path = _write(
+        tmp_path,
+        two_parts
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}{_note("C", 5, 16)}</measure>
+  <measure number="2">{_note("D", 5, 8)}</measure>
+  <measure number="3">{_note("E", 5, 16)}</measure>
+</part>
+<part id="P2">
+  <measure number="1">{_attributes()}{_note("C", 3, 16)}</measure>
+  <measure number="2">{_note("D", 3, 16)}</measure>
+  <measure number="3">{_note("E", 3, 16)}</measure>
+</part>""",
+    )
+    score, report = normalize(path)
+    assert score.measures[2].start == Fraction(8)  # P2's full bar 2 sets the length
+    bar3 = [e for e in score.events if e.measure == 3]
+    assert {e.onset for e in bar3} == {Fraction(8)}
+    assert report.measure_mismatches == []
 
 
 def test_italian_tempo(tmp_path):

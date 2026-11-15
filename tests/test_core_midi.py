@@ -159,3 +159,14 @@ def test_consistent_tick_resolution(tmp_path):
     score = _score([("v1", "Soprano")])
     [exported] = export(score, [_event("v1", "C5", 0)], score.measures, tmp_path)
     assert mido.MidiFile(exported.isolated).ticks_per_beat == TICKS_PER_QUARTER
+
+
+def test_every_chord_member_sounds(tmp_path):
+    """A divisi chord in one voice must export every note, not just the first."""
+    score = _score([("v1", "Soprano")])
+    events = [_event("v1", "C5", 0, duration=2), _event("v1", "E5", 0, duration=2)]
+    [exported] = export(score, events, score.measures, tmp_path)
+    attacks = [
+        m for m in mido.MidiFile(exported.isolated) if m.type == "note_on" and m.velocity > 0
+    ]
+    assert sorted(m.note for m in attacks) == [72, 76]

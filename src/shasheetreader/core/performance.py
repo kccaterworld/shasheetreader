@@ -45,8 +45,9 @@ def expand(score: Score) -> tuple[list[PerformedMeasure], list[Event]]:
             )
         )
         shift = performed_cursor - item.source.start
+        # By position, not number: Audiveris can give two measures the same number.
         for event in score.events:
-            if event.measure == item.source.number:
+            if item.source.start <= event.onset < item.source.end:
                 performed_events.append(_shifted(event, shift))
         performed_cursor += item.source.length
     return performed_measures, performed_events

@@ -60,16 +60,14 @@ def normalize(path: Path) -> tuple[Score, NormalizeReport]:
     root = read_musicxml(path)
     score = Score(source=str(path))
     _read_metadata(root, score)
-    parts = _read_parts(root, score)
+    _read_parts(root, score)
 
-    cursor = Fraction(0)
     report = NormalizeReport([], 0, None)
-    # One pass per MusicXML `<part>`: each has its own divisions and tuplet state.
-    for part_el in root.findall("part"):
-        part_id = part_el.get("id") or ""
-        if not any(p.part_id == part_id for p in parts):
-            continue
-        _normalize_part(part_el, part_id, score, cursor, report)
+    part_els = [el for el in root.findall("part") if score.part(el.get("id") or "")]
+    # Pass 1: where every measure starts, agreed across all parts. Pass 2: the notes.
+    score.measures = _measure_geometry(part_els, report)
+    for part_el in part_els:
+        _normalize_part(part_el, part_el.get("id") or "", score, report)
     return score, report
 
 
@@ -95,26 +93,27 @@ def _read_parts(root: ET.Element, score: Score) -> list[Part]:
     return score.parts
 
 
-def _normalize_part(
-    part_el: ET.Element,
-    part_id: str,
-    score: Score,
-    start_cursor: Fraction,
-    report: NormalizeReport,
-) -> None:
-    divisions = 1  # MusicXML's duration unit; redefined per `<attributes>` block
-    beats, beat_type = 4, 4
-    key = 0
-    pickup_recorded = False
-    cursor = start_cursor
-    # Open ties, keyed by (staff, voice, midi, step, octave): the next matching note starts tied.
-    open_ties: dict[tuple[str, str, int, str, int], bool] = {}
-    staves_seen: set[str] = set()
-    first_measure_for_part = True
+@dataclass
+class _BarScan:
+    """One part's view of one measure, before the parts are reconciled."""
 
+    number: int
+    implicit: bool
+    beats: int
+    beat_type: int
+    key: int
+    content: Fraction  # how long the longest voice in this part actually runs
+    element: ET.Element
+
+    @property
+    def signature_length(self) -> Fraction:
+        return Fraction(self.beats * 4, self.beat_type)
+
+
+def _scan_part(part_el: ET.Element) -> list[_BarScan]:
+    divisions, beats, beat_type, key = 1, 4, 4, 0
+    scans = []
     for measure_el in part_el.findall("measure"):
-        number = _measure_number(measure_el.get("number", ""))
-        implicit = measure_el.get("implicit") == "yes"
         attrs = measure_el.find("attributes")
         if attrs is not None:
             divisions = int(attrs.findtext("divisions") or divisions)
@@ -122,75 +121,127 @@ def _normalize_part(
             if time_sig is not None:
                 beats = int(time_sig.findtext("beats") or beats)
                 beat_type = int(time_sig.findtext("beat-type") or beat_type)
-            fifths_el = attrs.find("key/fifths")
-            if fifths_el is not None and fifths_el.text:
-                key = int(fifths_el.text)
+            fifths = attrs.findtext("key/fifths")
+            if fifths:
+                key = int(fifths)
+        scans.append(
+            _BarScan(
+                number=_measure_number(measure_el.get("number", "")),
+                implicit=measure_el.get("implicit") == "yes",
+                beats=beats,
+                beat_type=beat_type,
+                key=key,
+                content=_content_length(measure_el, divisions),
+                element=measure_el,
+            )
+        )
+    return scans
+
+
+def _measure_geometry(part_els: list[ET.Element], report: NormalizeReport) -> list[Measure]:
+    """Measure starts and lengths shared by every part.
+
+    A measure short in every part lasts only as long as its longest voice: that is an unmarked
+    pickup, or the split bars either side of a repeat, which the OMR repairs deliberately leave
+    short, and advancing by the signature there would shift every later note. An overfull
+    measure is the opposite case — extra notes the engine invented — so it keeps the length
+    its time signature gives and the overflow simply overlaps the next bar.
+    Measures are matched across parts by position, since Audiveris can repeat a number.
+    """
+    per_part = [_scan_part(el) for el in part_els]
+    count = max((len(scans) for scans in per_part), default=0)
+    measures: list[Measure] = []
+    cursor = Fraction(0)
+    for i in range(count):
+        scans = [scans[i] for scans in per_part if i < len(scans)]
+        first = scans[0]
+        expected = first.signature_length
+        content = max(scan.content for scan in scans)
+        # Short in every part is real (a pickup, half a bar beside a repeat); overfull is an
+        # OMR error (extra notes), so there the time signature decides where the next bar starts.
+        length = content if 0 < content < expected else expected
+        is_pickup = first.implicit or (i == 0 and length < expected)
+        measure = Measure(number=first.number, start=cursor, length=length,
+                          beats=first.beats, beat_type=first.beat_type, key_fifths=first.key,
+                          is_pickup=is_pickup)  # fmt: skip
+        _apply_barlines(first.element, measure)
+        if is_pickup and i == 0:
+            report.pickup_quarter_length = length
+        elif length != expected:
+            report.measure_mismatches.append((first.number, length, expected))
+        measures.append(measure)
+        cursor += length
+    return measures
+
+
+def _content_length(measure_el: ET.Element, divisions: int) -> Fraction:
+    """The furthest any voice reaches in a measure, following `<backup>` and `<forward>`."""
+    for child in measure_el:  # a divisions change at the top of this measure applies to it
+        if child.tag == "attributes" and child.findtext("divisions"):
+            divisions = int(child.findtext("divisions"))
+    cursor = furthest = Fraction(0)
+    for child in measure_el:
+        if child.tag == "note" and child.find("chord") is None:
+            cursor += _duration_quarters(child, divisions)
+        elif child.tag == "backup":
+            cursor -= _duration_quarters(child, divisions)
+        elif child.tag == "forward":
+            cursor += _duration_quarters(child, divisions)
+        furthest = max(furthest, cursor)
+    return furthest
+
+
+def _normalize_part(
+    part_el: ET.Element, part_id: str, score: Score, report: NormalizeReport
+) -> None:
+    divisions = 1  # MusicXML's duration unit; redefined per `<attributes>` block
+    # Open ties, keyed by (staff, voice, midi, step, octave): the next matching note starts tied.
+    open_ties: dict[tuple[str, str, int, str, int], bool] = {}
+    staves_seen: set[str] = set()
+
+    for index, measure_el in enumerate(part_el.findall("measure")):
+        if index >= len(score.measures):
+            break
+        measure = score.measures[index]
+        attrs = measure_el.find("attributes")
+        if attrs is not None:
+            divisions = int(attrs.findtext("divisions") or divisions)
             for clef in attrs.findall("clef"):
-                staff_num = clef.get("number", "1")
-                staff_id = f"{part_id}#{staff_num}"
-                if staff_id not in staves_seen:
-                    staves_seen.add(staff_id)
-                    change = int(clef.findtext("clef-octave-change") or 0)
-                    score.staves.append(
-                        Staff(
-                            staff_id=staff_id,
-                            part_id=part_id,
-                            clef_sign=clef.findtext("sign") or "G",
-                            clef_octave_change=change,
-                        )  # fmt: skip
-                    )
-                    part = score.part(part_id)
-                    if part and staff_id not in part.staff_ids:
-                        part.staff_ids.append(staff_id)
+                staff_id = f"{part_id}#{clef.get('number', '1')}"
+                if staff_id in staves_seen:
+                    continue
+                staves_seen.add(staff_id)
+                score.staves.append(
+                    Staff(staff_id=staff_id, part_id=part_id,
+                          clef_sign=clef.findtext("sign") or "G",
+                          clef_octave_change=int(clef.findtext("clef-octave-change") or 0))
+                )  # fmt: skip
+                part = score.part(part_id)
+                if part and staff_id not in part.staff_ids:
+                    part.staff_ids.append(staff_id)
 
-        # Add the measure once, for the first part; later parts share the geometry.
-        bar_length = Fraction(beats * 4, beat_type)
-        measure = next((m for m in score.measures if m.number == number), None)
-        if measure is None:
-            measure = Measure(number=number, start=cursor, length=bar_length,
-                              beats=beats, beat_type=beat_type, key_fifths=key,
-                              is_pickup=implicit)  # fmt: skip
-            _apply_barlines(measure_el, measure)
-            score.measures.append(measure)
-            if implicit:
-                played = _pickup_length(measure_el, divisions)
-                if played > 0:
-                    measure.length = played
-                if not pickup_recorded:
-                    report.pickup_quarter_length = played
-                    pickup_recorded = True
-        measure_start = measure.start
-
-        # Walk the measure, tracking the cursor per voice; `<backup>` and `<forward>` move it.
+        # Walk the measure; `<backup>` and `<forward>` move the cursor between voices.
         bar_cursor = Fraction(0)
-        max_bar_cursor = Fraction(0)
+        last_onset = Fraction(0)  # where the most recent non-chord note began
         for child in measure_el:
             if child.tag == "backup":
                 bar_cursor -= _duration_quarters(child, divisions)
             elif child.tag == "forward":
                 bar_cursor += _duration_quarters(child, divisions)
             elif child.tag == "note":
-                event = _read_note(child, part_id, measure, measure_start + bar_cursor,
-                                   bar_cursor, divisions, open_ties, report)  # fmt: skip
-                if event is not None:
-                    score.events.append(event)
+                is_chord = child.find("chord") is not None
+                # A chord member starts with the note before it and adds no time of its own.
+                beat = last_onset if is_chord else bar_cursor
+                event = _read_note(child, part_id, measure, measure.start + beat, beat,
+                                   divisions, open_ties)  # fmt: skip
+                score.events.append(event)
+                if not is_chord:
+                    last_onset = bar_cursor
                     bar_cursor += event.duration
-                    max_bar_cursor = max(max_bar_cursor, bar_cursor)
             elif child.tag == "direction":
                 tempo = _find_tempo(child)
-                if tempo and (score.tempo_source == "default" or first_measure_for_part):
-                    score.tempo_bpm = tempo[0]
-                    score.tempo_source = tempo[1]
-
-        actual = max_bar_cursor
-        expected = measure.length
-        if not implicit and actual != expected:
-            # One part's cursor is less reliable than the engine's bar length, but a persistent
-            # mismatch across every part is a real problem (handled downstream by rhythm_repair).
-            report.measure_mismatches.append((number, actual, expected))
-
-        cursor = measure_start + measure.length
-        first_measure_for_part = False
+                if tempo and score.tempo_source == "default":
+                    score.tempo_bpm, score.tempo_source = tempo
 
     report.unresolved_ties += sum(1 for still_open in open_ties.values() if still_open)
 
@@ -229,10 +280,8 @@ def _read_note(
     beat: Fraction,
     divisions: int,
     open_ties: dict,
-    report: NormalizeReport,
-) -> Event | None:
-    """Build one Event. Returns None for a chord member, which has no onset of its own."""
-    is_chord = note_el.find("chord") is not None
+) -> Event:
+    """Build one Event at `onset`; the caller decides where chord members start."""
     is_grace = note_el.find("grace") is not None
     is_rest = note_el.find("rest") is not None
     duration = Fraction(0) if is_grace else _duration_quarters(note_el, divisions)
@@ -265,24 +314,16 @@ def _read_note(
 
     lyric = note_el.findtext("lyric/text")
 
-    # A chord member sits on top of its chord-root at the same onset but adds no time.
-    event_onset = onset
-    event_beat = beat
-    if is_chord:
-        event_onset = onset - duration if duration else onset
-        event_beat = beat - duration if duration else beat
-        duration = Fraction(0)
-
     return Event(
         kind=kind,
-        onset=event_onset,
+        onset=onset,
         duration=duration,
         part_id=part_id,
         staff_id=f"{part_id}#{staff}",
         voice_id=f"{part_id}#{voice}",
         measure=measure.number,
         pitch=pitch,
-        beat=event_beat,
+        beat=beat,
         tied_from_previous=tied_from_previous,
         tied_to_next=tied_to_next,
         in_tuplet=_tuplet_ratio(note_el) != 1,
@@ -306,21 +347,6 @@ def _apply_barlines(measure_el: ET.Element, measure: Measure) -> None:
             number = ending.get("number", "")
             voltas = tuple(int(n) for n in re.findall(r"\d+", number))
             measure.endings = measure.endings + voltas
-
-
-def _pickup_length(measure_el: ET.Element, divisions: int) -> Fraction:
-    """The actual quarter-note span of a pickup, taken from the longest voice's cursor."""
-    total = Fraction(0)
-    cursor = Fraction(0)
-    for child in measure_el:
-        if child.tag == "note" and child.find("chord") is None:
-            cursor += _duration_quarters(child, divisions)
-            total = max(total, cursor)
-        elif child.tag == "backup":
-            cursor -= _duration_quarters(child, divisions)
-        elif child.tag == "forward":
-            cursor += _duration_quarters(child, divisions)
-    return total
 
 
 def _find_tempo(direction_el: ET.Element) -> tuple[float, str] | None:
