@@ -1,88 +1,235 @@
-"""Group vocal events into singing lines, one Voice per output MIDI pair (spec §7).
+"""Group vocal events into singing lines, one Voice per MIDI pair (spec §7).
 
-Strategy, in order (spec §7 "Strategy"):
-1. Trust explicit MusicXML voice IDs: they are what the engraver wrote and usually right.
-2. For each (part, voice) with vocal events, build one `Voice`.
-3. Name voices from the part name; where a part has multiple voices (closed SATB on two staves,
-   or two singers on one staff), name them "<part> 1", "<part> 2", ordered high to low by the
-   median pitch over the piece.
-4. Record `method`, `confidence`, and a `warning` list the player and diagnostics show.
+Measured on the 37 Audiveris outputs in the eval runs, three things drive the rules here:
 
-Divisi (spec §7 "Divisi") is handled minimally for now: a MusicXML chord in a vocal line is a
-divisi moment, but we keep the chord as-is for the first-pass MIDI export rather than splitting
-into S1/S2 full-length tracks. That upgrade needs a chord-to-stream splitter and is a known
-limitation.
+1. Nearly every closed-SATB staff comes back as two real voices plus one or two "artifact"
+   voices of 1-20 notes — notes the engine could not attach. Those are not singers. Each
+   artifact note is handed to the main voice that is silent at that moment (a voice sings one
+   note at a time), or failing that the nearest in pitch.
+2. Chords inside one voice are rare (at most 8 per voice). A voice is split into two full-length
+   lines only when chords are a real share of it: mostly chords means two singers sharing stems
+   (closed SATB), some chords means divisi (S1/S2). Outside the chords both lines carry the
+   unison note, as spec §7 requires. A handful of chords stays as chords, with a warning.
+3. Mutopia and many editions label every staff "Voice". With four lines over vocal parts that
+   have no singer names, the lines are named Soprano, Alto, Tenor, Bass from the top down.
+
+Explicit MusicXML voice IDs are trusted as the starting assignment (spec §7 strategy, step 1).
 """
 
 from __future__ import annotations
 
+import re
 import statistics
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import replace
+from fractions import Fraction
 
-from shasheetreader.core.model import Event, PartKind, Score, Voice
+from shasheetreader.core.model import Event, Part, PartKind, Score, Voice
 
-
-@dataclass(frozen=True)
-class _VoiceStats:
-    part_id: str
-    voice_id: str
-    staff_ids: tuple[str, ...]
-    median_midi: float
-    event_count: int
+ARTIFACT_SHARE = 0.25  # a voice under a quarter of its part's biggest voice is an artifact
+DIVISI_MIN_CHORDS = 4
+DIVISI_MIN_SHARE = 0.10  # of a voice's onsets that are chords, to split it into two lines
+SHARED_STEM_SHARE = 0.5  # above this, the two lines are two singers, not a divisi
+SATB = ("Soprano", "Alto", "Tenor", "Bass")
+GENERIC_NAMES = {"", "voice", "voices", "choir", "chor", "chorus", "coro", "vox", "singers"}
+_NAMED = re.compile(r"(sopran|alt|ten|bass|bar|mezzo|contralto)", re.IGNORECASE)
 
 
 def assign_voices(score: Score) -> None:
-    """Fill `score.voices` from the vocal parts. Ignores non-vocal parts entirely."""
-    stats = _collect_stats(score)
-    by_part: dict[str, list[_VoiceStats]] = {}
-    for s in stats:
-        by_part.setdefault(s.part_id, []).append(s)
-
+    """Fill `score.voices` and rewrite vocal events' `voice_id`s to the final lines."""
+    vocal = [p for p in score.parts if p.kind is PartKind.VOCAL]
     voices: list[Voice] = []
-    for part in score.parts:
-        if part.kind is not PartKind.VOCAL:
+    all_lines: list[tuple[Part, _Line]] = []
+    for part in vocal:
+        events = [e for e in score.events if e.part_id == part.part_id and e.is_sounding]
+        if not events:
             continue
-        part_voices = sorted(by_part.get(part.part_id, []), key=lambda s: -s.median_midi)
-        if not part_voices:
-            continue
-        for rank, s in enumerate(part_voices, start=1):
-            name = part.name or part.part_id
-            if len(part_voices) > 1:
-                name = f"{name} {rank}"
-            warning = []
-            if s.event_count < 4:
-                warning.append(f"only {s.event_count} notes: likely an engine artifact")
-            voices.append(
-                Voice(
-                    voice_id=s.voice_id,
-                    name=name,
-                    part_id=part.part_id,
-                    staff_ids=list(s.staff_ids),
-                    method="musicxml-voice-id",
-                    confidence=0.9 if s.event_count >= 4 else 0.4,
-                    warnings=warning,
-                )
+        main, absorbed = _absorb_artifacts(events)
+        lines = []
+        for voice_id in main:
+            lines.extend(_split_chords(voice_id, [e for e in events if e.voice_id == voice_id]))
+        # Highest first, so names and numbering follow the score from the top down.
+        lines.sort(key=lambda line: -line.median)
+        for line in lines:
+            voice = Voice(
+                voice_id=line.voice_id,
+                name="",
+                part_id=part.part_id,
+                staff_ids=sorted({e.staff_id for e in line.events}),
+                method=line.method,
+                confidence=line.confidence,
+                divisi_of=None,
+                warnings=list(line.warnings),
             )
+            if absorbed.get(line.source_id):
+                voice.warnings.append(
+                    f"took {absorbed[line.source_id]} notes the engine left in a separate voice"
+                )
+            voices.append(voice)
+            line.voice = voice
+            for event in line.events:
+                event.voice_id = line.voice_id
+            all_lines.append((part, line))
+
+    # Events of the vocal parts are now exactly the lines' events (splits made copies).
+    vocal_ids = {p.part_id for p in vocal}
+    kept = [e for e in score.events if e.part_id not in vocal_ids or not e.is_sounding]
+    for _, line in all_lines:
+        kept.extend(line.events)
+    score.events = sorted(kept, key=lambda e: (e.onset, e.part_id, e.voice_id))
+    _name_lines(score, vocal, all_lines)
     score.voices = voices
 
 
-def _collect_stats(score: Score) -> list[_VoiceStats]:
-    by_voice: dict[tuple[str, str], list[Event]] = {}
-    for event in score.events:
-        if event.pitch is None:
+class _Line:
+    def __init__(self, voice_id, source_id, events, method, confidence, warnings, role=""):
+        self.voice_id = voice_id
+        self.source_id = source_id
+        self.events = events
+        self.method = method
+        self.confidence = confidence
+        self.warnings = warnings
+        self.role = role  # "upper"/"lower" when split from chords
+        self.voice: Voice | None = None
+        pitches = [e.pitch.midi for e in events if e.pitch]
+        self.median = statistics.median(pitches) if pitches else 60.0
+
+
+def _absorb_artifacts(events: list[Event]) -> tuple[list[str], dict[str, int]]:
+    """Pick the part's real voices and move every artifact note into one of them."""
+    by_voice: dict[str, list[Event]] = defaultdict(list)
+    for e in events:
+        by_voice[e.voice_id].append(e)
+    biggest = max(len(v) for v in by_voice.values())
+    main = [vid for vid, evs in by_voice.items() if len(evs) >= ARTIFACT_SHARE * biggest]
+    absorbed: dict[str, int] = defaultdict(int)
+    for vid, evs in by_voice.items():
+        if vid in main:
             continue
-        by_voice.setdefault((event.part_id, event.voice_id), []).append(event)
+        for e in evs:
+            target = _best_home(e, main, by_voice)
+            e.voice_id = target
+            by_voice[target].append(e)
+            absorbed[target] += 1
+    return main, absorbed
+
+
+def _best_home(event: Event, main: list[str], by_voice: dict[str, list[Event]]) -> str:
+    """The main voice that is silent here, else the one whose nearby notes are closest in pitch."""
+
+    def busy(vid: str) -> bool:
+        return any(o.onset <= event.onset < o.end for o in by_voice[vid] if o is not event)
+
+    def distance(vid: str) -> float:
+        near = sorted(by_voice[vid], key=lambda o: abs(o.onset - event.onset))[:3]
+        if not near:
+            return 99.0
+        return statistics.mean(abs(o.pitch.midi - event.pitch.midi) for o in near)
+
+    free = [vid for vid in main if not busy(vid)]
+    return min(free or main, key=distance)
+
+
+def _split_chords(voice_id: str, events: list[Event]) -> list[_Line]:
+    """One line, or two when chords make up enough of the voice (divisi or shared stems)."""
+    by_onset: dict[Fraction, list[Event]] = defaultdict(list)
+    for e in events:
+        by_onset[e.onset].append(e)
+    chords = sum(1 for group in by_onset.values() if len({e.pitch.midi for e in group}) > 1)
+    share = chords / len(by_onset) if by_onset else 0.0
+
+    if chords < DIVISI_MIN_CHORDS or share < DIVISI_MIN_SHARE:
+        warnings = [f"{chords} chords kept as chords in one line"] if chords else []
+        return [_Line(voice_id, voice_id, events, "musicxml-voice-id", 0.9, warnings)]
+
+    upper: list[Event] = []
+    lower: list[Event] = []
+    for group in by_onset.values():
+        ordered = sorted(group, key=lambda e: -e.pitch.midi)
+        if len({e.pitch.midi for e in ordered}) == 1:
+            # Unison: both lines sing it (spec §7 "a unison note goes to both voices").
+            upper.append(replace(ordered[0], voice_id=f"{voice_id}:1"))
+            lower.append(replace(ordered[0], voice_id=f"{voice_id}:2"))
+            continue
+        upper.append(replace(ordered[0], voice_id=f"{voice_id}:1"))
+        lower.append(replace(ordered[-1], voice_id=f"{voice_id}:2"))
+        for middle in ordered[1:-1]:  # a third note goes to whichever line it sits nearer
+            target = upper if middle.pitch.midi - ordered[-1].pitch.midi > (
+                ordered[0].pitch.midi - middle.pitch.midi) else lower  # fmt: skip
+            suffix = ":1" if target is upper else ":2"
+            target.append(replace(middle, voice_id=f"{voice_id}{suffix}"))
+    method = "shared-stem split" if share >= SHARED_STEM_SHARE else "divisi split"
+    confidence = 0.8 if share >= SHARED_STEM_SHARE else 0.7
+    note = f"{chords} of {len(by_onset)} onsets were chords; split into two full-length lines"
+    return [
+        _Line(f"{voice_id}:1", voice_id, upper, method, confidence, [note], role="upper"),
+        _Line(f"{voice_id}:2", voice_id, lower, method, confidence, [note], role="lower"),
+    ]
+
+
+def _singers(lines: list[tuple[Part, _Line]]) -> list[list[tuple[Part, _Line]]]:
+    """Group lines into singers: a divisi pair is one singer split in two, top-down order."""
+    groups: dict[tuple[str, str], list[tuple[Part, _Line]]] = {}
+    for part, line in lines:
+        key = (part.part_id, line.source_id if line.method == "divisi split" else line.voice_id)
+        groups.setdefault(key, []).append((part, line))
+    return list(groups.values())
+
+
+def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]) -> None:
+    """Name every line, guaranteeing unique names (they become MIDI file names).
+
+    Four singers over generically labelled parts become Soprano, Alto, Tenor, Bass; a named
+    part keeps its name ("Soprano/Alto" on one staff is split into its two words); a divisi
+    singer's lines become "<name> 1" and "<name> 2".
+    """
+    order = {p.part_id: i for i, p in enumerate(score.parts)}
+    singers = sorted(_singers(lines), key=lambda g: (order[g[0][0].part_id], -g[0][1].median))
+    generic = all(p.name.strip().lower() in GENERIC_NAMES for p in vocal)
+
+    names: list[str] = []
+    if generic and len(singers) == 4:
+        names = list(SATB)
+    else:
+        per_part: dict[str, list[list[tuple[Part, _Line]]]] = defaultdict(list)
+        for singer in singers:
+            per_part[singer[0][0].part_id].append(singer)
+        for singer in singers:
+            part = singer[0][0]
+            siblings = per_part[part.part_id]
+            base = part.name.strip() or part.abbreviation.strip() or part.part_id
+            words = [w for w in re.split(r"[\s/,&+]+", base) if _NAMED.match(w)]
+            if len(siblings) == 1:
+                names.append(base)
+            elif len(words) == len(siblings):
+                names.append(words[siblings.index(singer)])
+            else:
+                names.append(f"{base} {siblings.index(singer) + 1}")
+        if generic:  # e.g. three lines on staves called "Voice": number them top-down
+            names = [f"Voice {i}" for i in range(1, len(singers) + 1)]
+
+    for singer, name in zip(singers, _unique(names), strict=True):
+        if len(singer) == 1:
+            singer[0][1].voice.name = name
+            continue
+        for rank, (_, line) in enumerate(sorted(singer, key=lambda pl: -pl[1].median), 1):
+            line.voice.name = f"{name} {rank}"
+            line.voice.divisi_of = name
+    if generic and len(singers) == 4:
+        for _, line in lines:
+            line.voice.method += " + SATB naming"
+
+
+def _unique(names: list[str]) -> list[str]:
+    seen: dict[str, int] = defaultdict(int)
+    for name in names:
+        seen[name] += 1
+    counter: dict[str, int] = defaultdict(int)
     out = []
-    for (part_id, voice_id), events in by_voice.items():
-        pitches = [e.pitch.midi for e in events]
-        staves = tuple(sorted({e.staff_id for e in events}))
-        out.append(
-            _VoiceStats(
-                part_id=part_id,
-                voice_id=voice_id,
-                staff_ids=staves,
-                median_midi=statistics.median(pitches) if pitches else 60.0,
-                event_count=len(events),
-            )
-        )
+    for name in names:
+        if seen[name] > 1:
+            counter[name] += 1
+            out.append(f"{name} ({counter[name]})")
+        else:
+            out.append(name)
     return out

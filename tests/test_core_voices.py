@@ -1,4 +1,4 @@
-"""Voice separation (spec §7): one Voice per (part, voice), named high-to-low by pitch."""
+"""Voice separation (spec §7): artifact absorption, divisi and shared stems, naming."""
 
 from fractions import Fraction
 
@@ -6,70 +6,106 @@ from shasheetreader.core.model import Event, EventKind, Part, PartKind, Pitch, S
 from shasheetreader.core.voices import assign_voices
 
 
-def _note(part, voice, pitch_name, onset=0):
+def _note(part, voice, pitch_name, onset=0, duration=1):
     step, octave = pitch_name[0], int(pitch_name[1:])
     return Event(
-        kind=EventKind.NOTE,
-        onset=Fraction(onset),
-        duration=Fraction(1),
-        part_id=part,
-        staff_id=f"{part}#1",
-        voice_id=f"{part}#{voice}",
-        measure=1,
+        kind=EventKind.NOTE, onset=Fraction(onset), duration=Fraction(duration),
+        part_id=part, staff_id=f"{part}#1", voice_id=f"{part}#{voice}", measure=1,
         pitch=Pitch(step, octave),
-    )
+    )  # fmt: skip
 
 
-def test_open_satb_is_one_voice_per_part():
-    score = Score(
-        parts=[
-            Part(part_id=p, name=n, kind=PartKind.VOCAL, staff_ids=[f"{p}#1"])
-            for p, n in [("P1", "Soprano"), ("P2", "Alto"), ("P3", "Tenor"), ("P4", "Bass")]
-        ]
-    )
-    for part, pitch in zip(score.parts, ["C5", "A4", "E4", "C3"], strict=False):
-        score.events.extend([_note(part.part_id, 1, pitch, onset=i) for i in range(5)])
+def _part(part_id, name, kind=PartKind.VOCAL):
+    return Part(part_id=part_id, name=name, kind=kind, staff_ids=[f"{part_id}#1"])
+
+
+def _line(part, voice, pitch, n=8, start=0):
+    return [_note(part, voice, pitch, onset=start + i) for i in range(n)]
+
+
+def names(score):
+    return [v.name for v in score.voices]
+
+
+def test_open_satb_keeps_part_names():
+    score = Score(parts=[_part("P1", "Soprano"), _part("P2", "Alto"),
+                         _part("P3", "Tenor"), _part("P4", "Bass")])  # fmt: skip
+    for part, pitch in zip(score.parts, ["C5", "A4", "E4", "C3"], strict=True):
+        score.events += _line(part.part_id, 1, pitch)
     assign_voices(score)
-    assert [v.name for v in score.voices] == ["Soprano", "Alto", "Tenor", "Bass"]
-    assert all(v.confidence >= 0.9 for v in score.voices)
+    assert names(score) == ["Soprano", "Alto", "Tenor", "Bass"]
 
 
-def test_closed_satb_labels_by_pitch():
-    """Two voices on one staff: the higher median pitch becomes voice 1 (spec §7 ordering)."""
-    score = Score(parts=[Part(part_id="P1", name="Soprano/Alto",
-                              kind=PartKind.VOCAL, staff_ids=["P1#1"])])  # fmt: skip
-    score.events.extend([_note("P1", 1, "C5", onset=i) for i in range(5)])
-    score.events.extend([_note("P1", 2, "C4", onset=i) for i in range(5)])
+def test_closed_satb_on_generic_staves_becomes_satb():
+    """Mutopia labels every staff "Voice": four lines, top down, are S, A, T and B."""
+    score = Score(parts=[_part("P1", "Voice"), _part("P2", "Voice")])
+    score.events += _line("P1", 1, "C5") + _line("P1", 2, "E4")
+    score.events += _line("P2", 1, "G3") + _line("P2", 2, "C3")
+    assign_voices(score)
+    assert names(score) == ["Soprano", "Alto", "Tenor", "Bass"]
+
+
+def test_two_named_singers_on_one_staff():
+    score = Score(parts=[_part("P1", "Soprano/Alto")])
+    score.events += _line("P1", 1, "C5") + _line("P1", 2, "C4")
+    assign_voices(score)
+    assert names(score) == ["Soprano", "Alto"]
+
+
+def test_artifact_voice_is_absorbed_where_a_voice_is_silent():
+    """A 1-note voice is an engine artifact; its note goes to the line resting at that moment."""
+    score = Score(parts=[_part("P1", "Choir")])
+    score.events += _line("P1", 1, "C5", n=8)
+    lower = _line("P1", 2, "C4", n=8)
+    del lower[3]  # the alto rests on beat 3...
+    score.events += lower
+    score.events.append(_note("P1", 3, "D4", onset=3))  # ...where the stray note sits
     assign_voices(score)
     assert len(score.voices) == 2
-    assert score.voices[0].name == "Soprano/Alto 1"
-    assert score.voices[0].staff_ids == ["P1#1"]
-    assert any("P1#1" in v.voice_id for v in score.voices)
+    alto = score.voices[1]
+    assert any(e.onset == 3 and e.pitch.name == "D4" for e in score.events_of(alto.voice_id))
+    assert any("separate voice" in w for w in alto.warnings)
 
 
-def test_tiny_voices_are_flagged():
-    """A voice of 2 notes next to a real one is usually an engine artifact."""
-    score = Score(parts=[Part(part_id="P1", name="Choir",
-                              kind=PartKind.VOCAL, staff_ids=["P1#1"])])  # fmt: skip
-    score.events.extend([_note("P1", 1, "C5", onset=i) for i in range(10)])
-    score.events.extend([_note("P1", 2, "D5", onset=0)])
+def test_divisi_becomes_two_full_length_lines():
+    """Spec §7: S1 and S2 are full-length; outside the split both carry the unison."""
+    score = Score(parts=[_part("P1", "Soprano")])
+    unison = _line("P1", 1, "C5", n=6)
+    split = [_note("P1", 1, "E5", onset=6 + i) for i in range(4)]
+    split += [_note("P1", 1, "C5", onset=6 + i) for i in range(4)]
+    score.events += unison + split
     assign_voices(score)
-    tiny = next(v for v in score.voices if v.voice_id.endswith("#2"))
-    assert tiny.warnings and "artifact" in tiny.warnings[0]
-    assert tiny.confidence < 0.5
+    assert names(score) == ["Soprano 1", "Soprano 2"]
+    s1, s2 = score.voices
+    assert s1.divisi_of == "Soprano" and s2.divisi_of == "Soprano"
+    for voice in (s1, s2):
+        assert len(score.events_of(voice.voice_id)) == 10  # 6 unison + 4 split
+    assert {e.pitch.name for e in score.events_of(s1.voice_id) if e.onset >= 6} == {"E5"}
+    assert {e.pitch.name for e in score.events_of(s2.voice_id) if e.onset >= 6} == {"C5"}
+
+
+def test_a_few_stray_chords_stay_chords():
+    """Three chords in a long line are not a divisi; no duplicate track."""
+    score = Score(parts=[_part("P1", "Soprano")])
+    score.events += _line("P1", 1, "C5", n=40)
+    score.events += [_note("P1", 1, "E5", onset=i) for i in (5, 9, 13)]
+    assign_voices(score)
+    assert names(score) == ["Soprano"]
+    assert any("chords kept" in w for w in score.voices[0].warnings)
+
+
+def test_names_are_unique():
+    """Names become file names; two staves both called "Choir" must not collide."""
+    score = Score(parts=[_part("P1", "Choir"), _part("P2", "Choir")])
+    score.events += _line("P1", 1, "C5") + _line("P2", 1, "C3")
+    assign_voices(score)
+    assert len(set(names(score))) == 2
 
 
 def test_accompaniment_parts_get_no_voices():
-    """A piano must not be exported as a vocal line (spec §6 'must not export piano as vocal')."""
-    score = Score(
-        parts=[
-            Part(part_id="P1", name="Soprano", kind=PartKind.VOCAL, staff_ids=["P1#1"]),
-            Part(
-                part_id="P2", name="Piano", kind=PartKind.ACCOMPANIMENT, staff_ids=["P2#1", "P2#2"]
-            ),
-        ]
-    )
-    score.events.extend([_note("P1", 1, "C5")] * 5)
-    score.events.extend([_note("P2", 1, "C3")] * 5)
+    """A piano must not be exported as a vocal line (spec §6)."""
+    score = Score(parts=[_part("P1", "Soprano"), _part("P2", "Piano", PartKind.ACCOMPANIMENT)])
+    score.events += _line("P1", 1, "C5") + _line("P2", 1, "C3")
     assign_voices(score)
     assert [v.part_id for v in score.voices] == ["P1"]
+    assert all(e.voice_id == "P2#1" for e in score.events if e.part_id == "P2")
