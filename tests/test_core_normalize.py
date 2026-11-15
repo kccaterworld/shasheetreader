@@ -1,0 +1,289 @@
+"""MusicXML -> Score, with the structural details the spec requires:
+exact Fraction timing, pickup handling, ties, tuplets, repeats, lyrics."""
+
+import textwrap
+from fractions import Fraction
+from pathlib import Path
+
+from shasheetreader.core.normalize import normalize
+
+
+def _write(tmp: Path, body: str) -> Path:
+    path = tmp / "score.musicxml"
+    path.write_text(
+        '<?xml version="1.0"?>\n<score-partwise>\n' + textwrap.dedent(body) + "\n</score-partwise>"
+    )
+    return path
+
+
+HEAD = """\
+<work><work-title>Test</work-title></work>
+<identification><creator type="composer">Test Composer</creator></identification>
+<part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>
+"""
+
+
+def _attributes(divisions=4, beats=4, beat_type=4):
+    return (
+        f"<attributes><divisions>{divisions}</divisions>"
+        f"<time><beats>{beats}</beats><beat-type>{beat_type}</beat-type></time>"
+        '<clef number="1"><sign>G</sign><line>2</line></clef></attributes>'
+    )
+
+
+def _note(
+    step, octave, duration, voice=1, tie=None, chord=False, lyric=None, grace=False, tuplet=None
+):
+    chord_el = "<chord/>" if chord else ""
+    grace_el = "<grace/>" if grace else ""
+    duration_el = f"<duration>{duration}</duration>" if duration is not None else ""
+    tie_el = ""
+    if tie == "start":
+        tie_el = '<tie type="start"/><notations><tied type="start"/></notations>'
+    elif tie == "stop":
+        tie_el = '<tie type="stop"/><notations><tied type="stop"/></notations>'
+    lyric_el = f"<lyric><syllabic>single</syllabic><text>{lyric}</text></lyric>" if lyric else ""
+    tuplet_el = ""
+    if tuplet:
+        actual, normal = tuplet
+        tuplet_el = (
+            f"<time-modification><actual-notes>{actual}</actual-notes>"
+            f"<normal-notes>{normal}</normal-notes></time-modification>"
+        )
+    return (
+        f"<note>{chord_el}{grace_el}<pitch><step>{step}</step><octave>{octave}</octave></pitch>"
+        f"{duration_el}<voice>{voice}</voice><staff>1</staff>{tuplet_el}{tie_el}{lyric_el}</note>"
+    )
+
+
+def test_metadata_and_divisions(tmp_path):
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes(divisions=4)}
+    {_note("C", 4, 4)}{_note("D", 4, 4)}{_note("E", 4, 4)}{_note("F", 4, 4)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert score.title == "Test" and score.composer == "Test Composer"
+    assert len(score.events) == 4
+    # Divisions=4 means a quarter note has duration 4, so each event is exactly 1 quarter.
+    assert [e.duration for e in score.events] == [Fraction(1)] * 4
+    assert [e.pitch.name for e in score.events] == ["C4", "D4", "E4", "F4"]
+
+
+def test_fraction_timing_is_exact(tmp_path):
+    """Divisions that would round in float arithmetic stay exact as Fractions."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes(divisions=3, beats=4, beat_type=4)}
+    {_note("C", 4, 1)}{_note("D", 4, 1)}{_note("E", 4, 1)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert [e.onset for e in score.events] == [Fraction(0), Fraction(1, 3), Fraction(2, 3)]
+    assert sum(e.duration for e in score.events) == Fraction(1)
+
+
+def test_tuplets_add_up(tmp_path):
+    """A triplet of eighths covers one quarter, exactly."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes(divisions=6)}
+    {_note("C", 4, 2, tuplet=(3, 2))}
+    {_note("D", 4, 2, tuplet=(3, 2))}
+    {_note("E", 4, 2, tuplet=(3, 2))}
+    {_note("F", 4, 18)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    triplet = [e for e in score.events if e.in_tuplet]
+    assert len(triplet) == 3
+    assert sum(e.duration for e in triplet) == Fraction(1)
+    assert all(e.in_tuplet for e in triplet)
+    # The quarter after the triplet starts on beat 1 (0-indexed), not somewhere mid-beat.
+    assert score.events[3].onset == Fraction(1)
+
+
+def test_tied_notes_are_flagged(tmp_path):
+    """A tied note across a bar line is one note held, not two attacks (spec §8.1)."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    {_note("C", 4, 16, tie="start")}
+  </measure>
+  <measure number="2">
+    {_note("C", 4, 16, tie="stop")}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert score.events[0].tied_to_next and not score.events[0].tied_from_previous
+    assert score.events[1].tied_from_previous and not score.events[1].tied_to_next
+
+
+def test_pickup_advances_by_actual_length_not_time_signature(tmp_path):
+    """A 1/2-beat pickup must not consume a full 3/4 bar from the timeline (spec §5)."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="0" implicit="yes">
+    <attributes><divisions>4</divisions>
+      <time><beats>3</beats><beat-type>4</beat-type></time>
+      <clef number="1"><sign>G</sign><line>2</line></clef>
+    </attributes>
+    {_note("G", 4, 2)}
+  </measure>
+  <measure number="1">
+    {_note("C", 5, 4)}{_note("D", 5, 4)}{_note("E", 5, 4)}
+  </measure>
+</part>""",
+    )
+    score, report = normalize(path)
+    assert report.pickup_quarter_length == Fraction(1, 2)
+    assert score.measures[0].is_pickup and score.measures[0].length == Fraction(1, 2)
+    assert score.measures[1].start == Fraction(1, 2)
+    assert score.events[1].onset == Fraction(1, 2)  # the first downbeat of measure 1
+
+
+def test_chord_members_share_an_onset(tmp_path):
+    """A chord is multiple notes at the same onset, each with duration (first) or zero (rest)."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    {_note("C", 4, 16)}
+    {_note("E", 4, 16, chord=True)}
+    {_note("G", 4, 16, chord=True)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert len(score.events) == 3
+    assert {e.onset for e in score.events} == {Fraction(0)}
+    assert score.events[0].duration == Fraction(4)
+    assert score.events[1].duration == Fraction(0)  # chord member rides on the root
+
+
+def test_lyrics_are_attached(tmp_path):
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    {_note("C", 4, 16, lyric="A")}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert score.events[0].lyric == "A"
+
+
+def test_repeat_barlines(tmp_path):
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    <barline location="left"><bar-style>heavy-light</bar-style>
+      <repeat direction="forward"/></barline>
+    {_note("C", 4, 16)}
+    <barline location="right"><bar-style>light-heavy</bar-style>
+      <repeat direction="backward"/></barline>
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    m = score.measures[0]
+    assert m.repeat_start and m.repeat_end
+
+
+def test_measure_mismatch_is_reported(tmp_path):
+    """A short measure is noted even without the repair pass having touched it."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    {_note("C", 4, 8)}
+  </measure>
+</part>""",
+    )
+    score, report = normalize(path)
+    assert report.measure_mismatches == [(1, Fraction(2), Fraction(4))]
+    # The measure is still exactly as long as the time signature says.
+    assert score.measures[0].length == Fraction(4)
+
+
+def test_italian_tempo(tmp_path):
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    <direction><direction-type><words>Andante</words></direction-type></direction>
+    {_note("C", 4, 16)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert score.tempo_bpm == 76.0 and score.tempo_source == "italian:andante"
+
+
+def test_mxl_zip_is_read(tmp_path):
+    """An .mxl is just a zip wrapping the MusicXML; opening it should work."""
+    import zipfile
+
+    src = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}
+    {_note("C", 4, 16)}
+  </measure>
+</part>""",
+    )
+    archive = tmp_path / "score.mxl"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("score.xml", src.read_text())
+    score, _ = normalize(archive)
+    assert len(score.events) == 1 and score.events[0].pitch.midi == 60
+
+
+def test_non_numeric_measure_number_falls_back_to_zero(tmp_path):
+    """Audiveris sometimes emits measures numbered 'X4' or '2a'; the normalizer must survive."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="X4">{_attributes()}
+    {_note("C", 4, 16)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert score.measures[0].number == 4

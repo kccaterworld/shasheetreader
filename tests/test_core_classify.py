@@ -1,0 +1,110 @@
+"""Classification (spec §6): singers vs instruments, with the all-vocal fallback."""
+
+from fractions import Fraction
+
+from shasheetreader.core.classify import classify
+from shasheetreader.core.model import Event, EventKind, Part, PartKind, Pitch, Score
+
+
+def _part(part_id, name, staves=1, lyric: str | None = None):
+    staff_ids = [f"{part_id}#{i + 1}" for i in range(staves)]
+    part = Part(part_id=part_id, name=name, staff_ids=staff_ids)
+    events = []
+    if lyric is not None:
+        events.append(
+            Event(
+                EventKind.NOTE,
+                Fraction(0),
+                Fraction(1),
+                part_id,
+                staff_ids[0],
+                f"{part_id}#1",
+                1,
+                pitch=Pitch("C", 4),
+                lyric=lyric,
+            )  # fmt: skip
+        )
+    return part, events
+
+
+def _score(*entries) -> Score:
+    score = Score()
+    for part, events in entries:
+        score.parts.append(part)
+        score.events.extend(events)
+    return score
+
+
+def test_named_singers_win():
+    s = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "Alto", lyric="b"))
+    classify(s)
+    assert all(p.kind is PartKind.VOCAL for p in s.parts)
+    assert all(p.confidence >= 0.9 for p in s.parts)
+
+
+def test_piano_is_not_vocal():
+    """A named piano was classified, so the all-vocal fallback must not promote it."""
+    s = _score(_part("P1", "Piano", staves=2))
+    classify(s)
+    assert s.parts[0].kind is PartKind.ACCOMPANIMENT
+    assert any("no_vocal_parts" in w for w in s.warnings)
+
+
+def test_section_label_counts_as_vocal():
+    """'S1', 'A.II' and similar are standard choral abbreviations."""
+    s = _score(_part("P1", "S1"), _part("P2", "A.II"), _part("P3", "Ten.3"))
+    classify(s)
+    assert all(p.kind is PartKind.VOCAL for p in s.parts)
+
+
+def test_lyrics_beside_named_singers_do_not_make_an_instrument_vocal():
+    """Audiveris sometimes glues a lyric onto an accompaniment staff; the labels should win."""
+    s = _score(
+        _part("P1", "Soprano", lyric="a"),
+        _part("P2", "Alto", lyric="b"),
+        _part("P3", "Violino I", lyric="x"),
+    )
+    classify(s)
+    assert s.part("P1").kind is PartKind.VOCAL
+    assert s.part("P2").kind is PartKind.VOCAL
+    assert s.part("P3").kind is PartKind.ACCOMPANIMENT
+
+
+def test_unknown_parts_beside_singers_become_accompaniment():
+    s = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "", staves=1))
+    classify(s)
+    assert s.part("P2").kind is PartKind.ACCOMPANIMENT
+    assert "labelled singers" in " ".join(s.part("P2").evidence)
+
+
+def test_in_B_does_not_match_bass():
+    """A transposing-instrument indicator must not slip into the vocal set."""
+    s = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "in B"))
+    classify(s)
+    assert s.part("P2").kind is not PartKind.VOCAL
+
+
+def test_two_staves_without_a_label_defaults_to_accompaniment():
+    """Classical convention: a grand staff with no name is piano, not an unnamed choir."""
+    s = _score(_part("P1", "", staves=2))
+    classify(s)
+    # No singers at all triggers the all-vocal fallback; add one so the piano decision stands.
+    s2 = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "", staves=2))
+    classify(s2)
+    assert s2.part("P2").kind is PartKind.ACCOMPANIMENT
+
+
+def test_fallback_when_nothing_classifies():
+    """Spec §6: all-vocal fallback with a warning that triggers an auto-report."""
+    s = _score(_part("P1", "???", staves=1), _part("P2", "", staves=1))
+    classify(s)
+    assert all(p.kind is PartKind.VOCAL for p in s.parts)
+    assert all(p.confidence == 0.0 for p in s.parts)
+    assert any("classification_fallback" in w for w in s.warnings)
+
+
+def test_instruments_in_many_languages():
+    s = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "Flöte"), _part("P3", "Fagotto"),
+               _part("P4", "Violoncello"))  # fmt: skip
+    classify(s)
+    assert [p.kind for p in s.parts[1:]] == [PartKind.ACCOMPANIMENT] * 3
