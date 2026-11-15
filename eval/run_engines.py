@@ -58,9 +58,9 @@ def run_audiveris(pdf: Path, out: Path, mem: str, constants: list[str]) -> dict:
     return res
 
 
-def run_postprocess(mxl: Path, omr: Path, dest: Path) -> str:
+def run_postprocess(mxls: list[Path] | Path, omr: Path, dest: Path) -> str:
     try:
-        r = postprocess(mxl, omr, dest)
+        r = postprocess(mxls, omr, dest)
     except CollationError as exc:
         return f"failed: {exc}"
     ts = [f"m{f.measure} {f.old}->{f.new}" for f in r.time_signature_fixes]

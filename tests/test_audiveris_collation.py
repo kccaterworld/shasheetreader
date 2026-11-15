@@ -6,6 +6,8 @@ from shasheetreader.omr.audiveris_collation import (
     CollationError,
     PhysicalPart,
     collate,
+    collate_layout,
+    join_movements,
     merge_parts,
     names_match,
 )
@@ -48,10 +50,17 @@ def test_dropped_part_maps_by_name_then_order():
     assert collate(systems) == [[0, 1, 2, 3], [1, 3], [0, 1]]
 
 
-def test_unmappable_staff_configuration_raises():
+def test_part_missing_from_the_reference_becomes_its_own_line():
+    # The longest system leaves the piano out; dropping its music would lose notes.
     systems = [[P("Piano", 1, 2)], [P("Soprano", 2), P("Alto", 3)]]
-    with pytest.raises(CollationError):
-        collate(systems)
+    reference, mapping = collate_layout(systems)
+    assert reference == [P("Soprano", 2), P("Alto", 3), P("Piano", 1, 2)]
+    assert mapping == [[2], [0, 1]]
+
+
+def test_extra_line_is_reused_when_audiveris_links_the_same_part_again():
+    systems = [[P(None, 1), P(None, 2)], [P(None, 3, 2)], [P(None, 3, 2)]]
+    assert collate(systems) == [[0, 1], [2], [2]]
 
 
 def _measure(number, *, new_system=False, divisions=None, clef=None, pitch=None):
@@ -139,3 +148,55 @@ def test_merge_rejects_system_count_mismatch():
     score = _score({"P1": [_measure(1, pitch="C")]}, {"P1": "Soprano"})
     with pytest.raises(CollationError):
         merge_parts(score, [[P("Soprano", 1)], [P("S.", 1)]])
+
+
+def _movement(parts: dict[str, list[ET.Element]], staves: dict[str, int] | None = None):
+    score = _score(parts, {pid: pid for pid in parts})
+    for pid, n in (staves or {}).items():
+        part = next(p for p in score.findall("part") if p.get("id") == pid)
+        attrs = part.find("measure/attributes")
+        if attrs is None:
+            attrs = ET.Element("attributes")
+            part.find("measure").insert(0, attrs)
+        ET.SubElement(attrs, "staves").text = str(n)
+    for note in score.iter("note"):
+        ET.SubElement(note, "duration").text = "4"
+    return score
+
+
+def test_join_movements_renumbers_and_matches_parts_by_layout():
+    first = _movement(
+        {
+            "P1": [_measure(1, divisions=1, pitch="C"), _measure(2, pitch="D")],
+            "P2": [_measure(1, divisions=1, pitch="E"), _measure(2, pitch="F")],
+            "P3": [_measure(1, divisions=1, pitch="G"), _measure(2, pitch="A")],
+        },
+        {"P3": 2},
+    )
+    # The second movement lost the middle part; the piano is still recognisable by its two staves.
+    second = _movement(
+        {
+            "P1": [_measure(1, divisions=1, pitch="B")],
+            "P2": [_measure(1, divisions=1, pitch="C")],
+        },
+        {"P2": 2},
+    )
+    joined, mapping = join_movements([first, second])
+
+    assert mapping == [[0, 1, 2], [0, 2]]
+    parts = joined.findall("part")
+    assert len(parts) == 3
+    for part in parts:
+        assert [m.get("number") for m in part.findall("measure")] == ["1", "2", "3"]
+    assert parts[0].findall("measure")[2].findtext("note/pitch/step") == "B"
+    assert parts[2].findall("measure")[2].findtext("note/pitch/step") == "C"
+    rest = parts[1].findall("measure")[2].find("note")
+    assert rest.find("rest").get("measure") == "yes"
+    assert rest.findtext("duration") == "4"
+
+
+def test_join_of_one_movement_is_unchanged():
+    only = _movement({"P1": [_measure(1, divisions=1, pitch="C")]})
+    joined, mapping = join_movements([only])
+    assert joined is only
+    assert mapping == [[0]]

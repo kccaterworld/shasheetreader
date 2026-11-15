@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from shasheetreader.omr.audiveris_collation import CollationError
-from shasheetreader.omr.audiveris_postprocess import postprocess
+from shasheetreader.omr.audiveris_postprocess import movement_files, postprocess
 
 
 def main() -> None:
@@ -27,12 +27,12 @@ def main() -> None:
             r = json.loads(f.read_text())
             rows.append((r["wall_s"], r["pages"], r["peak_mb"] or 0))
             settings.update(c for c in r.get("constants", []) if "Language" not in c)
-            mxl, omr = next(f.parent.glob("*.mxl"), None), next(f.parent.glob("*.omr"), None)
-            if mxl and omr:
+            mxls, omr = movement_files(f.parent), next(f.parent.glob("*.omr"), None)
+            if mxls and omr:
                 with tempfile.TemporaryDirectory() as tmp:
                     t = time.perf_counter()
                     try:
-                        postprocess(mxl, omr, Path(tmp) / "out.musicxml")
+                        postprocess(mxls, omr, Path(tmp) / "out.musicxml")
                     except CollationError:
                         continue  # the pipeline falls back to raw output; no repair time to count
                     post.append(time.perf_counter() - t)

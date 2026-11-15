@@ -7,14 +7,19 @@ import re
 import shutil
 import subprocess
 import time
-import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pymupdf
 
-from shasheetreader.omr.audiveris_collation import CollationError
-from shasheetreader.omr.audiveris_postprocess import PostprocessReport, postprocess
+from shasheetreader.omr.audiveris_collation import CollationError, join_movements
+from shasheetreader.omr.audiveris_postprocess import (
+    PostprocessReport,
+    movement_files,
+    postprocess,
+    read_mxl,
+)
 from shasheetreader.omr.base import (
     InvalidPdfError,
     OmrFailedError,
@@ -91,7 +96,8 @@ def _log_warnings(log_text: str) -> list[OmrWarning]:
 
 
 def _repair_warnings(r: PostprocessReport) -> list[OmrWarning]:
-    out = []
+    # A movement kept as exported loses nothing but may split a voice across parts: report it.
+    out = [OmrWarning(WarningKind.COLLATION_FAILED, msg) for msg in r.collation_failures]
     for fix in r.time_signature_fixes:
         out.append(
             OmrWarning(
@@ -125,10 +131,10 @@ def _repair_warnings(r: PostprocessReport) -> list[OmrWarning]:
     return out
 
 
-def _unzip_mxl(mxl: Path, dest: Path) -> None:
-    with zipfile.ZipFile(mxl) as z:
-        name = next(n for n in z.namelist() if not n.startswith("META-INF"))
-        dest.write_bytes(z.read(name))
+def _write_raw(mxls: list[Path], dest: Path) -> None:
+    """Audiveris's own export, movements joined: parts may be split per system, nothing lost."""
+    joined, _ = join_movements([read_mxl(m) for m in mxls])
+    ET.ElementTree(joined).write(dest, encoding="utf-8", xml_declaration=True)
 
 
 @dataclass
@@ -171,7 +177,7 @@ class AudiverisBackend:
 
         if proc.returncode in (137, 143, -9, -15) or "OutOfMemoryError" in text:
             raise OmrOutOfMemoryError(f"Audiveris ran out of memory (exit {proc.returncode})", log)
-        mxls = sorted(workdir.glob("*.mxl"))
+        mxls = movement_files(workdir)
         omr = next(workdir.glob("*.omr"), None)
         if proc.returncode != 0 or not mxls:
             raise OmrFailedError(
@@ -186,17 +192,17 @@ class AudiverisBackend:
         if len(mxls) > 1:
             warnings.append(
                 OmrWarning(
-                    WarningKind.ENGINE_WARNING, f"{len(mxls)} movements exported; using the first"
+                    WarningKind.ENGINE_WARNING,
+                    f"Audiveris split the score into {len(mxls)} movements; joined them",
                 )
             )
         out = workdir / f"{pdf.stem}.corrected.musicxml"
         try:
             if omr is None:
                 raise CollationError("no .omr book was written")
-            warnings += _repair_warnings(postprocess(mxls[0], omr, out))
+            warnings += _repair_warnings(postprocess(mxls, omr, out))
         except CollationError as exc:
-            # Keep Audiveris's own export: parts may be split per system, but no music is lost.
-            _unzip_mxl(mxls[0], out)
+            _write_raw(mxls, out)
             warnings.append(OmrWarning(WarningKind.COLLATION_FAILED, str(exc)))
 
         return OmrResult(

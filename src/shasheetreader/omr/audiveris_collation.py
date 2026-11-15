@@ -30,21 +30,45 @@ class CollationError(Exception):
     """The .omr book and the MusicXML export disagree; keep Audiveris's own collation."""
 
 
-def read_book_systems(omr: Path) -> tuple[list[list[PhysicalPart]], dict[int, int]]:
-    """Return every system's physical parts (all pages, in order) and staff counts per logical."""
+def read_book_movements(omr: Path) -> list[list[list[PhysicalPart]]]:
+    """Every movement's systems, each a list of physical parts in top-to-bottom order.
+
+    Audiveris starts a new movement (one MusicXML file each) wherever a page's layout breaks
+    with the one before, which on a poor scan can happen several times in one song. Each
+    movement numbers its logical parts from 1 with its own staff counts, so its systems only
+    make sense against its own logical-part list.
+    """
     with zipfile.ZipFile(omr) as z:
         book = ET.fromstring(z.read("book.xml"))
-    staff_counts = {
-        int(lp.get("id")): int(lp.get("staff-count", "1")) for lp in book.iter("logical-part")
-    }
-    systems = []
-    for system in book.iter("system"):
-        parts = []
-        for part in system.findall("part"):
-            lid = int(part.get("logical-id"))
-            parts.append(PhysicalPart(part.get("name"), lid, staff_counts.get(lid, 1)))
-        systems.append(parts)
-    return systems, staff_counts
+    pages = {sheet.get("number"): sheet.findall("page") for sheet in book.findall("sheet")}
+    scores = book.findall("score")
+    if not scores:  # a book without movement records: treat it as one movement
+        counts = _staff_counts(book.iter("logical-part"))
+        return [[_system(sy, counts) for sy in book.iter("system")]]
+    movements = []
+    for score in scores:
+        counts = _staff_counts(score.findall("logical-part"))
+        systems = []
+        for ref in score.findall("page"):
+            sheet_pages = pages.get(ref.get("sheet-number"), [])
+            idx = int(ref.get("sheet-page-id", "1")) - 1
+            if not 0 <= idx < len(sheet_pages):
+                raise CollationError(f"book refers to missing page {ref.attrib}")
+            systems += [_system(sy, counts) for sy in sheet_pages[idx].findall("system")]
+        movements.append(systems)
+    return movements
+
+
+def _staff_counts(logical_parts) -> dict[int, int]:
+    return {int(lp.get("id")): int(lp.get("staff-count", "1")) for lp in logical_parts}
+
+
+def _system(system: ET.Element, counts: dict[int, int]) -> list[PhysicalPart]:
+    parts = []
+    for part in system.findall("part"):
+        lid = int(part.get("logical-id"))
+        parts.append(PhysicalPart(part.get("name"), lid, counts.get(lid, 1)))
+    return parts
 
 
 def _norm(name: str | None) -> str:
@@ -65,18 +89,27 @@ def names_match(a: str | None, b: str | None) -> bool:
 
 
 def collate(systems: list[list[PhysicalPart]]) -> list[list[int]]:
-    """Map each system's physical parts to canonical part indices.
+    """Map each system's physical parts to canonical part indices (see collate_layout)."""
+    return collate_layout(systems)[1]
+
+
+def collate_layout(
+    systems: list[list[PhysicalPart]],
+) -> tuple[list[PhysicalPart], list[list[int]]]:
+    """The canonical parts, and each system's physical parts mapped onto them.
 
     The reference layout is the first system with the most parts. A system with the same
     staff-count signature maps positionally; otherwise parts are matched by name, then by order
-    among the remaining reference parts with the same staff count.
+    among the remaining reference parts with the same staff count. A part that still has no
+    place (say a piano left out of the longest system) becomes a canonical part of its own:
+    a separate line is better than losing its music.
     """
-    reference = max(systems, key=len)
+    reference = list(max(systems, key=len))
     ref_sig = [p.staff_count for p in reference]
     mapping = []
     for system in systems:
         if [p.staff_count for p in system] == ref_sig:
-            mapping.append(list(range(len(reference))))
+            mapping.append(list(range(len(ref_sig))))
             continue
         assigned: list[int | None] = [None] * len(system)
         used: set[int] = set()
@@ -100,10 +133,24 @@ def collate(systems: list[list[PhysicalPart]]) -> list[list[int]]:
                     assigned[i], floor = j, j
                     used.add(j)
                     break
-        if any(a is None for a in assigned):
-            raise CollationError(f"cannot map system parts {system} onto {reference}")
-        mapping.append(assigned)
-    return mapping
+            else:
+                # Same logical part as an earlier extra line: Audiveris linked them itself.
+                j = next(
+                    (
+                        j
+                        for j, ref in enumerate(reference)
+                        if j not in used
+                        and (ref.logical_id, ref.staff_count) == (part.logical_id, part.staff_count)
+                    ),
+                    None,
+                )
+                if j is None:
+                    reference.append(part)
+                    j = len(reference) - 1
+                assigned[i] = j
+                used.add(j)
+        mapping.append([a for a in assigned if a is not None])  # all assigned by now
+    return reference, mapping
 
 
 def _system_starts_of(measures: list[ET.Element]) -> list[int]:
@@ -186,8 +233,7 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
     Measures are aligned by their number attribute because Audiveris sometimes omits a measure
     from a part instead of padding it; such gaps become whole-measure rests.
     """
-    mapping = collate(systems)
-    reference = max(systems, key=len)
+    reference, mapping = collate_layout(systems)
     # Audiveris exports logical part N as MusicXML part "PN".
     parts = {p.get("id"): p for p in score.findall("part")}
     master = max(parts.values(), key=lambda p: len(p.findall("measure"))).findall("measure")
@@ -247,3 +293,59 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
                 new_part.append(m)
             prev_source = source_id
     return out
+
+
+def _layout(score: ET.Element) -> list[PhysicalPart]:
+    """A score's parts as one 'system', so movements can be collated like systems are."""
+    names = {sp.get("id"): sp.findtext("part-name") for sp in score.iter("score-part")}
+    return [
+        PhysicalPart(
+            names.get(part.get("id")),
+            i,
+            max((int(st.text) for st in part.iter("staves") if st.text), default=1),
+        )
+        for i, part in enumerate(score.findall("part"))
+    ]
+
+
+def join_movements(scores: list[ET.Element]) -> tuple[ET.Element, list[list[int]]]:
+    """Join movements into one score, matching their parts like systems; return the mapping too.
+
+    Measures are renumbered 1, 2, 3 ... across the whole piece. A part a movement lacks gets
+    whole-measure rests for it. The header (title, credits) comes from the first movement.
+    """
+    if len(scores) == 1:
+        return scores[0], [list(range(len(scores[0].findall("part"))))]
+    layouts = [_layout(score) for score in scores]
+    reference, mapping = collate_layout(layouts)
+
+    out = ET.Element(scores[0].tag, scores[0].attrib)
+    for child in scores[0]:
+        if child.tag not in ("part-list", "part"):
+            out.append(copy.deepcopy(child))
+    part_list = ET.SubElement(out, "part-list")
+    for c in range(len(reference)):
+        s = next(s for s in range(len(scores)) if c in mapping[s])
+        source = scores[s].findall("part")[mapping[s].index(c)].get("id")
+        sp = copy.deepcopy(
+            next(sp for sp in scores[s].iter("score-part") if sp.get("id") == source)
+        )
+        sp.set("id", f"P{c + 1}")
+        for el in sp.iter():
+            if el.get("id", "").startswith(f"{source}-"):
+                el.set("id", el.get("id").replace(f"{source}-", f"P{c + 1}-", 1))
+        part_list.append(sp)
+
+    new_parts = [ET.SubElement(out, "part", {"id": f"P{c + 1}"}) for c in range(len(reference))]
+    number = 0
+    for s, score in enumerate(scores):
+        parts = score.findall("part")
+        master = max(parts, key=lambda p: len(p.findall("measure"))).findall("measure")
+        for c, new_part in enumerate(new_parts):
+            measures = parts[mapping[s].index(c)].findall("measure") if c in mapping[s] else []
+            for k in range(len(master)):
+                m = copy.deepcopy(measures[k]) if k < len(measures) else _rest_measure(master, k)
+                m.set("number", str(number + k + 1))
+                new_part.append(m)
+        number += len(master)
+    return out, mapping
