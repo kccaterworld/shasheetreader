@@ -309,6 +309,50 @@ identical across all four conditions for every piece, so these swings are engine
 Not yet measured: the `light` and `heavy` profiles and real scans (no ground truth; use
 `eval/scan_report.py`).
 
+## Real choir PDFs: smoke test (run `real-1`, 2026-11-15)
+
+Twenty arrangements a choir actually rehearses from (kept out of git, in `real-pdfs/`): 11 typeset
+PDFs and 9 page-image PDFs, 310 pages. There is no ground truth, so `eval/real_report.py` checks
+what can be checked without one: did OMR finish, which parts became singers, how many notes each
+got, how many measures don't add up, and a few SUSPICIOUS flags (a near-empty singer, very few
+notes per page, more lines than SSAATTBB).
+
+| outcome | pieces |
+| --- | --- |
+| clean: plausible singers, few or no bad measures | 9 (cant-help-falling-in-love, cant-take-my-eyes-off-you, lover-girl, my-girl, my-way, river, silver-bells, the-longest-time, viva-la-vida) |
+| finished but suspicious | 5 |
+| OMR failed: page image too large for Audiveris | 5 |
+| OMR failed: out of memory (61 pages, 3 GB cap) | 1 |
+
+**Every typeset PDF that finished came out usable, with one misclassification (white-winter-hymnal,
+below).** Singers were named from the part labels
+(Solo, Soprano 1/2, Alto 1/2, Tenor, Baritone, Bass), drum kits and beatbox parts went to
+accompaniment, and bad measures stayed under 1-2% of the total.
+
+Failures and flags, by cause:
+
+- **Screenshots claiming 72 DPI (5 failures).** Phone screenshots saved as PDF get one point per
+  pixel, so a 1170-pixel-wide page "is" 16 inches wide. Audiveris renders every PDF page at our
+  400 DPI, which blows it up 5.5 times to about 55 Mpx, over its 20 Mpx limit; it removes the
+  sheet and the whole book fails. viva-la-vida is also a screenshot but declares 216 DPI, so it
+  rendered at a sane size and read cleanly. Fix: render image-only pages at their native pixel
+  size instead of at `pdfResolution`.
+- **61 pages exceeded 3 GB (last-christmas).** Memory grows with the book. The web app needs a
+  page limit or processing in page batches anyway.
+- **can-you-feel-the-love-tonight** (300 DPI scan, 70 s/page): parts are labelled only "Voice",
+  so naming falls back to "Voice 1 1" and so on, split into 11 lines; a third of the measures
+  don't add up. The worst read of the set.
+- **i-want-it-that-way** (277 DPI scan): part collation failed, so only 16 measures and a handful
+  of notes survived for most singers.
+- **white-winter-hymnal**: the body-percussion staves were classified as singers (one label was
+  OCR'd as "Body Pero."), and they dilute the notes-per-page count.
+- **god-rest-ye-merry-gentlemen / so-easy-to-fall-in-love**: "Vocal Percussion (solo)" and a
+  sparse "Soprano 2" are near-empty but probably correct; the score really does leave them mostly
+  silent.
+
+Speed: 20 s/page over the pieces that finished (typeset pages are lighter than Mutopia's), peak
+2.5 GB on a 27-page book.
+
 ## Training Audiveris's classifier (2026-10-18)
 
 Findings from building the training pipeline, since the spec assumed otherwise:

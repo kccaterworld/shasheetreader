@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from shasheetreader.omr.audiveris_collation import CollationError
 from shasheetreader.omr.audiveris_postprocess import postprocess
 
 
@@ -30,7 +31,10 @@ def main() -> None:
             if mxl and omr:
                 with tempfile.TemporaryDirectory() as tmp:
                     t = time.perf_counter()
-                    postprocess(mxl, omr, Path(tmp) / "out.musicxml")
+                    try:
+                        postprocess(mxl, omr, Path(tmp) / "out.musicxml")
+                    except CollationError:
+                        continue  # the pipeline falls back to raw output; no repair time to count
                     post.append(time.perf_counter() - t)
     if not rows:
         sys.exit("no run.json files found")
