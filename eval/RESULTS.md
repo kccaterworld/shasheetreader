@@ -337,13 +337,22 @@ Failures and flags, by cause:
   sheet and the whole book fails. viva-la-vida is also a screenshot but declares 216 DPI, so it
   rendered at a sane size and read cleanly. Fix: render image-only pages at their native pixel
   size instead of at `pdfResolution`.
-- **61 pages exceeded 3 GB (last-christmas).** Memory grows with the book. The web app needs a
-  page limit or processing in page batches anyway.
+- **61 pages exceeded 3 GB (last-christmas). Fixed.** Two causes. Audiveris's launcher allows
+  an 8 GB Java heap, so the heap grows lazily and a capped process is killed instead of
+  collecting garbage; starting the bundled Java with a 1.5 GB heap cut a 27-page score from 2.5 to
+  1.7 GB at the same speed. But Audiveris also reloads every sheet to export a book, so 61 pages
+  still died under 2 GB at the very end. PDFs over 20 pages are now read in even page batches
+  (16 + 15 + 15 + 15 here), each in its own process, and joined: run `real-long-batched` finished
+  in 1088 s under a 2 GB cap with 9 singers over 122 measures. Still to look at: 128 of 1080
+  measures don't add up (12%, against 1-2% for the other typeset pieces).
 - **can-you-feel-the-love-tonight** (300 DPI scan, 70 s/page): parts are labelled only "Voice",
   so naming falls back to "Voice 1 1" and so on, split into 11 lines; a third of the measures
   don't add up. The worst read of the set.
 - **i-want-it-that-way** (277 DPI scan): part collation failed, so only 16 measures and a handful
-  of notes survived for most singers.
+  of notes survived for most singers. **Fixed:** Audiveris had split the song into 6 movements
+  and we used only the first, collated against the systems of all six. Each movement is now
+  collated against its own parts and the movements are joined: 90 measures, five parts, 136-310
+  notes per singer. Mutopia scores are unchanged.
 - **white-winter-hymnal**: the body-percussion staves were classified as singers (one label was
   OCR'd as "Body Pero."), and they dilute the notes-per-page count.
 - **god-rest-ye-merry-gentlemen / so-easy-to-fall-in-love**: "Vocal Percussion (solo)" and a

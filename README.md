@@ -44,6 +44,7 @@ repair step on Audiveris's output.
 
 | date | runs | Audiveris settings | pieces / pages | s/page (overall) | s/page (range) | 1-page PDF, median s | peak MB (median / max) | post-process, median s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-15 | real-long-batched (61 pages in 4 batches; peak is the last batch only) | pdfResolution=400; heap 1.5 GB; batches of ≤20 pages | 1 / 61 | 17.8 | 17.8–17.8 | – | 1260 / 1260 | – |
 | 2026-11-15 | real-1 (the choir's own PDFs; 6 failed early, about 20 s/page over the rest) | pdfResolution=400 | 20 / 310 | 17.7 | 2.5–69.8 | – | 1502 / 2507 | 0.99 |
 | 2026-10-18 | test-scan-medium400 (scans at 400 DPI) | pdfResolution=400 | 14 / 24 | 30.7 | 25.8–42.0 | 30.0 | 1276 / 1866 | 0.11 |
 | 2026-10-18 | test-scan-medium (scans at 300 DPI) | pdfResolution=400 | 14 / 24 | 32.9 | 28.7–45.9 | 33.0 | 1364 / 1625 | 0.12 |
