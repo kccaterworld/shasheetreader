@@ -1,0 +1,91 @@
+// The API's shapes, as src/shasheetreader/web/app.py and summary.py send them.
+
+export type JobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+export type Stage = 'rendering' | 'recognizing' | 'analyzing' | 'exporting';
+export type Order = 'performed' | 'written';
+
+export interface JobStatus {
+  id: string;
+  filename: string;
+  state: JobState;
+  stage: Stage | null;
+  position: number; // 1 = next to run; 0 = not waiting
+  pages: { done: number; total: number | null };
+  error: string | null;
+  report: { state: 'sending' | 'sent' | 'not_sent'; notice: string | null } | null;
+}
+
+export interface Voice {
+  index: number;
+  id: string;
+  name: string;
+  part: string;
+  staves: number[];
+  divisi_of: string | null;
+  method: string;
+  confidence: number | null;
+  notes: number;
+  files: { isolated: string; predominant: string };
+  mix: { volume: number; pan: number };
+}
+
+export interface Measure {
+  index: number;
+  number: number;
+  start: number; // quarter notes, written order
+  length: number;
+  beats: number;
+  beat_type: number;
+  pickup: boolean;
+}
+
+export interface Note {
+  voice: number;
+  onset: number; // quarter notes, written order
+  duration: number;
+  sound: number; // how long it rings from this attack; 0 for a tie continuation or grace note
+  pitch: number; // MIDI
+  staff: number;
+  measure: number;
+  lyric?: string;
+  tied?: boolean;
+}
+
+export interface Warning {
+  kind: string;
+  tag: string;
+  severity: 'warn' | 'info';
+  message: string;
+  measures: number[];
+  voice: number | null;
+}
+
+export interface Player {
+  title: string;
+  composer: string;
+  filename: string;
+  tempo: { bpm: number; source: string };
+  parts: { id: string; name: string; kind: string; staves: number[] }[];
+  staves: { id: string; part: string }[];
+  measures: Measure[];
+  performed: { measure: number; start: number; pass: number }[];
+  voices: Voice[];
+  featured: number | null;
+  notes: Note[];
+  warnings: Warning[];
+  downloads: { zip: string; files: number };
+  pages: number | null;
+}
+
+export interface ReportResult {
+  sent: boolean;
+  notice: string | null;
+  report_id: string | null;
+}
+
+export interface Channel {
+  volume: number; // 1 = the featured level
+  pan: number; // -1 left .. 1 right
+  mute: boolean;
+  solo: boolean;
+}

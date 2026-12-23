@@ -1,0 +1,348 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import * as api from '../lib/api';
+  import { Engine } from '../lib/audio';
+  import {
+    audible,
+    buildTimeline,
+    clock,
+    countIn,
+    defaultMix,
+    translate,
+    type Timeline,
+  } from '../lib/timeline';
+  import type { Channel, JobStatus, Order, Player } from '../lib/types';
+  import Brand from './Brand.svelte';
+  import ReportDialog from './ReportDialog.svelte';
+  import ScorePanel from './ScorePanel.svelte';
+
+  let { jobId, status, onleave }: { jobId: string; status: JobStatus; onleave: () => void } = $props();
+
+  let player = $state<Player | null>(null);
+  let xml = $state('');
+  let error = $state('');
+
+  let order = $state<Order>('performed');
+  let bpm = $state(100);
+  let channels = $state<Channel[]>([]);
+  let featured = $state(0);
+  let playing = $state(false);
+  let position = $state(0);
+  let metronome = $state(false);
+  let countInOn = $state(true);
+  let colour = $state(true);
+  let levels = $state<number[]>([]);
+  let count = $state(0);
+  let reportOpen = $state(false);
+  let focus = $state<{ measure: number; n: number } | null>(null);
+
+  let engine = $state.raw<Engine | null>(null); // reactive, so effects wait for it
+  let shown: Timeline | null = null;
+
+  const timeline = $derived(player ? buildTimeline(player, order) : null);
+  const total = $derived(timeline ? timeline.total : 0);
+  const counting = $derived(player ? countIn(player) : { beats: 4, beat: 1 });
+  const silent = $derived(channels.map((_, i) => i).filter((i) => !audible(channels, i)));
+  const flagged = $derived(player ? player.warnings.flatMap((w) => w.measures) : []);
+  const query = $derived(api.downloadQuery(order, bpm, featured, channels));
+  const first = $derived(player?.measures.find((m) => !m.pickup) ?? player?.measures[0]);
+  const warnCount = $derived(player ? player.warnings.filter((w) => w.severity === 'warn').length : 0);
+  const beatIndex = $derived(Math.floor(position / counting.beat));
+
+  onMount(() => {
+    let alive = true;
+    let frame = 0;
+    let tick = 0;
+    (async () => {
+      try {
+        const [p, text] = await Promise.all([api.player(jobId), api.musicxml(jobId)]);
+        if (!alive) return;
+        bpm = Math.round(p.tempo.bpm);
+        featured = p.featured ?? 0;
+        channels = defaultMix(p.voices.length, featured);
+        engine = new Engine(p.voices.length);
+        engine.onEnd = () => (playing = false);
+        xml = text;
+        player = p;
+      } catch (e) {
+        error = e instanceof api.ApiError ? e.message : 'The player could not be loaded.';
+      }
+    })();
+    const loop = () => {
+      if (engine) {
+        playing = engine.playing;
+        if (playing) {
+          position = engine.position();
+          count = engine.countNumber(counting.beat, counting.beats);
+        } else count = 0;
+        if (++tick % 3 === 0) levels = engine.levels();
+      }
+      frame = requestAnimationFrame(loop);
+    };
+    frame = requestAnimationFrame(loop);
+    const keys = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.code !== 'Space' || t.closest('input, textarea, select, button, dialog, a')) return;
+      e.preventDefault();
+      toggle();
+    };
+    document.addEventListener('keydown', keys);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(frame);
+      document.removeEventListener('keydown', keys);
+      engine?.close();
+    };
+  });
+
+  // The engine follows the order (keeping the musical spot), tempo, metronome and mixer.
+  // Each effect reads its values before checking the engine, so it subscribes to them.
+  $effect(() => {
+    const t = timeline;
+    if (!engine || !t) return;
+    const at = shown ? translate(shown, t, engine.position()) : 0;
+    shown = t;
+    engine.setTimeline(t, at);
+    if (!engine.playing) position = at;
+  });
+  $effect(() => {
+    const tempo = bpm;
+    engine?.setTempo(tempo);
+  });
+  $effect(() => {
+    const on = metronome;
+    if (engine) engine.metronome = on;
+  });
+  $effect(() => {
+    const levels = channels.map((c, i) => ({ gain: audible(channels, i) ? c.volume ** 2 : 0, pan: c.pan }));
+    levels.forEach((level, i) => engine?.setVoice(i, level));
+  });
+
+  function toggle() {
+    if (!engine) return;
+    if (engine.playing) engine.pause();
+    else engine.play(countInOn && engine.position() <= 0, counting.beats, counting.beat);
+    playing = engine.playing;
+    position = Math.max(0, engine.position());
+  }
+
+  function seek(q: number) {
+    engine?.seek(q);
+    if (!engine?.playing) position = q;
+  }
+
+  let scrubbing = false;
+  function scrub(e: PointerEvent) {
+    const bar = e.currentTarget as HTMLElement;
+    const r = bar.getBoundingClientRect();
+    seek(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total);
+  }
+
+  function feature(i: number) {
+    featured = i;
+    const fresh = defaultMix(channels.length, i);
+    channels = channels.map((c, k) => ({ ...fresh[k], mute: c.mute, solo: c.solo }));
+  }
+
+  const voiceColour = (i: number) => `var(--v${(i % 8) + 1})`;
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+</script>
+
+{#if error}
+  <div class="page">
+    <header class="topbar"><Brand /></header>
+    <div class="stage-wrap">
+      <div class="panel">
+        <div class="panel-body">
+          <p class="error" role="alert">{error}</p>
+          <div class="row-buttons"><button class="btn primary" onclick={onleave}>Upload a score</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+{:else if !player || !timeline}
+  <div class="loading" style="min-height:100vh">
+    <span class="bar indeterminate" style="width:220px"><i></i></span>Opening the player…
+  </div>
+{:else}
+  <div class={['app', { playing: playing }]}>
+    <header class="topbar">
+      <Brand />
+      <div class="piece">
+        <p class="eyebrow">Rehearsal tracks</p>
+        <h1>{player.title || player.filename}</h1>
+        {#if player.composer}<p class="byline">{player.composer}</p>{/if}
+      </div>
+      <ul class="meta" aria-label="Score facts">
+        <li>{plural(player.voices.length, 'voice')}</li>
+        <li>{plural(player.measures.length, 'measure')}</li>
+        {#if first}<li>{first.beats}/{first.beat_type}</li>{/if}
+        {#if player.pages}<li>{plural(player.pages, 'page')}</li>{/if}
+      </ul>
+      <div class="actions">
+        <button class="btn ghost" onclick={() => (reportOpen = true)}>Report a problem</button>
+        <button class="btn ghost" onclick={onleave}>New score</button>
+        <a class="btn primary" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>Download all</a>
+      </div>
+    </header>
+
+    <ScorePanel
+      {player}
+      {xml}
+      {timeline}
+      {position}
+      {playing}
+      {silent}
+      {flagged}
+      {focus}
+      {count}
+      bind:order
+      bind:colour
+      onseek={seek}
+    />
+
+    <aside class="mixer" aria-label="Voices">
+      <div class="panel-head">
+        <h2>Voices</h2>
+        <p class="hint">The featured voice leads the practice mix.</p>
+      </div>
+      <div class="voices" style="--cols: {Math.min(4, player.voices.length)}">
+        {#each player.voices as voice, i (voice.id)}
+          <div class={['voice', { featured: featured === i, silent: silent.includes(i) }]}
+           
+           
+           
+            style="--vc: {voiceColour(i)}; --lvl: {levels[i] ?? 0}"
+          >
+            <div class="voice-id">
+              <span class="swatch"></span>
+              <div class="voice-name">
+                <strong title={voice.name}>{voice.name}</strong><small>{voice.notes} notes</small>
+              </div>
+              <div class="meter" aria-hidden="true"><i></i></div>
+            </div>
+            <div class="voice-buttons">
+              <button class={['tog mute', { on: channels[i].mute }]} aria-pressed={channels[i].mute} title="Mute {voice.name}"
+                onclick={() => (channels[i].mute = !channels[i].mute)}>M</button
+              >
+              <button class={['tog solo', { on: channels[i].solo }]} aria-pressed={channels[i].solo} title="Solo {voice.name}"
+                onclick={() => (channels[i].solo = !channels[i].solo)}>S</button
+              >
+              <label class="feature" title="Feature {voice.name} in the practice mix">
+                <input type="radio" name="feature" checked={featured === i} onchange={() => feature(i)} /><span
+                  >Feature</span
+                >
+              </label>
+            </div>
+            <label class="ctl vol"
+              ><span>Volume</span><input type="range" min="0" max="1.25" step="0.01" bind:value={channels[i].volume} /></label
+            >
+            <label class="ctl pan"
+              ><span>Pan</span><input type="range" min="-1" max="1" step="0.05" bind:value={channels[i].pan} /></label
+            >
+          </div>
+        {/each}
+      </div>
+    </aside>
+
+    <section class="warnings" aria-label="Warnings">
+      <div class="panel-head">
+        <h2>Worth a listen</h2>
+        {#if warnCount}<span class="badge">{warnCount}</span>{/if}
+      </div>
+      {#if status.report?.notice}<p class="notice notice-banner" role="note">{status.report.notice}</p>{/if}
+      {#if player.warnings.length}
+        <ul>
+          {#each player.warnings as w}
+            <li class={['warn', { info: w.severity === 'info' }]}>
+              <span class="tag">{w.tag}</span>
+              <p>{w.message}</p>
+              {#if w.measures.length}
+                <button
+                  class="link"
+                  onclick={() => (focus = { measure: w.measures[0], n: (focus?.n ?? 0) + 1 })}>Show in score</button
+                >
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="empty">Nothing looked wrong while reading this score.</p>
+      {/if}
+      <p class="honesty">Recognition is automatic and can be wrong. Listen through once before you rehearse.</p>
+    </section>
+
+    <section class="downloads" aria-label="Downloads">
+      <div class="panel-head"><h2>Downloads</h2></div>
+      <a class="dl-all" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>
+        <span>Everything</span><small>{player.downloads.files} MIDI files · zip</small>
+      </a>
+      <ul class="dl-list">
+        {#each player.voices as voice, i (voice.id)}
+          <li style="--vc: {voiceColour(i)}">
+            <span class="swatch"></span><span class="dl-name">{voice.name}</span>
+            <a class="dl" href={api.midiUrl(jobId, i, 'isolated', query)} download={voice.files.isolated}>Alone</a>
+            <a class="dl" href={api.midiUrl(jobId, i, 'predominant', query)} download={voice.files.predominant}
+              >Practice mix</a
+            >
+          </li>
+        {/each}
+      </ul>
+      <p class="fine">
+        Files follow the player: {order === 'performed' ? 'repeats played out' : 'as written'}, {bpm} BPM, and
+        practice mixes use the mixer above.
+      </p>
+    </section>
+
+    <footer class="transport" aria-label="Playback">
+      <button class="play" onclick={toggle} aria-label={playing ? 'Pause' : 'Play'}>
+        <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" /></svg>
+        <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
+      </button>
+      <div class="timeline">
+        <span class="now">{clock((Math.max(0, position) * 60) / bpm)}</span>
+        <div
+          class="scrub"
+          role="slider"
+          tabindex="0"
+          aria-label="Position"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(total)}
+          aria-valuenow={Math.round(Math.max(0, position))}
+          onpointerdown={(e) => {
+            scrubbing = true;
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            scrub(e);
+          }}
+          onpointermove={(e) => scrubbing && scrub(e)}
+          onpointerup={() => (scrubbing = false)}
+          onkeydown={(e) => {
+            if (e.key === 'ArrowRight') seek(Math.min(total, position + counting.beat * counting.beats));
+            if (e.key === 'ArrowLeft') seek(Math.max(0, position - counting.beat * counting.beats));
+          }}
+        >
+          <div class="fill" style="width: {total ? (100 * Math.max(0, position)) / total : 0}%"></div>
+        </div>
+        <span class="total">{clock((total * 60) / bpm)}</span>
+      </div>
+      <div class="tempo">
+        <label for="tempo">Tempo <output>{bpm}</output> <span>BPM</span></label>
+        <input id="tempo" type="range" min="30" max="240" bind:value={bpm} />
+      </div>
+      <div class="toggles">
+        <label class="switch"><input type="checkbox" bind:checked={metronome} /><span>Click</span></label>
+        <label class="switch"><input type="checkbox" bind:checked={countInOn} /><span>Count-in</span></label>
+        {#key metronome || count ? beatIndex : -1}
+          <span class={['beat', { hit: playing && (metronome || count > 0) }]} aria-hidden="true"></span>
+        {/key}
+      </div>
+    </footer>
+  </div>
+
+  <ReportDialog
+    {jobId}
+    bind:open={reportOpen}
+    voices={player.voices.map((v) => v.name)}
+    measures={Math.max(...player.measures.map((m) => m.number))}
+  />
+{/if}

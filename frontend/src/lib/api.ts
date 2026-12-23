@@ -1,0 +1,92 @@
+import type { Channel, JobStatus, Order, Player, ReportResult } from './types';
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function call<T>(url: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    throw new ApiError(0, 'The server could not be reached. Check your connection and try again.');
+  }
+  if (!response.ok) {
+    let message = `Something went wrong (${response.status}).`;
+    try {
+      const body = await response.json();
+      if (typeof body.detail === 'string') message = body.detail;
+    } catch {
+      /* not JSON: keep the generic message */
+    }
+    throw new ApiError(response.status, message);
+  }
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+
+/** Upload with progress: fetch cannot report upload progress, XMLHttpRequest can. */
+export function upload(file: File, onProgress: (fraction: number) => void): Promise<JobStatus> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const form = new FormData();
+    form.append('file', file, file.name);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onerror = () => reject(new ApiError(0, 'The upload failed. Check your connection and try again.'));
+    xhr.onload = () => {
+      let body: any = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        /* handled below */
+      }
+      if (xhr.status === 201 && body) resolve(body);
+      else reject(new ApiError(xhr.status, body?.detail ?? `The upload failed (${xhr.status}).`));
+    };
+    xhr.open('POST', '/api/jobs');
+    xhr.send(form);
+  });
+}
+
+export const jobStatus = (id: string) => call<JobStatus>(`/api/jobs/${id}`);
+export const player = (id: string) => call<Player>(`/api/jobs/${id}/player`);
+export const deleteJob = (id: string) => call<void>(`/api/jobs/${id}`, { method: 'DELETE' });
+
+export async function musicxml(id: string): Promise<string> {
+  const response = await fetch(`/api/jobs/${id}/score.musicxml`);
+  if (!response.ok) throw new ApiError(response.status, 'The score could not be loaded.');
+  return response.text();
+}
+
+export function report(id: string, note: string, measure: number | null, voice: string): Promise<ReportResult> {
+  return call(`/api/jobs/${id}/report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note, measure, voice }),
+  });
+}
+
+/** Tell the server the page is going; a reload within its grace period reclaims the job. */
+export function closing(id: string) {
+  navigator.sendBeacon?.(`/api/jobs/${id}/close`);
+}
+
+/** Download links follow the player: order, tempo and the mixer (spec §8.1). */
+export function downloadQuery(order: Order, bpm: number, featured: number, channels: Channel[]): string {
+  const q = new URLSearchParams({
+    order,
+    tempo: String(Math.round(bpm)),
+    featured: String(featured),
+    vol: channels.map((c) => c.volume.toFixed(2)).join(','),
+    pan: channels.map((c) => c.pan.toFixed(2)).join(','),
+  });
+  return q.toString();
+}
+
+export const midiUrl = (id: string, voice: number, kind: 'isolated' | 'predominant', query: string) =>
+  `/api/jobs/${id}/midi/${voice}/${kind}?${query}`;
+export const zipUrl = (id: string, query: string) => `/api/jobs/${id}/all.zip?${query}`;

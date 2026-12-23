@@ -6,8 +6,8 @@ design and [eval/README.md](eval/README.md) for the OMR evaluation setup.
 
 **Status:** Milestones 1-3 done: OMR (Audiveris, with post-processing repairs), error reporting
 and diagnostics, and the musical core that turns recognized MusicXML into named rehearsal MIDI.
-Milestone 4 (web app) is under way: the FastAPI backend is done; the player frontend (Studio
-style, `design/mockups/studio.html`) is next.
+Milestone 4 (web app) is under way: the FastAPI backend and the player frontend (Studio style)
+work end to end; the Docker image and the deploy Action are next.
 
 ```bash
 uv run shasheetreader score.pdf --out out/          # PDF -> one MIDI pair per voice + a zip
@@ -122,6 +122,30 @@ other voice keeps the level the user set. Each voice has its own MIDI channel.
 A crash, an engine failure, or a reportable warning sends a report in the background with the
 PDF; the job's status then carries the notice the user must see (spec §9.2). The notice appears
 only when email reporting is configured, since otherwise the PDF goes nowhere.
+
+### Frontend
+
+`frontend/` is **Svelte 5 + Vite + TypeScript**, chosen for the player: Svelte compiles to small
+plain-DOM code, which leaves the page's budget to Verovio (score engraving, a 9.5 MB WebAssembly
+chunk loaded only when a player opens) and to the Web Audio scheduler. The style is the Studio
+mockup (`design/mockups/studio.html`); fonts are self-hosted, so the site makes no third-party
+requests.
+
+```bash
+cd frontend && npm install
+npm run build        # -> frontend/dist; serve it with SHASHEETREADER_STATIC=frontend/dist
+npm run dev          # hot reload on :5173, /api proxied to shasheetreader-web on :8000
+npm run check        # svelte-check + tsc
+npm test             # timeline unit tests (Node's own test runner)
+```
+
+How the player works: Verovio engraves the recognized MusicXML, and each engraved note is matched
+to the pipeline's voices by (measure, staff, onset within the measure, pitch), so voices are
+coloured, dimmed and followed by what the pipeline decided, not by staff. A layer whose notes all
+belong to one voice is coloured whole (stems, beams, rests); divisi chords are coloured note by
+note. Playback schedules a soft synthesized piano ahead of the Web Audio clock, one channel per
+voice with its own gain, pan and level meter; performed order is expanded measure by measure from
+the server's plan, the same way the MIDI export does.
 
 ### Error reporting
 
