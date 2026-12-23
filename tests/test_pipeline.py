@@ -1,12 +1,13 @@
 """The musical-core pipeline on a small closed-SATB score with a repeat and a piano."""
 
+import re
 import zipfile
 from pathlib import Path
 
 import mido
 import pytest
 
-from shasheetreader.pipeline import Order, convert_musicxml
+from shasheetreader.pipeline import Order, analyze, convert_musicxml, export_files
 
 
 def _note(step, octave, voice, staff=1, duration=4):
@@ -91,3 +92,37 @@ def test_fallback_is_reported(tmp_path):
     result = convert_musicxml(path, tmp_path / "out")
     assert result.exports and result.needs_report
     assert any("classification_fallback" in w for w in result.warnings)
+
+
+def test_one_analysis_exports_at_any_tempo(score_xml, tmp_path):
+    """The web app re-exports downloads from one analysis; nothing is read twice."""
+    analysis = analyze(score_xml)
+    slow = export_files(analysis, tmp_path / "slow", tempo_bpm=60)
+    fast = export_files(analysis, tmp_path / "fast", Order.WRITTEN, tempo_bpm=120)
+    assert slow.tempo_bpm == 60 and fast.tempo_bpm == 120
+    assert _notes(slow.exports[0].isolated) == 20 and _notes(fast.exports[0].isolated) == 12
+
+
+def test_performed_time_signatures_follow_the_repeat(score_xml, tmp_path):
+    """A 3/4 bar after a repeated 4/4 section plays after both passes, not after the first."""
+    three = "<attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>"
+
+    def to_three_four(bar: re.Match) -> str:
+        body = bar.group(0).replace("<duration>4</duration>", "<duration>3</duration>")
+        body = body.replace("<duration>16</duration>", "<duration>12</duration>")
+        return body.replace('<measure number="3">', f'<measure number="3">{three}', 1)
+
+    text = re.sub(r'<measure number="3">.*?</measure>', to_three_four, score_xml.read_text())
+    score_xml.write_text(text)
+    analysis = analyze(score_xml)
+    assert [(m.beats, m.length) for m in analysis.score.measures] == [(4, 4), (4, 4), (3, 3)]
+    performed = analysis.measures(Order.PERFORMED)
+    assert [m.number for m in performed] == [1, 2, 1, 2, 3]
+    assert performed[-1].start == 16  # after four 4/4 bars
+    conversion = export_files(analysis, tmp_path / "out")
+    at, changes = 0, []
+    for message in mido.MidiFile(conversion.exports[0].isolated).tracks[0]:
+        at += message.time
+        if message.type == "time_signature":
+            changes.append((at, message.numerator))
+    assert changes[-1] == (int(performed[-1].start * 960), 3)

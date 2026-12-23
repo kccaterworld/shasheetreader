@@ -3,21 +3,24 @@
 Runs each stage in order and collects what each one noticed, so the caller — the CLI now, the
 web app later — gets files, warnings for the user, and one answer to "should this be reported?".
 The stages stay independent and individually testable; this module only sequences them.
+
+`analyze` runs stages 3-6 once; `export_files` writes MIDI from that analysis at any tempo, order
+or mix, so the web app can re-export a download without reading the score again.
 """
 
 from __future__ import annotations
 
 import time
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
 from shasheetreader.core.classify import classify
-from shasheetreader.core.midi import VoiceExport, export, sanitize
-from shasheetreader.core.model import Score
+from shasheetreader.core.midi import Mix, VoiceExport, export, sanitize
+from shasheetreader.core.model import Event, Measure, Score
 from shasheetreader.core.normalize import NormalizeReport, normalize
-from shasheetreader.core.performance import expand
+from shasheetreader.core.performance import PerformedMeasure, expand
 from shasheetreader.core.voices import assign_voices
 from shasheetreader.omr.base import OmrBackend, OmrResult
 
@@ -32,15 +35,24 @@ class Order(StrEnum):
 
 
 @dataclass
-class Conversion:
+class Analysis:
+    """Stages 3-6 on recognized MusicXML, done once: the score and both orders of it."""
+
     score: Score
-    omr: OmrResult | None
     normalize_report: NormalizeReport
-    exports: list[VoiceExport]
-    order: Order
-    tempo_bpm: float
-    zip_path: Path | None = None
+    omr: OmrResult | None
+    plan: list[PerformedMeasure]  # performed order: which written measure plays when
+    performed_events: list[Event]
     timings: dict[str, float] = field(default_factory=dict)
+
+    def events(self, order: Order) -> list[Event]:
+        return self.performed_events if order is Order.PERFORMED else self.score.events
+
+    def measures(self, order: Order) -> list[Measure]:
+        """Measures on the order's timeline, so time-signature changes land where they play."""
+        if order is Order.WRITTEN:
+            return self.score.measures
+        return [replace(p.source, start=p.performance_onset) for p in self.plan]
 
     @property
     def warnings(self) -> list[str]:
@@ -63,7 +75,74 @@ class Conversion:
     def needs_report(self) -> bool:
         omr_report = bool(self.omr and self.omr.needs_report)
         score_report = any(w.startswith(REPORTABLE_SCORE_WARNINGS) for w in self.score.warnings)
-        return omr_report or score_report or not self.exports
+        return omr_report or score_report or not self.score.voices
+
+
+@dataclass
+class Conversion:
+    """One export of an analysis: the files written, at one order, tempo and mix."""
+
+    analysis: Analysis
+    exports: list[VoiceExport]
+    order: Order
+    tempo_bpm: float
+    zip_path: Path | None = None
+
+    @property
+    def score(self) -> Score:
+        return self.analysis.score
+
+    @property
+    def omr(self) -> OmrResult | None:
+        return self.analysis.omr
+
+    @property
+    def normalize_report(self) -> NormalizeReport:
+        return self.analysis.normalize_report
+
+    @property
+    def timings(self) -> dict[str, float]:
+        return self.analysis.timings
+
+    @property
+    def warnings(self) -> list[str]:
+        return self.analysis.warnings
+
+    @property
+    def needs_report(self) -> bool:
+        return self.analysis.needs_report or not self.exports
+
+
+def analyze(
+    musicxml: Path, omr: OmrResult | None = None, timings: dict[str, float] | None = None
+) -> Analysis:
+    """Stages 3-6: normalize, classify, voices, performed order."""
+    timings = dict(timings or {})
+    start = time.monotonic()
+    score, report = normalize(musicxml)
+    classify(score)
+    assign_voices(score)
+    plan, performed = expand(score)
+    timings["analysis"] = time.monotonic() - start
+    return Analysis(score, report, omr, plan, performed, timings)
+
+
+def export_files(
+    analysis: Analysis,
+    dest: Path,
+    order: Order = Order.PERFORMED,
+    tempo_bpm: float | None = None,
+    mix: Mix | None = None,
+) -> Conversion:
+    """Stage 7: every voice's MIDI pair and the "Download all" zip, into `dest`."""
+    start = time.monotonic()
+    bpm = tempo_bpm or analysis.score.tempo_bpm
+    exports = export(analysis.score, analysis.events(order), analysis.measures(order), dest,
+                     tempo_bpm=bpm, mix=mix)  # fmt: skip
+    conversion = Conversion(analysis, exports, order, bpm)
+    conversion.zip_path = _zip(conversion, dest)
+    analysis.timings["export"] = time.monotonic() - start
+    return conversion
 
 
 def convert_musicxml(
@@ -74,22 +153,8 @@ def convert_musicxml(
     omr: OmrResult | None = None,
     timings: dict[str, float] | None = None,
 ) -> Conversion:
-    """Stages 3-7 on recognized MusicXML: normalize, classify, voices, order, export."""
-    timings = dict(timings or {})
-    start = time.monotonic()
-    score, report = normalize(musicxml)
-    classify(score)
-    assign_voices(score)
-    if order is Order.PERFORMED:
-        _, events = expand(score)
-    else:
-        events = score.events
-    bpm = tempo_bpm or score.tempo_bpm
-    exports = export(score, events, score.measures, dest, tempo_bpm=bpm)
-    timings["musical_core"] = time.monotonic() - start
-    conversion = Conversion(score, omr, report, exports, order, bpm, timings=timings)
-    conversion.zip_path = _zip(conversion, dest)
-    return conversion
+    """Stages 3-7 on recognized MusicXML."""
+    return export_files(analyze(musicxml, omr, timings), dest, order, tempo_bpm)
 
 
 def convert_pdf(

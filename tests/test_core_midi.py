@@ -4,7 +4,19 @@ from fractions import Fraction
 
 import mido
 
-from shasheetreader.core.midi import PIANO_PROGRAM, TICKS_PER_QUARTER, export, sanitize, ticks
+from shasheetreader.core.midi import (
+    BACKGROUND_VELOCITY,
+    DRUM_CHANNEL,
+    FEATURED_VELOCITY,
+    PIANO_PROGRAM,
+    TICKS_PER_QUARTER,
+    Channel,
+    Mix,
+    export,
+    sanitize,
+    ticks,
+    write_predominant,
+)
 from shasheetreader.core.model import (
     Event,
     EventKind,
@@ -170,3 +182,91 @@ def test_every_chord_member_sounds(tmp_path):
         m for m in mido.MidiFile(exported.isolated) if m.type == "note_on" and m.velocity > 0
     ]
     assert sorted(m.note for m in attacks) == [72, 76]
+
+
+def _tracks(path) -> dict[str, dict]:
+    """Per voice track: its channel, pan and note-on velocities."""
+    out = {}
+    for track in mido.MidiFile(path).tracks:
+        name = next((m.name for m in track if m.type == "track_name"), None)
+        if name is None:
+            continue
+        channels = {m.channel for m in track if not m.is_meta}
+        pans = [m.value for m in track if m.type == "control_change" and m.control == 10]
+        vels = [m.velocity for m in track if m.type == "note_on" and m.velocity > 0]
+        out[name] = {"channels": channels, "pan": pans[0], "velocities": vels}
+    return out
+
+
+SATB = [("s", "Soprano"), ("a", "Alto"), ("t", "Tenor"), ("b", "Bass")]
+SATB_EVENTS = [_event("s", "C5", 0), _event("a", "G4", 0), _event("t", "E4", 0),
+               _event("b", "C3", 0)]  # fmt: skip
+
+
+def test_each_predominant_voice_has_its_own_channel(tmp_path):
+    """Pan is per channel: voices sharing one would all end up where the last pan put them."""
+    score = _score(SATB)
+    [sop, *_] = export(score, SATB_EVENTS, score.measures, tmp_path)
+    tracks = _tracks(sop.predominant)
+    channels = [t["channels"] for t in tracks.values()]
+    assert all(len(c) == 1 for c in channels)
+    assert len(set.union(*channels)) == 4
+    assert DRUM_CHANNEL not in set.union(*channels)
+
+
+def test_default_mix_keeps_the_spec_levels(tmp_path):
+    score = _score(SATB)
+    [_, alto, *_] = export(score, SATB_EVENTS, score.measures, tmp_path)
+    tracks = _tracks(alto.predominant)
+    assert tracks["Alto"]["pan"] == 64 and tracks["Alto"]["velocities"] == [FEATURED_VELOCITY]
+    assert [tracks[v]["pan"] for v in ("Soprano", "Tenor", "Bass")] == [32, 96, 32]
+    assert tracks["Bass"]["velocities"] == [BACKGROUND_VELOCITY]
+
+
+def test_download_uses_the_players_mix(tmp_path):
+    """The alto file trades places with the featured soprano; the rest keep the user's levels."""
+    score = _score(SATB)
+    mix = Mix(
+        {
+            "s": Channel(0.9, 0.1),
+            "a": Channel(0.3, -0.8),
+            "t": Channel(0.5, 0.4),
+            "b": Channel(0.2, 1.0),
+        },  # fmt: skip
+        featured="s",
+    )
+    [_, alto, *_] = export(score, SATB_EVENTS, score.measures, tmp_path, mix=mix)
+    tracks = _tracks(alto.predominant)
+    assert tracks["Alto"]["velocities"] == [round(0.9 * FEATURED_VELOCITY)]
+    assert tracks["Alto"]["pan"] == round(64 + 63 * 0.1)
+    assert tracks["Soprano"]["velocities"] == [round(0.3 * FEATURED_VELOCITY)]
+    assert tracks["Soprano"]["pan"] == round(64 - 63 * 0.8)
+    assert tracks["Tenor"]["velocities"] == [55] and tracks["Bass"]["pan"] == 127
+
+
+def test_a_silenced_voice_has_no_notes(tmp_path):
+    """Volume 0 must not write velocity-0 note-ons, which MIDI reads as note-offs."""
+    score = _score(SATB)
+    mix = Mix.default(score.voices)
+    mix.channels["b"] = Channel(0.0, 0.0)
+    path = tmp_path / "x.mid"
+    write_predominant(path, score, score.voices[0], SATB_EVENTS, score.measures, 100, mix)
+    tracks = _tracks(path)
+    assert tracks["Bass"]["velocities"] == [] and tracks["Soprano"]["velocities"]
+
+
+def test_time_signature_changes_are_placed_by_delta(tmp_path):
+    """MIDI times are deltas: the second change sits at its own bar, not twice as far."""
+    score = _score([("v1", "Soprano")])
+    score.measures = [
+        Measure(1, Fraction(0), Fraction(4)),
+        Measure(2, Fraction(4), Fraction(3), beats=3),
+        Measure(3, Fraction(7), Fraction(4)),
+    ]
+    [exported] = export(score, [_event("v1", "C5", 0)], score.measures, tmp_path)
+    at, changes = 0, []
+    for message in mido.MidiFile(exported.isolated).tracks[0]:
+        at += message.time
+        if message.type == "time_signature":
+            changes.append((at, message.numerator))
+    assert changes == [(0, 4), (4 * 960, 3), (7 * 960, 4)]
