@@ -328,6 +328,37 @@ def test_tempo_words_with_modifiers_and_punctuation(tmp_path, words, bpm):
     assert score.tempo_bpm == bpm
 
 
+def _tempo_of(tmp_path, direction):
+    body = f"""
+<part id="P1">
+  <measure number="1">{_attributes()}{direction}{_note("C", 4, 16)}</measure>
+</part>"""
+    score, _ = normalize(_write(tmp_path, HEAD + body))
+    return score.tempo_bpm, score.tempo_source
+
+
+def _metronome(unit, per_minute, sound=None, dot=False):
+    sound_el = f'<sound tempo="{sound}"/>' if sound is not None else ""
+    dot_el = "<beat-unit-dot/>" if dot else ""
+    return (
+        f"<direction><direction-type><metronome><beat-unit>{unit}</beat-unit>{dot_el}"
+        f"<per-minute>{per_minute}</per-minute></metronome></direction-type>{sound_el}</direction>"
+    )
+
+
+@pytest.mark.parametrize("direction,bpm,source", [
+    (_metronome("quarter", "l20", sound=20), 120, "metronome"),  # OCR read 120 as "l20"
+    (_metronome("quarter", "c. 96", sound=96), 96, "metronome"),
+    (_metronome("half", "60"), 120, "metronome"),
+    (_metronome("quarter", "60", dot=True), 90, "metronome"),
+    (_metronome("quarter", "5", sound=5), 100, "default"),  # implausible: ignored
+    ('<direction><direction-type><words>x</words></direction-type><sound tempo="84"/></direction>',
+     84, "metronome"),
+])  # fmt: skip
+def test_metronome_marks(tmp_path, direction, bpm, source):
+    assert _tempo_of(tmp_path, direction) == (bpm, source)
+
+
 def test_long_phrases_are_not_tempo_words(tmp_path):
     """Lyrics Audiveris misfiles as directions must not set the tempo."""
     path = _write(

@@ -415,16 +415,37 @@ def _jump(direction_el: ET.Element) -> str | None:
     return None
 
 
+# A metronome mark outside this range is a misreading, not a tempo anyone rehearses at.
+MIN_BPM, MAX_BPM = 30, 300
+# Characters OCR mistakes for digits; only replaced inside a run that holds a real digit.
+_DIGIT_LOOKALIKES = str.maketrans("lI|!OoSZz", "111100522")
+_NUMBERISH = re.compile(r"[\dlI|!OoSZz]+(?:\.\d+)?")
+_BEAT_QUARTERS = {"whole": 4.0, "half": 2.0, "quarter": 1.0, "eighth": 0.5, "16th": 0.25}
+
+
+def _printed_bpm(metronome: ET.Element) -> float | None:
+    """A metronome mark's number in quarter notes per minute. Audiveris turns an OCR'd "l20"
+    into tempo 20, so the printed text is read again with digit lookalikes repaired."""
+    for run in _NUMBERISH.findall(metronome.findtext("per-minute") or ""):
+        if any(c.isdigit() for c in run):
+            unit = _BEAT_QUARTERS.get((metronome.findtext("beat-unit") or "").strip(), 1.0)
+            dots = len(metronome.findall("beat-unit-dot"))
+            return float(run.translate(_DIGIT_LOOKALIKES)) * unit * (2 - 0.5**dots)
+    return None
+
+
 def _find_tempo(direction_el: ET.Element) -> tuple[float, str] | None:
     """Prefer a metronome mark, else an Italian word (spec §5 timing)."""
-    sound = direction_el.find("sound")
-    if sound is not None and sound.get("tempo"):
-        return float(sound.get("tempo")), "metronome"
     metronome = direction_el.find("direction-type/metronome")
-    if metronome is not None:
-        per_minute = metronome.findtext("per-minute")
-        if per_minute:
-            return float(per_minute), "metronome"
+    sound = direction_el.find("sound")
+    candidates = [_printed_bpm(metronome) if metronome is not None else None]
+    try:
+        candidates.append(float(sound.get("tempo") or "") if sound is not None else None)
+    except ValueError:
+        pass
+    for bpm in candidates:
+        if bpm is not None and MIN_BPM <= bpm <= MAX_BPM:
+            return bpm, "metronome"
     for words_el in direction_el.findall("direction-type/words"):
         tokens = re.findall(r"[^\W\d_]+", (words_el.text or "").lower())
         if len(tokens) > 4:  # a long phrase is a lyric misread as a direction, not a tempo
