@@ -206,7 +206,10 @@
         <h2>Voices</h2>
         <p class="hint">The featured voice leads the practice mix.</p>
       </div>
-      <div class="voices" style="--cols: {Math.min(4, player.voices.length)}">
+      <div
+        class="voices"
+        style="--cols: {Math.min(4, player.voices.length)}; --fader: {player.voices.length > 4 ? 140 : 190}px"
+      >
         {#each player.voices as voice, i (voice.id)}
           <div class={['voice', { featured: featured === i, silent: silent.includes(i) }]}
            
@@ -245,54 +248,56 @@
       </div>
     </aside>
 
-    <section class="warnings" aria-label="Warnings">
-      <div class="panel-head">
-        <h2>Worth a listen</h2>
-        {#if warnCount}<span class="badge">{warnCount}</span>{/if}
-      </div>
-      {#if status.report?.notice}<p class="notice notice-banner" role="note">{status.report.notice}</p>{/if}
-      {#if player.warnings.length}
-        <ul>
-          {#each player.warnings as w}
-            <li class={['warn', { info: w.severity === 'info' }]}>
-              <span class="tag">{w.tag}</span>
-              <p>{w.message}</p>
-              {#if w.measures.length}
-                <button
-                  class="link"
-                  onclick={() => (focus = { measure: w.measures[0], n: (focus?.n ?? 0) + 1 })}>Show in score</button
-                >
-              {/if}
+    <div class="side">
+      <section class="warnings" aria-label="Warnings">
+        <div class="panel-head">
+          <h2>Worth a listen</h2>
+          {#if warnCount}<span class="badge">{warnCount}</span>{/if}
+        </div>
+        {#if status.report?.notice}<p class="notice notice-banner" role="note">{status.report.notice}</p>{/if}
+        {#if player.warnings.length}
+          <ul>
+            {#each player.warnings as w}
+              <li class={['warn', { info: w.severity === 'info' }]}>
+                <span class="tag">{w.tag}</span>
+                <p>{w.message}</p>
+                {#if w.measures.length}
+                  <button
+                    class="link"
+                    onclick={() => (focus = { measure: w.measures[0], n: (focus?.n ?? 0) + 1 })}>Show in score</button
+                  >
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="empty">Nothing looked wrong while reading this score.</p>
+        {/if}
+        <p class="honesty">Recognition is automatic and can be wrong. Listen through once before you rehearse.</p>
+      </section>
+
+      <section class="downloads" aria-label="Downloads">
+        <div class="panel-head"><h2>Downloads</h2></div>
+        <a class="dl-all" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>
+          <span>Everything</span><small>{player.downloads.files} MIDI files · zip</small>
+        </a>
+        <ul class="dl-list">
+          {#each player.voices as voice, i (voice.id)}
+            <li style="--vc: {voiceColour(i)}">
+              <span class="swatch"></span><span class="dl-name">{voice.name}</span>
+              <a class="dl" href={api.midiUrl(jobId, i, 'isolated', query)} download={voice.files.isolated}>Alone</a>
+              <a class="dl" href={api.midiUrl(jobId, i, 'predominant', query)} download={voice.files.predominant}
+                >Practice mix</a
+              >
             </li>
           {/each}
         </ul>
-      {:else}
-        <p class="empty">Nothing looked wrong while reading this score.</p>
-      {/if}
-      <p class="honesty">Recognition is automatic and can be wrong. Listen through once before you rehearse.</p>
-    </section>
-
-    <section class="downloads" aria-label="Downloads">
-      <div class="panel-head"><h2>Downloads</h2></div>
-      <a class="dl-all" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>
-        <span>Everything</span><small>{player.downloads.files} MIDI files · zip</small>
-      </a>
-      <ul class="dl-list">
-        {#each player.voices as voice, i (voice.id)}
-          <li style="--vc: {voiceColour(i)}">
-            <span class="swatch"></span><span class="dl-name">{voice.name}</span>
-            <a class="dl" href={api.midiUrl(jobId, i, 'isolated', query)} download={voice.files.isolated}>Alone</a>
-            <a class="dl" href={api.midiUrl(jobId, i, 'predominant', query)} download={voice.files.predominant}
-              >Practice mix</a
-            >
-          </li>
-        {/each}
-      </ul>
-      <p class="fine">
-        Files follow the player: {order === 'performed' ? 'repeats played out' : 'as written'}, {bpm} BPM, and
-        practice mixes use the mixer above.
-      </p>
-    </section>
+        <p class="fine">
+          Files follow the player: {order === 'performed' ? 'repeats played out' : 'as written'}, {bpm} BPM, and
+          practice mixes use the mixer.
+        </p>
+      </section>
+    </div>
 
     <footer class="transport" aria-label="Playback">
       <button class="play" onclick={toggle} aria-label={playing ? 'Pause' : 'Play'}>

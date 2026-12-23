@@ -139,7 +139,8 @@ def _split_chords(voice_id: str, events: list[Event]) -> list[_Line]:
     share = chords / len(by_onset) if by_onset else 0.0
 
     if chords < DIVISI_MIN_CHORDS or share < DIVISI_MIN_SHARE:
-        warnings = [f"{chords} chords kept as chords in one line"] if chords else []
+        kept = "1 chord kept as a chord" if chords == 1 else f"{chords} chords kept as chords"
+        warnings = [f"{kept} in one line"] if chords else []
         return [_Line(voice_id, voice_id, events, "musicxml-voice-id", 0.9, warnings)]
 
     upper: list[Event] = []
