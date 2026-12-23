@@ -8,7 +8,6 @@ from shasheetreader.omr.audiveris_clefs import (
     apply_octave_clefs,
     has_octave_eight,
     ink_depth_below,
-    ink_mass_below,
     is_tenor_name,
     line_y_at,
     octave_staves,
@@ -48,15 +47,6 @@ def test_lyrics_far_below_are_not_counted():
     assert ink_depth_below(img, (40, 28, 20, 120), bottom, IL) < 2.0
 
 
-def test_mass_finds_the_eight_where_depth_is_blurred_away():
-    """Scanning softens the "8"'s edges, so the ink trail stops short of the 2.0 threshold."""
-    plain, bottom = _page_with_clef(tail_below=1.5, eight=False)
-    octave, _ = _page_with_clef(tail_below=1.5, eight=True)
-    clef = (40, 28, 20, 120)
-    assert ink_mass_below(plain, clef, bottom, IL) == 0.0
-    assert ink_mass_below(octave, clef, bottom, IL) > 0.02
-
-
 def test_line_height_follows_a_skewed_staff():
     """A scanned staff line slopes; measuring from its lowest end starts below the clef."""
     line = [(100.0, 500.0), (1100.0, 534.0)]  # 0.7 degrees over a page, as a scan produces
@@ -72,11 +62,16 @@ def test_line_height_is_flat_for_a_typeset_staff():
     assert line_y_at([(396.0, 511.5), (3140.0, 511.5)], 1000) == 511.5
 
 
-def test_borderline_depth_needs_ink_where_an_eight_would_be():
-    assert has_octave_eight(depth=2.5, mass=0.0)  # deep ink is conclusive on its own
-    assert has_octave_eight(depth=1.9, mass=0.05)  # blurred "8", confirmed by its ink
-    assert not has_octave_eight(depth=1.9, mass=0.0)  # a long tail and nothing under it
-    assert not has_octave_eight(depth=1.4, mass=0.9)  # ink below, but no "8" reaching up to it
+def test_octave_eight_threshold():
+    assert has_octave_eight(2.41)  # the shallowest octave clef measured, typeset or scanned
+    assert not has_octave_eight(1.85)  # a plain clef's long tail in an older engraving font
+    assert not has_octave_eight(1.9)
+
+
+def test_a_long_plain_tail_is_not_an_eight():
+    """Photographed editions draw the plain clef's tail ball lower than LilyPond does."""
+    img, bottom = _page_with_clef(tail_below=1.8, eight=False)
+    assert not has_octave_eight(ink_depth_below(img, (40, 28, 20, 120), bottom, IL))
 
 
 @pytest.mark.parametrize("name", ["Tenor", "T.", "T1", "Tenor I, II", "Ten. 2", "Tenöre", "T"])

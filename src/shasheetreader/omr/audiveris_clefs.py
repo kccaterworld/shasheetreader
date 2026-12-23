@@ -6,12 +6,13 @@ lines and the binarized page image. A plain G clef's tail ends about 1.5 interli
 bottom staff line; with the "8" underneath, attached or separate, ink continues to about 2.5.
 Measured on the Mutopia corpus: plain clefs reached at most 1.6, octave clefs at least 2.44.
 
-Scanning blurs the "8" away at its edges, which pulls that depth down to about 1.9 — below the
-threshold, so the clef reads as plain and the whole part sounds an octave too high. (Measured on
-the degraded corpus: octave clefs fell from a median 2.57 to 2.33, and two pieces lost detection
-entirely.) Depth alone therefore cannot be trusted near the boundary, so a borderline depth has
-to be corroborated by ink *mass* in the band where only an "8" can sit: below a plain clef's tail
-and above the lyrics. Deep ink on its own is still conclusive.
+Plain clefs in other engraving fonts hang lower: on real scans and phone photos of printed
+choral editions, a plain clef's tail reaches 1.85 interlines, while octave clefs, typeset or
+scanned, measure 2.41 or more. The threshold sits between the two. (An earlier rule also took
+1.6-2.0 when ink filled the band where an "8" sits. It rescued octave clefs that only looked
+shallow because the staff line was measured at its lowest end; once the line was measured under
+the clef itself, no octave clef needed it, and on photographed scores it lowered plain soprano
+staves by an octave.)
 
 Detections are combined per staff across systems by majority vote. A treble staff labelled
 "Tenor", "T." and so on is treated as octave-down regardless, since many editions leave the
@@ -31,10 +32,7 @@ from xml.etree import ElementTree as ET
 from PIL import Image
 
 INK_THRESHOLD = 128
-OCTAVE_DEPTH = 2.0  # interlines of ink below the bottom staff line that signal an "8" on its own
-BORDERLINE_DEPTH = 1.6  # below this, there is no "8" at all; between the two, mass decides
-OCTAVE_MASS = 0.02  # share of the band below that must be ink to confirm a borderline depth
-BAND = (1.75, 2.9)  # interlines below the staff where an "8" sits, clear of a plain clef's tail
+OCTAVE_DEPTH = 2.1  # interlines of ink below the bottom staff line that signal an "8"
 
 
 @dataclass(frozen=True)
@@ -71,35 +69,9 @@ def ink_depth_below(
     return (last - bottom_line_y) / interline
 
 
-def ink_mass_below(
-    img: Image.Image,
-    bounds: tuple[int, int, int, int],
-    bottom_line_y: int,
-    interline: int,
-    band: tuple[float, float] = BAND,
-) -> float:
-    """Share of ink in the box under a clef where an "8" would be, and nothing else should be.
-
-    Blur moves ink around but does not remove it, so this survives scanning better than following
-    a connected trail downwards does.
-    """
-    x, _, w, _ = bounds
-    centre = x + w / 2
-    half = 0.55 * interline
-    cols = range(max(0, int(centre - half)), min(img.width, int(centre + half) + 1))
-    rows = range(
-        max(0, int(bottom_line_y + band[0] * interline)),
-        min(img.height, int(bottom_line_y + band[1] * interline) + 1),
-    )
-    if not len(cols) or not len(rows):
-        return 0.0
-    px = img.load()
-    return sum(1 for y in rows for c in cols if px[c, y] < INK_THRESHOLD) / (len(cols) * len(rows))
-
-
-def has_octave_eight(depth: float, mass: float) -> bool:
-    """Deep ink is conclusive; a borderline depth needs ink where only an "8" can be."""
-    return depth >= OCTAVE_DEPTH or (depth >= BORDERLINE_DEPTH and mass >= OCTAVE_MASS)
+def has_octave_eight(depth: float) -> bool:
+    """Ink this far below the staff under a G clef is an "8": no plain clef's tail reaches it."""
+    return depth >= OCTAVE_DEPTH
 
 
 def line_y_at(points: list[tuple[float, float]], x: float) -> float:
@@ -163,11 +135,8 @@ def find_clef_sightings(omr: Path) -> list[ClefSighting]:
                 # Measure from the staff line where the clef actually sits, not where it ends.
                 line_y = round(line_y_at(bottom_line[st], bounds[0] + bounds[2] / 2))
                 depth = ink_depth_below(img, bounds, line_y, interline)
-                mass = ink_mass_below(img, bounds, line_y, interline)
                 sys_i, part_i, staff_i = staff_pos[st]
-                sightings.append(
-                    ClefSighting(sys_i, part_i, staff_i, has_octave_eight(depth, mass))
-                )
+                sightings.append(ClefSighting(sys_i, part_i, staff_i, has_octave_eight(depth)))
             system_index += n_systems
     return sightings
 
