@@ -1,0 +1,71 @@
+# Tests on every push and pull request; main deploys to the Hugging Face Space once they pass.
+# Deploy setup: repository variable HF_SPACE (e.g. "owner/shasheetreader") and secret HF_TOKEN
+# (a token with write access to that Space). Without HF_SPACE the deploy job is skipped.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.1"
+      - run: uv sync --frozen
+      - run: uv run --frozen ruff check
+      - run: uv run --frozen ruff format --check
+      - run: uv run --frozen pytest -q
+
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+
+  deploy:
+    needs: [python, frontend]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HF_SPACE != ''
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push the Space's files
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+        run: |
+          git lfs install
+          git clone --depth 1 "https://user:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}" space
+          deploy/space-tree.sh space
+          cd space
+          # The Hub refuses binary files in plain git; the build check's PDF goes through LFS.
+          git lfs track "*.pdf"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The Space is already up to date."
+            exit 0
+          fi
+          git -c user.name="${GITHUB_ACTOR}" \
+              -c user.email="${GITHUB_ACTOR}@users.noreply.github.com" \
+              commit -q -m "Deploy ${GITHUB_SHA::7}"
+          git push -q origin HEAD

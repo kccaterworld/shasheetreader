@@ -6,8 +6,9 @@ design and [eval/README.md](eval/README.md) for the OMR evaluation setup.
 
 **Status:** Milestones 1-3 done: OMR (Audiveris, with post-processing repairs), error reporting
 and diagnostics, and the musical core that turns recognized MusicXML into named rehearsal MIDI.
-Milestone 4 (web app) is under way: the FastAPI backend and the player frontend (Studio style)
-work end to end; the Docker image and the deploy Action are next.
+Milestone 4 (web app) is built: the FastAPI backend, the player frontend (Studio style), the
+Docker image for the Hugging Face Space and the CI/deploy workflow; the Space itself is not set
+up yet (see [Deployment](#deployment)).
 
 ```bash
 uv run shasheetreader score.pdf --out out/          # PDF -> one MIDI pair per voice + a zip
@@ -146,6 +147,35 @@ belong to one voice is coloured whole (stems, beams, rests); divisi chords are c
 note. Playback schedules a soft synthesized piano ahead of the Web Audio clock, one channel per
 voice with its own gain, pan and level meter; performed order is expanded measure by measure from
 the server's plan, the same way the MIDI export does.
+
+### Deployment
+
+The `Dockerfile` builds the Hugging Face Space (free Docker Space, spec §9.1): Ubuntu 24.04 with
+its own Python 3.12, Audiveris 5.11 unpacked from its .deb (which bundles its Java runtime), the
+eng/lat/deu Tesseract data, the built frontend, and `shasheetreader-web` on port 7860 as uid
+1000. Downloads are pinned by SHA-256. The build ends by reading a two-page Mutopia score end to
+end, so an image whose engine cannot read music fails to build. `.dockerignore` lets in only what
+the Dockerfile copies.
+
+`.github/workflows/ci.yml` runs ruff, pytest, svelte-check, the frontend tests and the build on
+every push. On `main`, once they pass, it copies the Space's files (`deploy/space-tree.sh`: only
+what the image needs, plus `deploy/space/README.md` as the Space card) into the Space repository
+and pushes; the Space then builds the image. Setup, once:
+
+1. Create a Docker Space on Hugging Face.
+2. In GitHub, add the repository variable `HF_SPACE` (`owner/name`) and the secret `HF_TOKEN` (a
+   token that can write to the Space). Without `HF_SPACE` the deploy job is skipped.
+3. In the Space's settings, add the reporting secrets (`BREVO_API_KEY`, `REPORT_EMAIL_TO`,
+   `DISCORD_WEBHOOK_URL`) and any limit you want to change (see the table above).
+
+A public Space shows its files, so the deployed source (`src/`, `frontend/`) is public even though
+this repository is private; nothing else is copied.
+
+The image sets `FORWARDED_HOPS=1`, which is right if Hugging Face's proxy is the only one that
+appends to `X-Forwarded-For`. Hugging Face does not document its proxy chain, so the server logs
+how many addresses the header carried (a count only) the first time it sees each count: check the
+Space's logs after the first upload, and if the count is above one for every visitor, raise
+`FORWARDED_HOPS` to match the number of trusted proxies.
 
 ### Error reporting
 

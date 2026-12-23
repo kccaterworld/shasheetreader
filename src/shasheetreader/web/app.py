@@ -9,6 +9,7 @@ query string (spec §8.1 "the download uses the current mix").
 
 from __future__ import annotations
 
+import logging
 import shutil
 import tempfile
 from contextlib import asynccontextmanager
@@ -32,6 +33,8 @@ from shasheetreader.reporting.service import PDF_NOTICE, Reporter, report_for_us
 from shasheetreader.web.config import WebConfig
 from shasheetreader.web.jobs import Job, JobQueue, ReportSender, State
 from shasheetreader.web.ratelimit import RateLimiter, client_ip
+
+log = logging.getLogger(__name__)
 
 CHUNK = 1 << 20
 MIN_TEMPO, MAX_TEMPO = 20.0, 300.0
@@ -71,6 +74,7 @@ def create_app(
     reports = ReportSender(reporter)
     queue = JobQueue(cfg, backend, reports)
     uploads = RateLimiter(cfg.uploads_per_hour)
+    chain_lengths: set[int] = set()  # logged once each, to check FORWARDED_HOPS behind a proxy
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -126,8 +130,14 @@ def create_app(
 
     @app.post("/api/jobs", status_code=201)
     def upload(request: Request, file: Annotated[UploadFile, File()]) -> dict:
-        ip = client_ip(request.client.host if request.client else None,
-                       request.headers.get("x-forwarded-for"), cfg.forwarded_hops)  # fmt: skip
+        forwarded = request.headers.get("x-forwarded-for")
+        ip = client_ip(request.client.host if request.client else None, forwarded,
+                       cfg.forwarded_hops)  # fmt: skip
+        hops = len([a for a in (forwarded or "").split(",") if a.strip()])
+        if hops not in chain_lengths and len(chain_lengths) < 8:
+            chain_lengths.add(hops)  # a count only: addresses are not logged
+            log.info("upload with %d X-Forwarded-For address(es); FORWARDED_HOPS=%d",
+                     hops, cfg.forwarded_hops)  # fmt: skip
         limit = cfg.max_upload_mb * CHUNK
         declared = int(request.headers.get("content-length") or 0)
         if limit and declared > limit + CHUNK:  # the form's own bytes ride along

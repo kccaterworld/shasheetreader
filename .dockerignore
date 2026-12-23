@@ -1,0 +1,13 @@
+# Only what the Dockerfile copies; everything else (real PDFs, eval runs, tools, secrets) stays out.
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!frontend/
+!eval/corpus/mutopia/1828/score.pdf
+frontend/node_modules
+frontend/dist
+**/__pycache__
+**/*.py[cod]
