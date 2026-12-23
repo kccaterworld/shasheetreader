@@ -48,17 +48,36 @@ DEFAULT_HEAP_MB = 1536
 
 # Audiveris drops a sheet whose image is over 20 million pixels ("Too large image"). Phone
 # screenshots placed at 72 DPI on 16-34 inch pages hit it at 400 DPI (55-123 MP) and lost every
-# page, while holding only 2-4 MP of real detail. The render resolution is lowered to fit.
+# page, while holding only 2-4 MP of real detail. Such pages are shrunk to fit before reading.
+# Lowering the resolution for the whole book instead fails when page sizes are mixed: the same
+# screenshots placed at 216 DPI on other pages then render with staff lines 8 pixels apart,
+# which Audiveris also refuses.
 MAX_SHEET_PIXELS = 20_000_000
 PIXEL_HEADROOM = 0.9
 
 
-def resolution_for(largest_page_sq_in: float, wanted: int) -> int:
-    """The highest DPI up to `wanted` at which the largest page fits Audiveris's pixel limit."""
-    if largest_page_sq_in <= 0:
-        return wanted
-    fit = int((MAX_SHEET_PIXELS * PIXEL_HEADROOM / largest_page_sq_in) ** 0.5)
-    return max(72, min(wanted, fit))
+def fit_scale(page_sq_in: float, dpi: int) -> float:
+    """How much to shrink a page so it renders within Audiveris's pixel limit at dpi (1: as is)."""
+    if page_sq_in <= 0:
+        return 1.0
+    return min(1.0, (MAX_SHEET_PIXELS * PIXEL_HEADROOM / (page_sq_in * dpi**2)) ** 0.5)
+
+
+def fit_pages(pdf: Path, dest: Path, dpi: int) -> int:
+    """Write pdf to dest with each page too large to render at dpi shrunk to fit; the other
+    pages are copied untouched. Returns how many pages were shrunk."""
+    shrunk = 0
+    with pymupdf.open(pdf) as src, pymupdf.open() as out:
+        for number, page in enumerate(src):
+            scale = fit_scale(page.rect.width * page.rect.height / 72**2, dpi)
+            if scale >= 1:
+                out.insert_pdf(src, from_page=number, to_page=number)
+                continue
+            fitted = out.new_page(width=page.rect.width * scale, height=page.rect.height * scale)
+            fitted.show_pdf_page(fitted.rect, src, number)
+            shrunk += 1
+        out.save(dest)
+    return shrunk
 
 
 def heap_from_env() -> int | None:
@@ -248,14 +267,15 @@ class AudiverisBackend:
             raise OmrNotInstalledError("Audiveris not found (set AUDIVERIS_BIN)")
         workdir.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
-        constants, notes = self._constants_for(info)
+        source, notes = self._fitted(pdf, info, workdir)
+        constants = self.constants
         ranges = page_batches(info.pages, self.batch_pages)
         out = workdir / f"{pdf.stem}.corrected.musicxml"
         if progress:
             progress.pages(0, info.pages)
         if len(ranges) == 1:
             pages = _Pages(progress, 0, info.pages)
-            batch = self._read(exe, pdf, workdir, out, self.timeout_s, pages, constants)
+            batch = self._read(exe, source, workdir, out, self.timeout_s, pages, constants)
             warnings, raw, log = batch.warnings, batch.raw_outputs, batch.log
         else:
             # Audiveris loads every sheet back into memory to export a book, so memory grows
@@ -265,7 +285,7 @@ class AudiverisBackend:
                 folder = workdir / f"pages-{first:03d}-{last:03d}"
                 folder.mkdir(exist_ok=True)
                 part = folder / pdf.name
-                extract_pages(pdf, first, last, part)
+                extract_pages(source, first, last, part)
                 left = self.timeout_s - (time.monotonic() - start)
                 pages = _Pages(progress, first - 1, info.pages)
                 batch = self._read(exe, part, folder, folder / out.name, left, pages, constants)
@@ -363,20 +383,21 @@ class AudiverisBackend:
             warnings=warnings,
         )
 
-    def _constants_for(self, info: PdfInfo) -> tuple[dict[str, str], list[OmrWarning]]:
-        """This PDF's engine settings: the render resolution lowered if pages are huge."""
-        constants = dict(self.constants)
-        wanted = int(constants.get(PDF_RESOLUTION, 300))
-        dpi = resolution_for(info.largest_page_sq_in, wanted)
-        if dpi >= wanted:
-            return constants, []
-        constants[PDF_RESOLUTION] = str(dpi)
-        limit = MAX_SHEET_PIXELS // 10**6
+    def _fitted(self, pdf: Path, info: PdfInfo, workdir: Path) -> tuple[Path, list[OmrWarning]]:
+        """The PDF to read: pdf itself, or a copy with its oversized pages shrunk to fit. The
+        copy keeps pdf's name, so Audiveris names its output files the same either way."""
+        dpi = int(self.constants.get(PDF_RESOLUTION, 300))
+        if fit_scale(info.largest_page_sq_in, dpi) >= 1:
+            return pdf, []
+        folder = workdir / "fitted"
+        folder.mkdir(exist_ok=True)
+        source = folder / pdf.name
+        shrunk = fit_pages(pdf, source, dpi)
         note = (
-            f"pages up to {info.largest_page_sq_in:.0f} sq in; read at {dpi} DPI instead of "
-            f"{wanted} to stay within the engine's {limit} MP limit"
+            f"{shrunk} of {info.pages} pages (up to {info.largest_page_sq_in:.0f} sq in) shrunk "
+            f"to fit the engine's {MAX_SHEET_PIXELS // 10**6} MP limit at {dpi} DPI"
         )
-        return constants, [OmrWarning(WarningKind.ENGINE_WARNING, note)]
+        return source, [OmrWarning(WarningKind.ENGINE_WARNING, note)]
 
     def _run(
         self, cmd: list[str], workdir: Path, log: Path, timeout_s: float, pages: _Pages

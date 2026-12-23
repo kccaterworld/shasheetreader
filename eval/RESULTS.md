@@ -321,7 +321,7 @@ notes per page, more lines than SSAATTBB).
 | --- | --- |
 | clean: plausible singers, few or no bad measures | 9 (cant-help-falling-in-love, cant-take-my-eyes-off-you, lover-girl, my-girl, my-way, river, silver-bells, the-longest-time, viva-la-vida) |
 | finished but suspicious | 5 |
-| OMR failed: page image too large for Audiveris | 5 |
+| OMR failed: page image too large for Audiveris (fixed since; see below) | 5 |
 | OMR failed: out of memory (61 pages, 3 GB cap) | 1 |
 
 **Every typeset PDF that finished came out usable, with one misclassification (white-winter-hymnal,
@@ -331,12 +331,21 @@ accompaniment, and bad measures stayed under 1-2% of the total.
 
 Failures and flags, by cause:
 
-- **Screenshots claiming 72 DPI (5 failures).** Phone screenshots saved as PDF get one point per
-  pixel, so a 1170-pixel-wide page "is" 16 inches wide. Audiveris renders every PDF page at our
-  400 DPI, which blows it up 5.5 times to about 55 Mpx, over its 20 Mpx limit; it removes the
-  sheet and the whole book fails. viva-la-vida is also a screenshot but declares 216 DPI, so it
-  rendered at a sane size and read cleanly. Fix: render image-only pages at their native pixel
-  size instead of at `pdfResolution`.
+- **Screenshots claiming 72 DPI (5 failures). Fixed.** Phone screenshots saved as PDF get one
+  point per pixel, so a 1170-pixel-wide page "is" 16 inches wide. Audiveris renders every PDF page
+  at our 400 DPI, which makes 55-123 Mpx, over its 20 Mpx limit; it removes the sheet and the
+  whole book fails. viva-la-vida is also a screenshot but declares 216 DPI, so it rendered at a
+  sane size and read cleanly. Lowering the resolution for the whole book (run `real-hugepages`)
+  read 4 of the 5 but not cant-sleep, whose last three pages hold the same screenshots placed at
+  216 DPI: at the 224 DPI that suited its first twelve pages, they rendered with staff lines 8
+  pixels apart, too fine for Audiveris. Now only oversized pages are shrunk, to fit the limit at
+  400 DPI, and the rest are read as they are (run `real-hugepages-fit`, 2026-12-23): all five
+  finish. santa-claus-is-comin-to-town, somebody-that-i-used-to-know and winter-wonderland read
+  cleanly (0, 0 and 1 bad measures; santa-claus's "♩ = l20" is now read as 120, not 20 BPM).
+  rockin-around-the-christmas-tree's SATB staves are OCR'd as Alto, Bass and Voice, which gives 9
+  lines and 20 of 108 bad measures. cant-sleep's divisi labels are OCR'd some 30 ways ("S l",
+  "S ll", "SI]", "A II"), so most staves are not recognized as singers and the singers get only a
+  few notes per page: the next thing to fix for screenshot PDFs.
 - **61 pages exceeded 3 GB (last-christmas). Fixed.** Two causes. Audiveris's launcher allows
   an 8 GB Java heap, so the heap grows lazily and a capped process is killed instead of
   collecting garbage; starting the bundled Java with a 1.5 GB heap cut a 27-page score from 2.5 to

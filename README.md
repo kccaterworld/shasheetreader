@@ -47,6 +47,8 @@ repair step on Audiveris's output.
 
 | date | runs | Audiveris settings | pieces / pages | s/page (overall) | s/page (range) | 1-page PDF, median s | peak MB (median / max) | post-process, median s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-23 | real-hugepages-fit (the 5 screenshot PDFs that were too large; oversized pages shrunk to fit 20 MP) | pdfResolution=400 | 5 / 47 | 32.0 | 26.5–42.1 | – | 1560 / 2075 | 0.58 |
+| 2026-12-23 | real-hugepages (same PDFs; resolution lowered for the whole book; 1 still failed) | pdfResolution lowered per book to fit 20 MP | 5 / 47 | 29.4 | 22.9–34.2 | – | 1557 / 1970 | 0.56 |
 | 2026-11-15 | real-long-batched (61 pages in 4 batches; peak is the last batch only) | pdfResolution=400; heap 1.5 GB; batches of ≤20 pages | 1 / 61 | 17.8 | 17.8–17.8 | – | 1260 / 1260 | – |
 | 2026-11-15 | real-1 (the choir's own PDFs; 6 failed early, about 20 s/page over the rest) | pdfResolution=400 | 20 / 310 | 17.7 | 2.5–69.8 | – | 1502 / 2507 | 0.99 |
 | 2026-10-18 | test-scan-medium400 (scans at 400 DPI) | pdfResolution=400 | 14 / 24 | 30.7 | 25.8–42.0 | 30.0 | 1276 / 1866 | 0.11 |

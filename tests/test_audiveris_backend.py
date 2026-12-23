@@ -13,10 +13,10 @@ from shasheetreader.omr.audiveris import (
     MAX_SHEET_PIXELS,
     AudiverisBackend,
     _repair_warnings,
+    fit_scale,
     inspect_pdf,
     launch_command,
     page_batches,
-    resolution_for,
 )
 from shasheetreader.omr.audiveris_postprocess import PostprocessReport
 from shasheetreader.omr.base import (
@@ -158,29 +158,53 @@ def test_constants_and_prefix_are_passed(pdf, tmp_path):
     assert args.split(" -- ")[-1] == str(pdf.resolve())
 
 
-def test_huge_pages_are_read_at_a_resolution_the_engine_accepts(tmp_path):
-    """A phone screenshot on a 22.6 x 34.2 inch page is 123 MP at 400 DPI: Audiveris drops it."""
+# The fake engine records the PDF it was given and each page's size, in points.
+RECORD_PAGES = (
+    "import pymupdf\n"
+    "given = Path(sys.argv[-1])\n"
+    "sizes = [(round(p.rect.width), round(p.rect.height)) for p in pymupdf.open(given)]\n"
+    "Path(out / 'given.txt').write_text(f'{given}\\n{sizes}\\n' + ' '.join(sys.argv[1:]))\n"
+) + WRITE_MXL
+
+
+def test_huge_pages_are_shrunk_to_what_the_engine_accepts(tmp_path):
+    """Screenshots on 16 x 21 inch pages, then the same pixels placed at 216 DPI (5.4 x 7.1):
+    only the big pages shrink, and every page is still read at 400 DPI."""
     doc = pymupdf.open()
-    doc.new_page(width=22.6 * 72, height=34.2 * 72)
-    pdf = tmp_path / "poster.pdf"
+    for _ in range(2):
+        doc.new_page(width=16.2 * 72, height=21.3 * 72)
+    doc.new_page(width=5.4 * 72, height=7.1 * 72)
+    pdf = tmp_path / "screenshots.pdf"
     doc.save(pdf)
-    body = "Path(out / 'args.txt').write_text(' '.join(sys.argv[1:]))\n" + WRITE_MXL
-    result = AudiverisBackend(executable=fake_audiveris(tmp_path, body)).recognize(
+    result = AudiverisBackend(executable=fake_audiveris(tmp_path, RECORD_PAGES)).recognize(
         pdf, tmp_path / "work"
     )
-    args = (tmp_path / "work" / "args.txt").read_text()
-    dpi = int(args.split("pdfResolution=")[1].split()[0])
-    assert dpi < 400 and (22.6 * dpi) * (34.2 * dpi) <= MAX_SHEET_PIXELS
-    [note] = [w for w in result.warnings if "DPI instead of 400" in w.message]
+    given, sizes, args = (tmp_path / "work" / "given.txt").read_text().split("\n")
+    assert Path(given).name == pdf.name and Path(given) != pdf.resolve()
+    big, small = eval(sizes)[0], eval(sizes)[2]
+    assert big[0] * big[1] / 72**2 * 400**2 <= MAX_SHEET_PIXELS
+    assert abs(big[0] / big[1] - 16.2 / 21.3) < 0.01
+    assert small == (round(5.4 * 72), round(7.1 * 72))
+    assert "pdfResolution=400" in args
+    [note] = [w for w in result.warnings if "shrunk" in w.message]
+    assert note.message.startswith("2 of 3 pages")
     assert not note.reportable  # a note for the developer, not a failure
+
+
+def test_pages_that_fit_are_read_as_given(pdf, tmp_path):
+    AudiverisBackend(executable=fake_audiveris(tmp_path, RECORD_PAGES)).recognize(
+        pdf, tmp_path / "work"
+    )
+    given = (tmp_path / "work" / "given.txt").read_text().split("\n")[0]
+    assert Path(given) == pdf.resolve()
 
 
 @pytest.mark.parametrize(
     ("sq_in", "expected"),
-    [(8.5 * 11, 400), (0, 400), (22.6 * 34.2, 152), (10_000, 72)],
+    [(8.5 * 11, 1.0), (0, 1.0), (22.6 * 34.2, 0.382), (16.2 * 21.3, 0.571)],
 )
-def test_resolution_for(sq_in, expected):
-    assert resolution_for(sq_in, 400) == expected
+def test_fit_scale(sq_in, expected):
+    assert fit_scale(sq_in, 400) == pytest.approx(expected, abs=0.001)
 
 
 def _fake_install(tmp_path):
