@@ -44,8 +44,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /usr/local/bin/uv
 COPY --from=audiveris /unpacked/opt/audiveris /opt/audiveris
 
-# Spaces run the container as uid 1000, which the Ubuntu image gives to "ubuntu".
-RUN userdel -r ubuntu && useradd -m -u 1000 user
+# Spaces run the container as uid 1000, which the Ubuntu image gives to "ubuntu". userdel may
+# complain about a missing mail spool; useradd fails if uid 1000 is still taken.
+RUN (userdel -r ubuntu || true) && useradd -m -u 1000 user
 USER user
 ENV HOME=/home/user \
     PATH=/home/user/app/.venv/bin:$PATH \
