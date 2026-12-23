@@ -84,6 +84,17 @@ def test_divisi_becomes_two_full_length_lines():
     assert {e.pitch.name for e in score.events_of(s2.voice_id) if e.onset >= 6} == {"C5"}
 
 
+def test_numbered_divisi_lines_get_letters():
+    """Three lines on staves called "Voice" are numbered; the third's divisi is 3a and 3b."""
+    score = Score(parts=[_part("P1", "Voice"), _part("P2", "Voice")])
+    score.events += _line("P1", 1, "C5", n=10) + _line("P1", 2, "E4", n=10)
+    score.events += _line("P2", 1, "C3", n=10)
+    score.events += [_note("P2", 1, "G3", onset=i) for i in range(4)]
+    assign_voices(score)
+    assert names(score) == ["Voice 1", "Voice 2", "Voice 3a", "Voice 3b"]
+    assert score.voices[2].divisi_of == "Voice 3"
+
+
 def test_a_few_stray_chords_stay_chords():
     """Three chords in a long line are not a divisi; no duplicate track."""
     score = Score(parts=[_part("P1", "Soprano")])

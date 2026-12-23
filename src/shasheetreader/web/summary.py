@@ -266,9 +266,21 @@ def user_warnings(analysis: Analysis) -> list[dict]:
             f"{'does' if len(short) == 1 else 'do'} not fill the time signature. "
             f"{'It plays' if len(short) == 1 else 'They play'} as written.", short)  # fmt: skip
 
+    # Both lines of a split carry the same note: say it once, naming both.
+    shared: dict[tuple[str, str], list[int]] = defaultdict(list)
     for index, voice in enumerate(score.voices):
         for text in voice.warnings:
-            add("voice", "Voices", "info", f"{voice.name}: {text}.", voice=index)
+            shared[(voice.part_id, text)].append(index)
+    for (_, text), indices in shared.items():
+        who = _join_words([score.voices[i].name for i in indices])
+        split = _SPLIT.fullmatch(text)
+        if split and len(indices) > 1:
+            chords, notes = split.groups()
+            message = (f"{who} were printed as one line with chords at {chords} of {notes} "
+                       "notes; its upper and lower notes were split apart.")  # fmt: skip
+        else:
+            message = f"{who}: {text}."
+        add("voice", "Voices", "info", message, voice=indices[0])
 
     if score.tempo_source == "default":
         add("tempo", "Tempo", "info",
@@ -276,6 +288,13 @@ def user_warnings(analysis: Analysis) -> list[dict]:
 
     out.sort(key=lambda w: w["severity"] != "warn")
     return out
+
+
+_SPLIT = re.compile(r"(\d+) of (\d+) onsets were chords; split into two full-length lines")
+
+
+def _join_words(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
 
 
 def _full(measure: Measure) -> Fraction:

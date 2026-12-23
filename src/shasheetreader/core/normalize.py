@@ -78,14 +78,49 @@ def normalize(path: Path) -> tuple[Score, NormalizeReport]:
 
 
 def _read_metadata(root: ET.Element, score: Score) -> None:
-    """Title and composer from `<work>` and `<identification>` (MusicXML's conventions)."""
+    """Title and composer: `<work-title>`, then the title printed on page 1, then
+    `<movement-title>`.
+
+    Engraving software fills in `<work-title>` or marks its title credit. Audiveris does
+    neither and often puts a subtitle, "A Cappella" or a lyric into `<movement-title>`, while
+    the real title is the largest text on page 1.
+    """
     score.title = (
-        root.findtext("work/work-title") or root.findtext("movement-title") or ""
-    ).strip()
+        root.findtext("work/work-title") or _printed_title(root)
+        or root.findtext("movement-title") or ""
+    ).strip()  # fmt: skip
     for creator in root.findall("identification/creator"):
-        if (creator.get("type") or "").lower() == "composer":
-            score.composer = (creator.text or "").strip()
+        name = _BY_PREFIX.sub("", " ".join((creator.text or "").split()))
+        if (creator.get("type") or "").lower() == "composer" and not _CREDIT_LABEL.search(name):
+            score.composer = name
             break
+
+
+# "Music and Lyrics by", "Arranged by": a label printed beside the name, not the name.
+_CREDIT_LABEL = re.compile(r"(^|\s)by:?$|^[^A-Za-zÀ-ÿ]*$", re.IGNORECASE)
+_BY_PREFIX = re.compile(r"^(?:[A-Za-z.]+\s+){0,3}by:?\s+(?=\S)", re.IGNORECASE)
+
+
+def _printed_title(root: ET.Element) -> str:
+    """The page-1 credit marked as the title, else the one in the largest type (topmost wins)."""
+    largest: tuple[float, float, str] | None = None
+    for credit in root.findall("credit"):
+        if credit.get("page", "1") != "1":
+            continue
+        words = [w for w in credit.findall("credit-words") if (w.text or "").strip()]
+        text = " ".join(" ".join((w.text or "").split()) for w in words)
+        if not text or not re.search(r"[^\W\d_]{2}", text):
+            continue
+        if "title" in {(t.text or "").strip().lower() for t in credit.findall("credit-type")}:
+            return text
+        try:
+            size = float(words[0].get("font-size") or "")
+            y = float(words[0].get("default-y") or 0)
+        except ValueError:
+            continue
+        if largest is None or (size, y) > largest[:2]:
+            largest = (size, y, text)
+    return largest[2] if largest else ""
 
 
 def _read_parts(root: ET.Element, score: Score) -> list[Part]:

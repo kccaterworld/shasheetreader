@@ -381,3 +381,58 @@ def test_non_numeric_measure_number_falls_back_to_zero(tmp_path):
     )
     score, _ = normalize(path)
     assert score.measures[0].number == 4
+
+
+def _credit(page, size, y, text, kind=""):
+    kind_el = f"<credit-type>{kind}</credit-type>" if kind else ""
+    return (
+        f'<credit page="{page}">{kind_el}<credit-words default-x="600" default-y="{y}" '
+        f'font-size="{size}">{text}</credit-words></credit>'
+    )
+
+
+AUDIVERIS_HEAD = (
+    "<movement-title>hum-ba hum-ba hum-ba</movement-title>"
+    '<identification><creator type="lyricist">Arranged by</creator>'
+    '<creator type="composer">Music and Lyrics by</creator>'
+    '<creator type="composer">Words and Music by: JOHNNY  MARKS</creator></identification>'
+    + _credit(1, 14, 1518, "For SATB a cappella*")
+    + _credit(1, 31, 1561, "Rockin’ Around the Christmas Tree")
+    + _credit(1, 8, 910, "j")
+    + _credit(1, 40, 120, "12")
+    + _credit(2, 45, 1336, "hum-ba hum-ba hum-ba")
+    + '<part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>'
+)
+
+
+def _one_bar(head):
+    return (
+        head
+        + f'<part id="P1"><measure number="1">{_attributes()}{_note("C", 4, 16)}</measure></part>'
+    )
+
+
+def test_title_is_the_largest_text_on_page_one(tmp_path):
+    # Audiveris writes a page-2 lyric as the movement title and the "Music and Lyrics by"
+    # label as a composer; the printed title is the biggest words on page 1.
+    score, _ = normalize(_write(tmp_path, _one_bar(AUDIVERIS_HEAD)))
+    assert score.title == "Rockin’ Around the Christmas Tree"
+    assert score.composer == "JOHNNY MARKS"
+
+
+def test_marked_title_credit_and_work_title_win(tmp_path):
+    marked = AUDIVERIS_HEAD.replace(
+        _credit(1, 14, 1518, "For SATB a cappella*"),
+        _credit(1, 14, 1518, "Marked Title", kind="title"),
+    )
+    assert normalize(_write(tmp_path, _one_bar(marked)))[0].title == "Marked Title"
+    named = "<work><work-title>Work</work-title></work>" + marked
+    assert normalize(_write(tmp_path, _one_bar(named)))[0].title == "Work"
+
+
+def test_movement_title_without_credits(tmp_path):
+    head = (
+        "<movement-title>Only Movement</movement-title>"
+        '<part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>'
+    )
+    assert normalize(_write(tmp_path, _one_bar(head)))[0].title == "Only Movement"

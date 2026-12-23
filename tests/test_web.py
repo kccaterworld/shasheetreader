@@ -20,6 +20,7 @@ from shasheetreader.omr.base import (
     OmrWarning,
     WarningKind,
 )
+from shasheetreader.pipeline import analyze
 from shasheetreader.reporting.config import ReportingConfig
 from shasheetreader.reporting.service import PDF_NOTICE, Reporter
 from shasheetreader.reporting.transport import HttpResponse
@@ -27,6 +28,7 @@ from shasheetreader.web.app import create_app
 from shasheetreader.web.config import WebConfig
 from shasheetreader.web.jobs import JOB_MARKER, NO_VOICES, JobQueue, ReportSender, State
 from shasheetreader.web.ratelimit import RateLimiter, client_ip
+from shasheetreader.web.summary import user_warnings
 
 ATTRS = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
          "</time><clef><sign>G</sign><line>2</line></clef></attributes>")  # fmt: skip
@@ -534,3 +536,22 @@ def test_report_files_name_what_the_diagnostics_cli_reads(queue):
     files = job.report_files()
     assert files["score.pdf"] == job.pdf and files["recognized.musicxml"].exists()
     assert Path(files["audiveris.log"]).exists()
+
+
+def test_split_line_warning_is_said_once(tmp_path):
+    """Both halves of a split carry the same note; the player shows it once, naming both."""
+    chord = _note("E", 4, 1) + _note("C", 4, 1).replace("<note>", "<note><chord/>")
+    bars = "".join(
+        f'<measure number="{i}">{ATTRS if i == 1 else ""}{chord * 4}</measure>' for i in (1, 2, 3)
+    )
+    path = tmp_path / "split.musicxml"
+    path.write_text(
+        '<?xml version="1.0"?><score-partwise><part-list><score-part id="P1">'
+        f'<part-name>Alto</part-name></score-part></part-list><part id="P1">{bars}</part>'
+        "</score-partwise>"
+    )
+    voices = [w["message"] for w in user_warnings(analyze(path)) if w["kind"] == "voice"]
+    assert voices == [
+        "Alto 1 and Alto 2 were printed as one line with chords at 12 of 12 notes; its upper "
+        "and lower notes were split apart."
+    ]

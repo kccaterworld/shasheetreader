@@ -181,7 +181,8 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
 
     Four singers over generically labelled parts become Soprano, Alto, Tenor, Bass; a named
     part keeps its name ("Soprano/Alto" on one staff is split into its two words); a divisi
-    singer's lines become "<name> 1" and "<name> 2".
+    singer's lines become "<name> 1" and "<name> 2" ("Voice 3a" and "Voice 3b" when the name
+    already ends in a number).
     """
     order = {p.part_id: i for i, p in enumerate(score.parts)}
     singers = sorted(_singers(lines), key=lambda g: (order[g[0][0].part_id], -g[0][1].median))
@@ -213,7 +214,8 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
             singer[0][1].voice.name = name
             continue
         for rank, (_, line) in enumerate(sorted(singer, key=lambda pl: -pl[1].median), 1):
-            line.voice.name = f"{name} {rank}"
+            # "Alto" splits into "Alto 1" and "Alto 2"; a numbered "Voice 3" into "Voice 3a/3b".
+            line.voice.name = f"{name}{chr(96 + rank)}" if name[-1:].isdigit() else f"{name} {rank}"
             line.voice.divisi_of = name
     if generic and len(singers) == 4:
         for _, line in lines:
