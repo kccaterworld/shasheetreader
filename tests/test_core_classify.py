@@ -71,6 +71,21 @@ def test_section_label_counts_as_vocal():
     assert all(p.kind is PartKind.VOCAL for p in s.parts)
 
 
+def test_ocr_garbled_section_labels_are_read_as_sections():
+    """A scan's "S I", "S II", "A I", "A II" come out of OCR as "Sl", "SI]", "Al", "All"."""
+    s = _score(*(_part(f"P{i}", n) for i, n in enumerate(["Sl", "SI]", "Al", "All", "Tenor"])))
+    classify(s)
+    assert [p.name for p in s.parts] == ["Soprano 1", "Soprano 2", "Alto 1", "Alto 2", "Tenor"]
+    assert all(p.kind is PartKind.VOCAL for p in s.parts)
+    assert "name read as 'SI]'" in s.parts[1].evidence
+
+
+def test_names_are_not_mistaken_for_garbled_sections():
+    s = _score(_part("P1", "Bill"), _part("P2", "Ali"), _part("P3", "S II"), _part("P4", "Soprano"))
+    classify(s)
+    assert [p.name for p in s.parts] == ["Bill", "Ali", "S II", "Soprano"]
+
+
 def test_lyrics_beside_named_singers_do_not_make_an_instrument_vocal():
     """Audiveris sometimes glues a lyric onto an accompaniment staff; the labels should win."""
     s = _score(

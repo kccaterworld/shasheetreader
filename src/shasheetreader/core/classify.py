@@ -41,12 +41,31 @@ INSTRUMENT_WORDS = {
 NAMED_SINGER = 0.85  # confidence of a vocal name without lyrics; lyrics alone give 0.6
 # "S1", "A.II", "Ten.3", etc. — a vocal-section stub plus an index. "B2" also matches.
 _SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)$", re.IGNORECASE)
+# OCR reads the strokes of a roman numeral as l, |, ], [ or !: "Sl" is S I, "All" is A II and
+# "SI]" is S II. Only after a single section letter, and never a lowercase i, so that names such
+# as "Bill" or "Ali" stay names.
+_OCR_SECTION = re.compile(r"^([SATBsatb])\.?\s*([Il|!\[\]]{1,3})$")
+_SECTION_WORD = {"s": "Soprano", "a": "Alto", "t": "Tenor", "b": "Bass"}
+
+
+def repaired_section(name: str) -> str | None:
+    """ "Soprano 2" for an OCR-garbled section label such as "SI]"; None for any other name."""
+    cleaned = re.sub(r"\s+", " ", (name or "").strip())
+    found = _OCR_SECTION.match(cleaned)
+    if not found or _SECTION.match(cleaned):
+        return None  # not a section label, or one that already reads fine ("S II")
+    return f"{_SECTION_WORD[found.group(1).lower()]} {len(found.group(2))}"
 
 
 def classify(score: Score) -> None:
     """Classify every part in place. Runs rounds, so one part's label can disambiguate another."""
     for part in score.parts:
+        garbled, repaired = part.name, repaired_section(part.name)
+        if repaired:
+            part.name = repaired
         _initial_class(part, score)
+        if repaired:
+            part.evidence.append(f"name read as '{garbled}'")
 
     # A vocal name is what makes a part a labelled singer; lyrics are often printed only under the
     # top line of a hymn, so a named Alto without lyrics counts as much as a Soprano with them.
