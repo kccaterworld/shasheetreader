@@ -14,7 +14,7 @@ from pathlib import Path
 
 from shasheetreader.omr.audiveris import AudiverisBackend
 from shasheetreader.omr.base import OmrError
-from shasheetreader.pipeline import Order, convert_musicxml, convert_pdf
+from shasheetreader.pipeline import Order, convert_musicxml, convert_pdf, title_from_filename
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,7 +32,13 @@ def main(argv: list[str] | None = None) -> int:
             result = convert_pdf(args.input, args.out, AudiverisBackend(timeout_s=args.timeout),
                                  order=order, tempo_bpm=args.tempo)  # fmt: skip
         else:
-            result = convert_musicxml(args.input, args.out, order=order, tempo_bpm=args.tempo)
+            result = convert_musicxml(
+                args.input,
+                args.out,
+                order=order,
+                tempo_bpm=args.tempo,
+                fallback_title=title_from_filename(args.input.name),
+            )
     except OmrError as exc:
         print(f"error: {exc.user_message}\n  detail: {exc.detail}", file=sys.stderr)
         return 1

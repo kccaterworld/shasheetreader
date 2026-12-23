@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from shasheetreader.omr.base import OmrError, OmrResult
+from shasheetreader.pipeline import REPORTABLE_SCORE_WARNINGS, Analysis
 from shasheetreader.reporting.channels import AttachmentTooLarge, ping_discord, send_email
 from shasheetreader.reporting.config import ReportingConfig
 from shasheetreader.reporting.report import (
@@ -146,6 +147,28 @@ def report_for_result(result: OmrResult, stage: str = "omr") -> ErrorReport:
         warnings=warning_lines(result.warnings),
         pages=result.pages,
         timings={stage: result.seconds},
+        versions=environment_versions(),
+    )
+
+
+def report_for_analysis(analysis: Analysis) -> ErrorReport:
+    """Auto report for a converted score with a reportable issue (spec §11.2): an OMR warning
+    in REPORTABLE, the classification fallback, or no singers found at all."""
+    omr = analysis.omr
+    reportable = [w for w in omr.warnings if w.reportable] if omr else []
+    score_issues = [w for w in analysis.score.warnings if w.startswith(REPORTABLE_SCORE_WARNINGS)]
+    if not analysis.score.voices and not score_issues:
+        score_issues.append("no_voices: nothing sung was found")
+    kinds = sorted({str(w.kind) for w in reportable})
+    kinds += sorted({w.split(":", 1)[0] for w in score_issues})
+    return ErrorReport(
+        trigger="auto",
+        error_type=",".join(kinds) or "unknown_warning",
+        stage="omr" if reportable else "analysis",
+        detail="; ".join([f"{w.kind}: {w.message}" for w in reportable] + score_issues),
+        warnings=(warning_lines(omr.warnings) if omr else []) + list(analysis.score.warnings),
+        pages=omr.pages if omr else None,
+        timings=dict(analysis.timings),
         versions=environment_versions(),
     )
 

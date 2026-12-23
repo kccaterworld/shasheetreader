@@ -548,6 +548,10 @@ voice assignments from stem and beam geometry when the engine's voice numbers lo
 
 ### Milestone 4: Web application
 
+**Status (2026-12-23): backend done**, in `src/shasheetreader/web/` (`shasheetreader-web`); the
+Studio style was chosen. Next: the Svelte + Vite + TypeScript frontend (Verovio, Web Audio),
+then the Docker image and the GitHub Action.
+
 - Style mockups (§9.3), then implement the chosen style.
 - FastAPI backend with job queue, progress, rate limits, and session cleanup.
 - Frontend: upload, progress, Verovio player, mixer, tempo, metronome, lyrics, warnings, downloads, Report error.

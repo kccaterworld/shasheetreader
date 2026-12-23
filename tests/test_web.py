@@ -1,0 +1,536 @@
+"""The web API end to end, with a fake OMR engine: queue, progress, downloads, reports, cleanup."""
+
+import base64
+import io
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+import mido
+import pymupdf
+import pytest
+from fastapi.testclient import TestClient
+
+from shasheetreader.core.midi import FEATURED_VELOCITY
+from shasheetreader.omr.base import (
+    OmrCancelledError,
+    OmrResult,
+    OmrTimeoutError,
+    OmrWarning,
+    WarningKind,
+)
+from shasheetreader.reporting.config import ReportingConfig
+from shasheetreader.reporting.service import PDF_NOTICE, Reporter
+from shasheetreader.reporting.transport import HttpResponse
+from shasheetreader.web.app import create_app
+from shasheetreader.web.config import WebConfig
+from shasheetreader.web.jobs import JOB_MARKER, NO_VOICES, JobQueue, ReportSender, State
+from shasheetreader.web.ratelimit import RateLimiter, client_ip
+
+ATTRS = ("<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type>"
+         "</time><clef><sign>G</sign><line>2</line></clef></attributes>")  # fmt: skip
+
+
+def _note(step, octave, voice, duration=4, lyric="", tie=""):
+    ties = "".join(f'<tie type="{t}"/>' for t in tie.split()) if tie else ""
+    words = f"<lyric><text>{lyric}</text></lyric>" if lyric else ""
+    return (f"<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>"
+            f"<duration>{duration}</duration>{ties}<voice>{voice}</voice><staff>1</staff>"
+            f"{words}</note>")  # fmt: skip
+
+
+def _choir_bar(number, top, low, attrs="", extra=""):
+    return (f'<measure number="{number}">{attrs}{extra}{top}<backup><duration>16</duration>'
+            f"</backup>{low}</measure>")  # fmt: skip
+
+
+REPEAT_START = '<barline location="left"><repeat direction="forward"/></barline>'
+REPEAT_END = '<barline location="right"><repeat direction="backward"/></barline>'
+CHOIR = "".join([
+    _choir_bar(1, _note("C", 5, 1, 8, "Glo-", "start") + _note("C", 5, 1, 8, tie="stop"),
+               _note("E", 4, 2, 16), ATTRS, REPEAT_START),
+    _choir_bar(2, _note("D", 5, 1, 16, "ri-"), _note("F", 4, 2, 16)).replace(
+        "</measure>", REPEAT_END + "</measure>"),
+    _choir_bar(3, _note("E", 5, 1, 16, "a"), _note("G", 4, 2, 16)),
+])  # fmt: skip
+PIANO = "".join(
+    f'<measure number="{i}">{ATTRS if i == 1 else ""}{_note("C", 3, 1, 16)}</measure>'
+    for i in (1, 2, 3)
+)
+SCORE = f"""<?xml version="1.0"?><score-partwise>
+<work><work-title>Test Hymn</work-title></work>
+<part-list><score-part id="P1"><part-name>Soprano Alto</part-name></score-part>
+<score-part id="P2"><part-name>Piano</part-name></score-part></part-list>
+<part id="P1">{CHOIR}</part><part id="P2">{PIANO}</part></score-partwise>"""
+PIANO_ONLY = f"""<?xml version="1.0"?><score-partwise>
+<part-list><score-part id="P2"><part-name>Piano</part-name></score-part></part-list>
+<part id="P2">{PIANO}</part></score-partwise>"""
+
+
+class FakeBackend:
+    """Stands in for Audiveris: reports pages, can wait for a release, fail, or warn."""
+
+    name = "fake"
+
+    def __init__(self, xml=SCORE, pages=2, fail=None, warnings=(), hold=False):
+        self.xml, self.pages, self.fail, self.warnings = xml, pages, fail, list(warnings)
+        self.release = threading.Event()
+        if not hold:
+            self.release.set()
+        self.started = threading.Event()
+        self.seen_cancel = False
+
+    def recognize(self, pdf, workdir, progress=None):
+        workdir.mkdir(parents=True, exist_ok=True)
+        progress.pages(0, self.pages)
+        self.started.set()
+        progress.pages(1, self.pages)
+        while not self.release.wait(0.01):
+            if progress.cancelled():
+                self.seen_cancel = True
+                raise OmrCancelledError("cancelled")
+        if self.fail:
+            raise self.fail
+        progress.pages(self.pages, self.pages)
+        out = workdir / "score.corrected.musicxml"
+        out.write_text(self.xml)
+        log = workdir / "audiveris.log"
+        log.write_text("INFO done\n")
+        return OmrResult(out, [], log, self.pages, 1.5, list(self.warnings))
+
+
+class FakeHttp:
+    def __init__(self):
+        self.posts = []
+
+    def post_json(self, url, payload, headers):
+        self.posts.append((url, payload))
+        return HttpResponse(201, "{}")
+
+    def emails(self) -> list[dict]:
+        return [p for u, p in self.posts if "brevo" in u]
+
+
+REPORTING = ReportingConfig(brevo_api_key="key", recipient="dev@example.com",
+                            discord_webhook_url="https://discord.example/hook")  # fmt: skip
+
+
+def _pdf_bytes(pages: int = 2) -> bytes:
+    doc = pymupdf.open()
+    for n in range(pages):
+        doc.new_page().insert_text((72, 72), f"page {n + 1}")
+    return doc.tobytes()
+
+
+@pytest.fixture
+def make(tmp_path):
+    """make(backend=..., **config) -> (client, http); the app runs its worker for real."""
+    clients = []
+
+    def build(backend=None, reporting=REPORTING, **cfg):
+        http = FakeHttp()
+        config = WebConfig(work_root=tmp_path / "work", **cfg)
+        app = create_app(config, backend or FakeBackend(), Reporter(reporting, http=http))
+        client = TestClient(app)
+        client.__enter__()
+        clients.append(client)
+        return client, http
+
+    yield build
+    for client in clients:
+        client.__exit__(None, None, None)
+
+
+def upload(client, data: bytes | None = None, name="hymn.pdf"):
+    files = {"file": (name, data if data is not None else _pdf_bytes(), "application/pdf")}
+    return client.post("/api/jobs", files=files)
+
+
+def wait(client, job_id, until=("done", "failed", "cancelled"), timeout=10.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = client.get(f"/api/jobs/{job_id}").json()
+        if status["state"] in until:
+            return status
+        time.sleep(0.02)
+    raise AssertionError(f"job stuck: {status}")
+
+
+def _wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "condition never became true"
+        time.sleep(0.02)
+
+
+# --- upload, queue, progress ------------------------------------------------------------------
+
+
+def test_upload_reads_the_score_and_serves_the_player(make):
+    client, http = make()
+    created = upload(client)
+    assert created.status_code == 201
+    status = wait(client, created.json()["id"])
+    assert status["state"] == "done" and status["error"] is None
+    assert status["pages"] == {"done": 2, "total": 2}
+    assert status["report"] is None and http.posts == []  # nothing reportable
+
+    player = client.get(f"/api/jobs/{status['id']}/player").json()
+    assert player["title"] == "Test Hymn" and player["filename"] == "hymn.pdf"
+    assert [v["name"] for v in player["voices"]] == ["Soprano", "Alto"]  # piano left out
+    assert [p["kind"] for p in player["parts"]] == ["vocal", "accompaniment"]
+    assert [p["measure"] for p in player["performed"]] == [0, 1, 0, 1, 2]
+    assert player["voices"][0]["mix"] == {"volume": 1.0, "pan": 0.0}
+    xml = client.get(f"/api/jobs/{status['id']}/score.musicxml")
+    assert xml.status_code == 200 and b"Test Hymn" in xml.content
+
+
+def test_player_notes_carry_lyrics_and_sound_ties_once(make):
+    client, _ = make()
+    job = wait(client, upload(client).json()["id"])
+    notes = client.get(f"/api/jobs/{job['id']}/player").json()["notes"]
+    soprano = [n for n in notes if n["voice"] == 0]
+    first, tied = soprano[0], soprano[1]
+    assert first["lyric"] == "Glo-" and first["sound"] == 4.0 and first["duration"] == 2.0
+    assert tied["tied"] and tied["sound"] == 0.0 and tied["onset"] == 2.0
+    assert [n["measure"] for n in soprano] == [0, 0, 1, 2]
+
+
+def test_not_a_pdf_is_refused_at_upload(make, tmp_path):
+    client, _ = make()
+    response = upload(client, b"hello, not a score", name="notes.pdf")
+    assert response.status_code == 400
+    assert "could not be opened as a PDF" in response.json()["detail"]
+    assert not [p for p in (tmp_path / "work").iterdir()]  # no folder left behind
+
+
+def test_uploads_are_limited_per_address(make):
+    client, _ = make(uploads_per_hour=2)
+    assert upload(client).status_code == 201
+    assert upload(client).status_code == 201
+    third = upload(client)
+    assert third.status_code == 429 and int(third.headers["retry-after"]) > 0
+
+
+def test_upload_size_limit(make):
+    client, _ = make(max_upload_mb=0.001)
+    assert upload(client).status_code == 413
+
+
+def test_queue_runs_one_job_at_a_time_and_shows_position(make):
+    backend = FakeBackend(hold=True)
+    client, _ = make(backend)
+    first = upload(client).json()["id"]
+    assert backend.started.wait(5)
+    second = upload(client).json()
+    assert second["position"] == 1 and second["state"] == "queued"
+    running = client.get(f"/api/jobs/{first}").json()
+    assert running["state"] == "running" and running["stage"] == "recognizing"
+    assert running["pages"] == {"done": 1, "total": 2} and running["position"] == 0
+    assert client.get("/api/health").json()["busy"]
+    backend.release.set()
+    assert wait(client, first)["state"] == "done"
+    assert wait(client, second["id"])["state"] == "done"
+
+
+def test_the_player_waits_for_the_job(make):
+    backend = FakeBackend(hold=True)
+    client, _ = make(backend)
+    job_id = upload(client).json()["id"]
+    assert client.get(f"/api/jobs/{job_id}/player").status_code == 409
+    backend.release.set()
+
+
+def test_unknown_job_is_404(make):
+    client, _ = make()
+    assert client.get("/api/jobs/nope").status_code == 404
+
+
+# --- downloads --------------------------------------------------------------------------------
+
+
+def _midi(response) -> mido.MidiFile:
+    return mido.MidiFile(file=io.BytesIO(response.content))
+
+
+def _attacks(midi: mido.MidiFile) -> int:
+    return sum(1 for m in midi if m.type == "note_on" and m.velocity > 0)
+
+
+def test_downloads_follow_order_tempo_and_mix(make):
+    client, _ = make()
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    base = f"/api/jobs/{job_id}/midi"
+
+    isolated = client.get(f"{base}/0/isolated")
+    assert isolated.status_code == 200
+    assert 'filename="Test_Hymn_Soprano.mid"' in isolated.headers["content-disposition"]
+    assert _attacks(_midi(isolated)) == 5  # 2 + 1 repeated, + 1; the tie sounds once
+    assert _attacks(_midi(client.get(f"{base}/0/isolated?order=written"))) == 3
+
+    slow = _midi(client.get(f"{base}/0/isolated?tempo=63"))
+    [tempo] = [m.tempo for m in slow if m.type == "set_tempo"]
+    assert round(mido.tempo2bpm(tempo)) == 63
+
+    # The player features the alto, soprano turned down; the soprano's file trades places.
+    mixed = _midi(client.get(f"{base}/0/predominant?featured=1&vol=0.3,0.9&pan=-1,0.2"))
+    velocities = {}
+    for track in mixed.tracks[1:]:
+        name = next(m.name for m in track if m.type == "track_name")
+        velocities[name] = {m.velocity for m in track if m.type == "note_on" and m.velocity}
+    assert velocities == {"Soprano": {round(0.9 * FEATURED_VELOCITY)},
+                          "Alto": {round(0.3 * FEATURED_VELOCITY)}}  # fmt: skip
+
+
+def test_download_all_is_a_zip_of_every_file(make):
+    client, _ = make()
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    response = client.get(f"/api/jobs/{job_id}/all.zip?tempo=90")
+    assert response.status_code == 200
+    names = set(zipfile.ZipFile(io.BytesIO(response.content)).namelist())
+    assert names == {"Test_Hymn_Soprano.mid", "Test_Hymn_Soprano_predominant.mid",
+                     "Test_Hymn_Alto.mid", "Test_Hymn_Alto_predominant.mid"}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["tempo=5", "tempo=nan", "featured=7", "vol=1", "vol=1,x", "pan=0,2", "order=backwards"],
+)
+def test_bad_download_options_are_refused(make, query):
+    client, _ = make()
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    assert client.get(f"/api/jobs/{job_id}/midi/0/predominant?{query}").status_code == 422
+
+
+def test_download_leaves_no_scratch_files(make, tmp_path):
+    client, _ = make()
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    client.get(f"/api/jobs/{job_id}/all.zip")
+    client.get(f"/api/jobs/{job_id}/midi/1/predominant")
+    assert list((tmp_path / "work" / job_id / "downloads").iterdir()) == []
+
+
+# --- failures and reports ---------------------------------------------------------------------
+
+
+def _bundle(email: dict) -> zipfile.ZipFile:
+    return zipfile.ZipFile(io.BytesIO(base64.b64decode(email["attachment"][0]["content"])))
+
+
+def test_engine_failure_is_explained_and_reported_with_the_pdf(make):
+    client, http = make(FakeBackend(fail=OmrTimeoutError("Audiveris exceeded 900 s")))
+    status = wait(client, upload(client).json()["id"])
+    assert status["state"] == "failed"
+    assert status["error"] == "The score took too long to read. Try a shorter PDF."
+    assert status["report"]["notice"] == PDF_NOTICE
+    _wait_for(lambda: client.get(f"/api/jobs/{status['id']}").json()["report"]["state"] == "sent")
+    [email] = http.emails()
+    assert "OmrTimeoutError" in email["subject"]
+    assert "score.pdf" in _bundle(email).namelist()
+
+
+def test_reportable_warning_finishes_and_reports(make):
+    warning = OmrWarning(WarningKind.NOTES_DISCARDED, "2 notes dropped from overfull measures")
+    client, http = make(FakeBackend(warnings=[warning]))
+    status = wait(client, upload(client).json()["id"])
+    assert status["state"] == "done" and status["report"]["notice"] == PDF_NOTICE
+    _wait_for(lambda: len(http.emails()) == 1)
+    names = _bundle(http.emails()[0]).namelist()
+    assert {"score.pdf", "recognized.musicxml", "audiveris.log", "report.json"} <= set(names)
+    player = client.get(f"/api/jobs/{status['id']}/player").json()
+    assert "notes_discarded" in [w["kind"] for w in player["warnings"]]
+
+
+def test_a_score_without_a_title_is_named_after_the_file(make):
+    client, _ = make(FakeBackend(xml=SCORE.replace("<work-title>Test Hymn</work-title>", "")))
+    job_id = wait(client, upload(client, name="Ave_verum-corpus.pdf").json()["id"])["id"]
+    player = client.get(f"/api/jobs/{job_id}/player").json()
+    assert player["title"] == "Ave verum corpus"
+    assert player["voices"][0]["files"]["isolated"] == "Ave_verum_corpus_Soprano.mid"
+
+
+def test_no_singers_fails_plainly_and_reports(make):
+    client, http = make(FakeBackend(xml=PIANO_ONLY))
+    status = wait(client, upload(client).json()["id"])
+    assert status["state"] == "failed" and status["error"] == NO_VOICES
+    _wait_for(lambda: len(http.emails()) == 1)
+    assert "no_vocal_parts" in http.emails()[0]["subject"]
+
+
+def test_without_reporting_no_notice_is_shown(make):
+    client, http = make(FakeBackend(fail=OmrTimeoutError("slow")), reporting=ReportingConfig())
+    status = wait(client, upload(client).json()["id"])
+    assert status["report"]["notice"] is None
+    _wait_for(lambda: client.get(f"/api/jobs/{status['id']}").json()["report"]["state"]
+              == "not_sent")  # fmt: skip
+    assert http.posts == []
+
+
+def test_user_report_sends_note_and_pdf_and_is_capped(make):
+    client, http = make(user_reports_per_job=1)
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    body = {"note": "alto is an octave low", "measure": 2, "voice": "Alto"}
+    response = client.post(f"/api/jobs/{job_id}/report", json=body).json()
+    assert response["sent"] and response["notice"] == PDF_NOTICE
+    [email] = http.emails()
+    assert "user_reported" in email["subject"]
+    bundle = _bundle(email)
+    assert "score.pdf" in bundle.namelist()
+    assert b"octave low" in bundle.read("report.json")
+    assert client.post(f"/api/jobs/{job_id}/report", json=body).status_code == 429
+
+
+def test_user_report_waits_for_the_job(make):
+    backend = FakeBackend(hold=True)
+    client, _ = make(backend)
+    job_id = upload(client).json()["id"]
+    assert client.post(f"/api/jobs/{job_id}/report", json={}).status_code == 409
+    backend.release.set()
+
+
+# --- cancelling and cleanup -------------------------------------------------------------------
+
+
+def test_deleting_a_running_job_stops_the_engine_and_its_files(make, tmp_path):
+    backend = FakeBackend(hold=True)
+    client, _ = make(backend)
+    job_id = upload(client).json()["id"]
+    assert backend.started.wait(5)
+    assert client.delete(f"/api/jobs/{job_id}").status_code == 204
+    _wait_for(lambda: backend.seen_cancel)
+    _wait_for(lambda: client.app.state.queue.sweep()
+              or client.get(f"/api/jobs/{job_id}").status_code == 404)  # fmt: skip
+    assert not (tmp_path / "work" / job_id).exists()
+
+
+def test_deleting_a_queued_job_drops_it_from_the_queue(make):
+    backend = FakeBackend(hold=True)
+    client, _ = make(backend)
+    upload(client)
+    assert backend.started.wait(5)
+    waiting = upload(client).json()["id"]
+    third = upload(client).json()["id"]
+    assert client.get(f"/api/jobs/{third}").json()["position"] == 2
+    client.delete(f"/api/jobs/{waiting}")
+    assert client.get(f"/api/jobs/{third}").json()["position"] == 1
+    backend.release.set()
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def queue(tmp_path):
+    clock = Clock()
+    cfg = WebConfig(work_root=tmp_path / "work", session_minutes=60, abandon_seconds=300,
+                    close_grace_seconds=30)  # fmt: skip
+    cfg.work_root.mkdir()
+    sender = ReportSender(Reporter(ReportingConfig(), http=FakeHttp()))
+    q = JobQueue(cfg, FakeBackend(), sender, clock=clock)
+    q.clock_ = clock
+    yield q
+    sender.shutdown()
+
+
+def _job(queue, pdf=True):
+    job = queue.create("1.2.3.4", "x.pdf")
+    if pdf:
+        job.pdf.write_bytes(_pdf_bytes())
+    queue.submit(job)
+    return job
+
+
+def test_a_finished_session_is_deleted_when_idle(queue):
+    job = _job(queue)
+    queue.run(job)  # in this thread: no worker started
+    assert job.state is State.DONE
+    queue.clock_.now += 59 * 60
+    queue.sweep()
+    assert queue.get(job.id, touch=False) is not None
+    queue.clock_.now += 2 * 60
+    queue.sweep()
+    assert queue.get(job.id) is None and not job.workdir.exists()
+
+
+def test_an_abandoned_queued_job_is_cancelled(queue):
+    job = _job(queue)
+    queue.clock_.now += 301
+    queue.sweep()
+    assert job.state is State.CANCELLED and queue.position(job) == 0
+    queue.sweep()
+    assert queue.get(job.id) is None
+
+
+def test_a_closed_page_can_be_reloaded_within_the_grace(queue):
+    job = _job(queue)
+    queue.run(job)
+    queue.close(job.id)
+    queue.clock_.now += 10
+    assert queue.get(job.id) is not None  # the reloaded page asks again: claimed back
+    queue.clock_.now += 60
+    queue.sweep()
+    assert queue.get(job.id, touch=False) is not None
+    queue.close(job.id)
+    queue.clock_.now += 31
+    queue.sweep()
+    assert queue.get(job.id) is None
+
+
+def test_start_deletes_only_this_servers_leftovers(queue, tmp_path):
+    ours = queue.cfg.work_root / "old-job"
+    ours.mkdir()
+    (ours / JOB_MARKER).touch()
+    theirs = queue.cfg.work_root / "something-else"
+    theirs.mkdir()
+    queue.start(sweep_every_s=3600)
+    queue.stop()
+    assert not ours.exists() and theirs.exists()
+
+
+# --- helpers ----------------------------------------------------------------------------------
+
+
+def test_rate_limiter_slides():
+    clock = Clock()
+    limiter = RateLimiter(2, clock=clock)
+    assert limiter.check("a") == 0 and limiter.check("a") == 0
+    assert limiter.check("a") > 0 and limiter.check("b") == 0
+    clock.now += 3600
+    assert limiter.check("a") == 0
+
+
+@pytest.mark.parametrize(
+    ("peer", "header", "hops", "expected"),
+    [
+        ("10.0.0.1", None, 0, "10.0.0.1"),
+        ("10.0.0.1", "6.6.6.6", 0, "10.0.0.1"),  # untrusted header ignored
+        ("10.0.0.1", "6.6.6.6, 5.5.5.5", 1, "5.5.5.5"),  # the proxy's entry, not the client's
+        ("10.0.0.1", "5.5.5.5, 172.16.0.2", 2, "5.5.5.5"),
+        ("10.0.0.1", "5.5.5.5", 2, "10.0.0.1"),  # fewer entries than proxies: don't guess
+    ],
+)
+def test_client_ip(peer, header, hops, expected):
+    assert client_ip(peer, header, hops) == expected
+
+
+def test_static_frontend_is_served(make, tmp_path):
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("<!doctype html><title>player</title>")
+    client, _ = make(static_dir=site)
+    assert "player" in client.get("/").text
+    assert client.get("/api/health").json()["ok"]
+
+
+def test_report_files_name_what_the_diagnostics_cli_reads(queue):
+    job = _job(queue)
+    queue.run(job)
+    files = job.report_files()
+    assert files["score.pdf"] == job.pdf and files["recognized.musicxml"].exists()
+    assert Path(files["audiveris.log"]).exists()

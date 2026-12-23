@@ -1,0 +1,56 @@
+"""Web server settings, all from environment variables (spec §9.4).
+
+Every limit has a default that suits the free Hugging Face Space; none needs setting locally.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _number(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    # Where each job's PDF and outputs live while its session lasts. Only folders this server
+    # created (marked with JOB_MARKER) are ever deleted from it.
+    work_root: Path = Path(tempfile.gettempdir()) / "shasheetreader-jobs"
+    uploads_per_hour: int = 20  # per client IP
+    # A finished job nobody has looked at for this long is deleted, PDF and all.
+    session_minutes: float = 60
+    # A queued or running job whose page stopped asking about it is cancelled: the user left.
+    # Background tabs poll as rarely as once a minute, so this must be well above that.
+    abandon_seconds: float = 300
+    # After the page says it is closing, a reload has this long to claim the job back.
+    close_grace_seconds: float = 30
+    omr_timeout_seconds: float = 900
+    max_upload_mb: float = 0  # 0: no limit (spec §9.4 has chosen none yet)
+    # Trusted proxies in front of the server. 0 uses the socket's address; N takes the Nth
+    # address from the right of X-Forwarded-For, which the outermost trusted proxy wrote.
+    forwarded_hops: int = 0
+    user_reports_per_job: int = 3
+    static_dir: Path | None = None  # the built frontend, served at /
+
+    @classmethod
+    def from_env(cls) -> WebConfig:
+        static = os.environ.get("SHASHEETREADER_STATIC", "").strip()
+        return cls(
+            work_root=Path(os.environ.get("SHASHEETREADER_WORK", "").strip() or cls.work_root),
+            uploads_per_hour=int(_number("UPLOADS_PER_HOUR", cls.uploads_per_hour)),
+            session_minutes=_number("SESSION_MINUTES", cls.session_minutes),
+            abandon_seconds=_number("ABANDON_SECONDS", cls.abandon_seconds),
+            omr_timeout_seconds=_number("OMR_TIMEOUT_SECONDS", cls.omr_timeout_seconds),
+            max_upload_mb=_number("MAX_UPLOAD_MB", cls.max_upload_mb),
+            forwarded_hops=int(_number("FORWARDED_HOPS", cls.forwarded_hops)),
+            user_reports_per_job=int(_number("USER_REPORTS_PER_JOB", cls.user_reports_per_job)),
+            static_dir=Path(static) if static else None,
+        )

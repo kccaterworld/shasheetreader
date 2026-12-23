@@ -1,0 +1,301 @@
+"""The HTTP API (spec §9): upload, queue and progress, the player's data, downloads, reports.
+
+Everything lives under /api; the built frontend, when present, is served at /. A job's id is
+the only key to it: there are no accounts (spec §9.1).
+
+Downloads are written on request, so they follow the player: order, tempo and mix come in the
+query string (spec §8.1 "the download uses the current mix").
+"""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Literal
+
+import pymupdf
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
+
+from shasheetreader.core.midi import Channel, Mix, file_names, write_isolated, write_predominant
+from shasheetreader.omr.audiveris import AudiverisBackend, find_audiveris
+from shasheetreader.omr.base import InvalidPdfError, OmrBackend
+from shasheetreader.pipeline import Order, export_files
+from shasheetreader.reporting.report import UserNote
+from shasheetreader.reporting.service import PDF_NOTICE, Reporter, report_for_user
+from shasheetreader.web.config import WebConfig
+from shasheetreader.web.jobs import Job, JobQueue, ReportSender, State
+from shasheetreader.web.ratelimit import RateLimiter, client_ip
+
+CHUNK = 1 << 20
+MIN_TEMPO, MAX_TEMPO = 20.0, 300.0
+MAX_VOLUME = 1.5  # a little above the featured level, for a quiet voice the user wants louder
+
+
+def check_pdf(path: Path) -> int:
+    """Cheap upload-time check, so a wrong file is refused before it queues. Returns pages."""
+    with path.open("rb") as fh:
+        if b"%PDF-" not in fh.read(1024):
+            raise InvalidPdfError("no %PDF- header")
+    try:
+        doc = pymupdf.open(path)
+    except Exception as exc:  # noqa: BLE001 - pymupdf raises several unrelated types
+        raise InvalidPdfError(f"cannot open: {exc}") from exc
+    with doc:
+        if doc.needs_pass:
+            raise InvalidPdfError("password-protected")
+        if doc.page_count == 0:
+            raise InvalidPdfError("no pages")
+        return doc.page_count
+
+
+class UserReportIn(BaseModel):
+    note: str = Field("", max_length=2000)
+    measure: int | None = Field(None, ge=0, le=1_000_000)
+    voice: str = Field("", max_length=100)
+
+
+def create_app(
+    cfg: WebConfig | None = None,
+    backend: OmrBackend | None = None,
+    reporter: Reporter | None = None,
+) -> FastAPI:
+    cfg = cfg or WebConfig.from_env()
+    backend = backend or AudiverisBackend(timeout_s=cfg.omr_timeout_seconds)
+    reports = ReportSender(reporter)
+    queue = JobQueue(cfg, backend, reports)
+    uploads = RateLimiter(cfg.uploads_per_hour)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        queue.start()
+        try:
+            yield
+        finally:
+            queue.stop()
+            reports.shutdown()
+
+    app = FastAPI(title="shasheetreader", lifespan=lifespan, docs_url="/api/docs",
+                  openapi_url="/api/openapi.json", redoc_url=None)  # fmt: skip
+    app.add_middleware(GZipMiddleware, minimum_size=2048)
+    app.state.queue = queue
+    app.state.cfg = cfg
+
+    def job_or_404(job_id: str) -> Job:
+        job = queue.get(job_id)
+        if job is None:
+            raise HTTPException(404, "This score is no longer here. Please upload it again.")
+        return job
+
+    def finished(job_id: str) -> Job:
+        job = job_or_404(job_id)
+        if job.state is not State.DONE or job.analysis is None:
+            raise HTTPException(409, "This score is not ready yet.")
+        return job
+
+    def status(job: Job) -> dict:
+        report = None
+        if job.report:
+            report = {
+                "state": job.report.state,
+                "notice": PDF_NOTICE if job.report.pdf_included else None,
+            }
+        return {
+            "id": job.id,
+            "filename": job.filename,
+            "state": job.state,
+            "stage": job.stage,
+            "position": queue.position(job),
+            "pages": {"done": job.pages_done, "total": job.pages_total},
+            "error": job.error,
+            "report": report,
+        }
+
+    @app.get("/api/health")
+    def health() -> dict:
+        omr_ready = not isinstance(backend, AudiverisBackend) or bool(
+            backend.executable or find_audiveris()
+        )
+        return {"ok": True, "omr": omr_ready, "waiting": queue.waiting(), "busy": queue.busy}
+
+    @app.post("/api/jobs", status_code=201)
+    def upload(request: Request, file: Annotated[UploadFile, File()]) -> dict:
+        ip = client_ip(request.client.host if request.client else None,
+                       request.headers.get("x-forwarded-for"), cfg.forwarded_hops)  # fmt: skip
+        limit = cfg.max_upload_mb * CHUNK
+        declared = int(request.headers.get("content-length") or 0)
+        if limit and declared > limit + CHUNK:  # the form's own bytes ride along
+            raise HTTPException(413, f"This file is larger than {cfg.max_upload_mb:g} MB.")
+        wait = uploads.check(ip)
+        if wait:
+            minutes = max(1, round(wait / 60))
+            raise HTTPException(
+                429,
+                f"That's a lot of scores for one hour. Please try again in {minutes} minutes.",
+                headers={"Retry-After": str(int(wait))},
+            )
+        name = Path(file.filename or "score.pdf").name[:200]
+        job = queue.create(ip, name)
+        try:
+            size = 0
+            with job.pdf.open("wb") as out:
+                while chunk := file.file.read(CHUNK):
+                    size += len(chunk)
+                    if limit and size > limit:
+                        raise HTTPException(
+                            413, f"This file is larger than {cfg.max_upload_mb:g} MB."
+                        )
+                    out.write(chunk)
+            job.pages_total = check_pdf(job.pdf)
+        except InvalidPdfError as exc:
+            queue.discard(job)
+            raise HTTPException(400, exc.user_message) from exc
+        except BaseException:
+            queue.discard(job)
+            raise
+        queue.submit(job)
+        return status(job)
+
+    @app.get("/api/jobs/{job_id}")
+    def job_status(job_id: str) -> dict:
+        return status(job_or_404(job_id))
+
+    @app.delete("/api/jobs/{job_id}", status_code=204)
+    def delete_job(job_id: str) -> Response:
+        if not queue.delete(job_id):
+            raise HTTPException(404, "No such score.")
+        return Response(status_code=204)
+
+    @app.post("/api/jobs/{job_id}/close", status_code=204)
+    def close_job(job_id: str) -> Response:
+        """For navigator.sendBeacon when the page goes away; a reload can still reclaim it."""
+        queue.close(job_id)
+        return Response(status_code=204)
+
+    @app.get("/api/jobs/{job_id}/player")
+    def player(job_id: str) -> dict:
+        return finished(job_id).payload
+
+    @app.get("/api/jobs/{job_id}/score.musicxml")
+    def score_musicxml(job_id: str) -> FileResponse:
+        """The recognized score for Verovio to engrave (spec §9.2)."""
+        job = finished(job_id)
+        return FileResponse(job.omr.musicxml, media_type="application/vnd.recordare.musicxml+xml")
+
+    def options(job: Job, order: str, tempo: float | None, featured: int | None,
+                vol: str | None, pan: str | None) -> tuple[Order, float, Mix]:  # fmt: skip
+        voices = job.analysis.score.voices
+        bpm = tempo or job.analysis.score.tempo_bpm
+        if not MIN_TEMPO <= bpm <= MAX_TEMPO:
+            raise HTTPException(422, f"Tempo must be {MIN_TEMPO:g}-{MAX_TEMPO:g} BPM.")
+        mix = Mix.default(voices)
+        if featured is not None:
+            if not 0 <= featured < len(voices):
+                raise HTTPException(422, "No such voice to feature.")
+            mix = Mix.default(voices, featured=voices[featured].voice_id)
+        if vol is not None or pan is not None:
+            volumes = _floats(vol, len(voices), 0.0, MAX_VOLUME, "vol")
+            pans = _floats(pan, len(voices), -1.0, 1.0, "pan")
+            for i, voice in enumerate(voices):
+                old = mix.channels[voice.voice_id]
+                mix.channels[voice.voice_id] = Channel(
+                    volumes[i] if volumes else old.volume, pans[i] if pans else old.pan
+                )
+        return Order(order), bpm, mix
+
+    def scratch(job: Job) -> Path:
+        """A folder for one download, inside the job's so session cleanup catches leftovers."""
+        root = job.workdir / "downloads"
+        root.mkdir(exist_ok=True)
+        return Path(tempfile.mkdtemp(dir=root))
+
+    @app.get("/api/jobs/{job_id}/midi/{voice}/{kind}")
+    def midi(
+        job_id: str,
+        voice: int,
+        kind: Literal["isolated", "predominant"],
+        order: Literal["performed", "written"] = "performed",
+        tempo: Annotated[float | None, Query()] = None,
+        featured: Annotated[int | None, Query()] = None,
+        vol: Annotated[str | None, Query()] = None,
+        pan: Annotated[str | None, Query()] = None,
+    ) -> FileResponse:
+        job = finished(job_id)
+        analysis = job.analysis
+        if not 0 <= voice < len(analysis.score.voices):
+            raise HTTPException(404, "No such voice.")
+        the_order, bpm, mix = options(job, order, tempo, featured, vol, pan)
+        target = analysis.score.voices[voice]
+        name = file_names(analysis.score, target)[0 if kind == "isolated" else 1]
+        folder = scratch(job)
+        events, measures = analysis.events(the_order), analysis.measures(the_order)
+        if kind == "isolated":
+            own = [e for e in events if e.voice_id == target.voice_id]
+            write_isolated(folder / name, target, own, measures, bpm)
+        else:
+            write_predominant(folder / name, analysis.score, target, events, measures, bpm, mix)
+        return FileResponse(folder / name, media_type="audio/midi", filename=name,
+                            background=BackgroundTask(shutil.rmtree, folder, True))  # fmt: skip
+
+    @app.get("/api/jobs/{job_id}/all.zip")
+    def download_all(
+        job_id: str,
+        order: Literal["performed", "written"] = "performed",
+        tempo: Annotated[float | None, Query()] = None,
+        featured: Annotated[int | None, Query()] = None,
+        vol: Annotated[str | None, Query()] = None,
+        pan: Annotated[str | None, Query()] = None,
+    ) -> FileResponse:
+        job = finished(job_id)
+        the_order, bpm, mix = options(job, order, tempo, featured, vol, pan)
+        folder = scratch(job)
+        conversion = export_files(job.analysis, folder, the_order, bpm, mix)
+        if conversion.zip_path is None:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise HTTPException(500, "The MIDI files could not be written.")
+        return FileResponse(conversion.zip_path, media_type="application/zip",
+                            filename=conversion.zip_path.name,
+                            background=BackgroundTask(shutil.rmtree, folder, True))  # fmt: skip
+
+    @app.post("/api/jobs/{job_id}/report")
+    def user_report(job_id: str, body: UserReportIn) -> dict:
+        """Report error (spec §9.2): the user's note, measure and voice, with the PDF."""
+        job = job_or_404(job_id)
+        if job.state in (State.QUEUED, State.RUNNING):
+            raise HTTPException(409, "Please wait until the score has been read.")
+        if job.user_reports >= cfg.user_reports_per_job:
+            raise HTTPException(429, "Thanks — we already have your reports for this score.")
+        job.user_reports += 1
+        note = UserNote(note=body.note.strip(), measure=body.measure, voice=body.voice.strip())
+        outcome = reports.send_now(report_for_user(note, job.omr), job.report_files())
+        return {
+            "sent": outcome.sent,
+            "notice": PDF_NOTICE if outcome.emailed else None,
+            "report_id": outcome.report_id if outcome.sent else None,
+        }
+
+    if cfg.static_dir and cfg.static_dir.is_dir():
+        app.mount("/", StaticFiles(directory=cfg.static_dir, html=True), name="frontend")
+
+    return app
+
+
+def _floats(raw: str | None, count: int, low: float, high: float, name: str) -> list[float]:
+    """ "1,0.5,0.5" -> one value per voice, each within [low, high]; None when not given."""
+    if raw is None:
+        return []
+    try:
+        values = [float(v) for v in raw.split(",")]
+    except ValueError as exc:
+        raise HTTPException(422, f"{name} must be numbers separated by commas.") from exc
+    if len(values) != count:
+        raise HTTPException(422, f"{name} needs one value per voice ({count}).")
+    if not all(low <= v <= high for v in values):
+        raise HTTPException(422, f"{name} values must be between {low:g} and {high:g}.")
+    return values

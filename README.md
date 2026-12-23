@@ -6,12 +6,14 @@ design and [eval/README.md](eval/README.md) for the OMR evaluation setup.
 
 **Status:** Milestones 1-3 done: OMR (Audiveris, with post-processing repairs), error reporting
 and diagnostics, and the musical core that turns recognized MusicXML into named rehearsal MIDI.
-Next is the web app (Milestone 4).
+Milestone 4 (web app) is under way: the FastAPI backend is done; the player frontend (Studio
+style, `design/mockups/studio.html`) is next.
 
 ```bash
 uv run shasheetreader score.pdf --out out/          # PDF -> one MIDI pair per voice + a zip
 uv run shasheetreader score.pdf --out out/ --written --tempo 84
 uv run shasheetreader score.musicxml --out out/     # skip OMR
+uv run shasheetreader-web                           # the web API on http://127.0.0.1:8000
 ```
 
 ## Accuracy
@@ -76,6 +78,50 @@ uv run ruff check && uv run ruff format --check
 
 Audiveris and its OCR languages go in `tools/` and `~/.config/AudiverisLtd/` (see
 [eval/README.md](eval/README.md)).
+
+### Web server
+
+`shasheetreader-web` serves the API under `/api` (interactive docs at `/api/docs`) and, when
+`SHASHEETREADER_STATIC` points at a built frontend, the site at `/`. It must run as **one
+process**: the job queue lives in memory. One worker reads one score at a time; Audiveris's
+per-page log lines drive the progress bar. Nothing is kept: a job's folder (PDF, engine output,
+MIDI) is deleted when its page stops asking about it, and leftovers are cleared at start.
+
+FastAPI, uvicorn and python-multipart (for uploads) are the only dependencies the server adds.
+
+| endpoint | what it does |
+| --- | --- |
+| `POST /api/jobs` | upload a PDF (form field `file`); refused at once if it is not a readable PDF |
+| `GET /api/jobs/{id}` | state, stage, queue position, pages read, error, report notice |
+| `GET /api/jobs/{id}/player` | the player's data: voices, measures, performed order, notes, warnings |
+| `GET /api/jobs/{id}/score.musicxml` | the recognized score, for Verovio |
+| `GET /api/jobs/{id}/midi/{voice}/{isolated\|predominant}` | one file, written on request |
+| `GET /api/jobs/{id}/all.zip` | every file |
+| `POST /api/jobs/{id}/report` | Report error: `{note, measure, voice}`, sent with the PDF |
+| `POST /api/jobs/{id}/close`, `DELETE /api/jobs/{id}` | the page is leaving / delete now |
+
+Downloads follow the player: `order=performed|written`, `tempo=<BPM>`, and the mixer as
+`featured=<voice index>&vol=1,0.55,…&pan=0,-0.5,…` (one value per voice; volume 1 is the featured
+level, pan -1 to 1). A voice's practice file trades places with the featured voice, and every
+other voice keeps the level the user set. Each voice has its own MIDI channel.
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `HOST` / `PORT` | `127.0.0.1` / `8000` | where to listen |
+| `SHASHEETREADER_WORK` | `$TMPDIR/shasheetreader-jobs` | job folders; only folders the server marked are deleted |
+| `SHASHEETREADER_STATIC` | – | built frontend to serve at `/` |
+| `UPLOADS_PER_HOUR` | 20 | per client address |
+| `MAX_UPLOAD_MB` | 0 | 0 means no limit (none chosen yet, spec §9.4) |
+| `SESSION_MINUTES` | 60 | a finished job nobody has looked at for this long is deleted |
+| `ABANDON_SECONDS` | 300 | a queued or running job nobody asks about is cancelled |
+| `OMR_TIMEOUT_SECONDS` | 900 | per PDF, across its batches |
+| `FORWARDED_HOPS` | 0 | trusted proxies; the client address is the Nth from the right of `X-Forwarded-For` |
+| `USER_REPORTS_PER_JOB` | 3 | Report error presses per score |
+| `AUDIVERIS_HEAP_MB` / `AUDIVERIS_BATCH_PAGES` | 1536 / 20 | engine memory and long-PDF batches |
+
+A crash, an engine failure, or a reportable warning sends a report in the background with the
+PDF; the job's status then carries the notice the user must see (spec §9.2). The notice appears
+only when email reporting is configured, since otherwise the PDF goes nowhere.
 
 ### Error reporting
 

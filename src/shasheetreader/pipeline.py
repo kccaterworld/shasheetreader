@@ -113,13 +113,25 @@ class Conversion:
         return self.analysis.needs_report or not self.exports
 
 
+def title_from_filename(name: str) -> str:
+    """ "Ave_verum-corpus (SATB).pdf" -> "Ave verum corpus (SATB)": for scores with no title."""
+    return " ".join(Path(name).stem.replace("_", " ").replace("-", " ").split())
+
+
 def analyze(
-    musicxml: Path, omr: OmrResult | None = None, timings: dict[str, float] | None = None
+    musicxml: Path,
+    omr: OmrResult | None = None,
+    timings: dict[str, float] | None = None,
+    fallback_title: str = "",
 ) -> Analysis:
-    """Stages 3-6: normalize, classify, voices, performed order."""
+    """Stages 3-6: normalize, classify, voices, performed order.
+
+    OMR often misses the title; `fallback_title` (the upload's name) then names the files.
+    """
     timings = dict(timings or {})
     start = time.monotonic()
     score, report = normalize(musicxml)
+    score.title = score.title or fallback_title
     classify(score)
     assign_voices(score)
     plan, performed = expand(score)
@@ -152,9 +164,11 @@ def convert_musicxml(
     tempo_bpm: float | None = None,
     omr: OmrResult | None = None,
     timings: dict[str, float] | None = None,
+    fallback_title: str = "",
 ) -> Conversion:
     """Stages 3-7 on recognized MusicXML."""
-    return export_files(analyze(musicxml, omr, timings), dest, order, tempo_bpm)
+    analysis = analyze(musicxml, omr, timings, fallback_title)
+    return export_files(analysis, dest, order, tempo_bpm)
 
 
 def convert_pdf(
@@ -167,7 +181,8 @@ def convert_pdf(
     """The whole pipeline. OMR errors propagate as OmrError for the caller to report."""
     omr = backend.recognize(pdf, workdir / "omr")
     return convert_musicxml(omr.musicxml, workdir / "midi", order, tempo_bpm, omr=omr,
-                            timings={"omr": omr.seconds})  # fmt: skip
+                            timings={"omr": omr.seconds},
+                            fallback_title=title_from_filename(pdf.name))  # fmt: skip
 
 
 def _zip(conversion: Conversion, dest: Path) -> Path | None:
