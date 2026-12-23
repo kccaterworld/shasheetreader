@@ -12,8 +12,10 @@ Only the standard library is used so this can run inside the slim web container.
 from __future__ import annotations
 
 import copy
+import math
 import re
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -24,6 +26,11 @@ class PhysicalPart:
     name: str | None
     logical_id: int
     staff_count: int
+    # Where the part sits: its first staff's top line, in interlines below the system's first
+    # staff, and that staff's clef ("G", "F", "C" or "P" for percussion). Read from the book's
+    # sheets; None when unknown (a MusicXML layout has neither).
+    offset: float | None = None
+    clef: str | None = None
 
 
 class CollationError(Exception):
@@ -40,21 +47,28 @@ def read_book_movements(omr: Path) -> list[list[list[PhysicalPart]]]:
     """
     with zipfile.ZipFile(omr) as z:
         book = ET.fromstring(z.read("book.xml"))
-    pages = {sheet.get("number"): sheet.findall("page") for sheet in book.findall("sheet")}
+        sheets = {sheet.get("number"): sheet.findall("page") for sheet in book.findall("sheet")}
+        places = {n: _sheet_places(z, n) for n in sheets}
     scores = book.findall("score")
     if not scores:  # a book without movement records: treat it as one movement
         counts = _staff_counts(book.iter("logical-part"))
-        return [[_system(sy, counts) for sy in book.iter("system")]]
+        refs = [(n, i) for n, pages in sheets.items() for i in range(len(pages))]
     movements = []
-    for score in scores:
-        counts = _staff_counts(score.findall("logical-part"))
+    for score in scores or [None]:
+        if score is not None:
+            counts = _staff_counts(score.findall("logical-part"))
+            refs = [
+                (ref.get("sheet-number"), int(ref.get("sheet-page-id", "1")) - 1)
+                for ref in score.findall("page")
+            ]
         systems = []
-        for ref in score.findall("page"):
-            sheet_pages = pages.get(ref.get("sheet-number"), [])
-            idx = int(ref.get("sheet-page-id", "1")) - 1
+        for number, idx in refs:
+            sheet_pages = sheets.get(number, [])
             if not 0 <= idx < len(sheet_pages):
-                raise CollationError(f"book refers to missing page {ref.attrib}")
-            systems += [_system(sy, counts) for sy in sheet_pages[idx].findall("system")]
+                raise CollationError(f"book refers to missing page {idx + 1} of sheet {number}")
+            page_places = places[number][idx] if idx < len(places[number]) else []
+            for k, sy in enumerate(sheet_pages[idx].findall("system")):
+                systems.append(_system(sy, counts, page_places[k] if k < len(page_places) else []))
         movements.append(systems)
     return movements
 
@@ -63,12 +77,55 @@ def _staff_counts(logical_parts) -> dict[int, int]:
     return {int(lp.get("id")): int(lp.get("staff-count", "1")) for lp in logical_parts}
 
 
-def _system(system: ET.Element, counts: dict[int, int]) -> list[PhysicalPart]:
+def _system(
+    system: ET.Element, counts: dict[int, int], places: list[tuple[float, str | None]]
+) -> list[PhysicalPart]:
     parts = []
-    for part in system.findall("part"):
+    found = system.findall("part")
+    if len(places) != len(found):
+        places = [(None, None)] * len(found)  # the sheet disagrees: go without
+    for part, (offset, clef) in zip(found, places, strict=True):
         lid = int(part.get("logical-id"))
-        parts.append(PhysicalPart(part.get("name"), lid, counts.get(lid, 1)))
+        parts.append(PhysicalPart(part.get("name"), lid, counts.get(lid, 1), offset, clef))
     return parts
+
+
+def _sheet_places(z: zipfile.ZipFile, number: str) -> list[list[list[tuple[float, str | None]]]]:
+    """For each page of a sheet, each system's parts as (offset, clef); see PhysicalPart."""
+    try:
+        sheet = ET.fromstring(z.read(f"sheet#{number}/sheet#{number}.xml"))
+    except (KeyError, ET.ParseError):
+        return []
+    scale = sheet.find("scale/interline")
+    interline = float(scale.get("main", 0)) if scale is not None else 0.0
+    if interline <= 0:
+        return []
+    pages = []
+    for page in sheet.findall("page"):
+        systems = []
+        for system in page.findall("system"):
+            clefs: dict[str, tuple[float, str]] = {}  # staff id -> leftmost clef's (x, family)
+            for clef in system.iter("clef"):
+                shape, staff = clef.get("shape") or "", clef.get("staff")
+                bounds = clef.find("bounds")
+                if staff is None or bounds is None or shape[:1] not in ("G", "F", "C", "P"):
+                    continue
+                x = float(bounds.get("x", 0))
+                if x < clefs.get(staff, (float("inf"), ""))[0]:
+                    clefs[staff] = (x, shape[:1])
+            parts: list[tuple[float, str | None]] = []
+            tops = []
+            for part in system.findall("part"):
+                points = part.findall("staff[1]/lines/line[1]/point")
+                if not points:
+                    parts = []
+                    break
+                tops.append(sum(float(pt.get("y", 0)) for pt in points) / len(points))
+                staff_id = part.find("staff").get("id")
+                parts.append(((tops[-1] - tops[0]) / interline, clefs.get(staff_id, (0, None))[1]))
+            systems.append(parts)
+        pages.append(systems)
+    return pages
 
 
 def _norm(name: str | None) -> str:
@@ -99,30 +156,41 @@ def collate_layout(
     """The canonical parts, and each system's physical parts mapped onto them.
 
     The reference layout is the first system with the most parts. A system with the same
-    staff-count signature maps positionally; otherwise parts are matched by name, then by order
-    among the remaining reference parts with the same staff count. A part that still has no
-    place (say a piano left out of the longest system) becomes a canonical part of its own:
-    a separate line is better than losing its music.
+    staff-count signature maps positionally; otherwise parts are matched by name, then by where
+    they sit on the page (see _place), then by order among the remaining reference parts with
+    the same staff count. A part that still has no place (say a piano left out of the longest
+    system) becomes a canonical part of its own: a separate line is better than losing its
+    music.
     """
     reference = list(max(systems, key=len))
+    base = len(reference)  # parts appended later come from other systems: no common geometry
     ref_sig = [p.staff_count for p in reference]
+    # Audiveris gives an unnamed staff the logical part of the staff in the same place on a
+    # system it saw before, so a system made of exactly the logical parts of one that names
+    # helped place goes the same way, whatever its spacing says.
+    named: dict[tuple[int, ...], list[int]] = {}
+    for system in systems:
+        fixed = _matched_by_name(system, reference)
+        if fixed and [p.staff_count for p in system] != ref_sig:
+            placed = _place(system, reference[:base], fixed)
+            if placed is not None:
+                named.setdefault(tuple(p.logical_id for p in system), placed)
     mapping = []
     for system in systems:
         if [p.staff_count for p in system] == ref_sig:
             mapping.append(list(range(len(ref_sig))))
             continue
-        assigned: list[int | None] = [None] * len(system)
-        used: set[int] = set()
-        for i, part in enumerate(system):
-            for j, ref in enumerate(reference):
-                if (
-                    j not in used
-                    and ref.staff_count == part.staff_count
-                    and names_match(part.name, ref.name)
-                ):
-                    assigned[i] = j
-                    used.add(j)
-                    break
+        fixed = _matched_by_name(system, reference)
+        same = named.get(tuple(p.logical_id for p in system))
+        if not fixed and same is not None:
+            mapping.append(list(same))
+            continue
+        assigned: list[int | None] = [fixed.get(i) for i in range(len(system))]
+        used: set[int] = set(fixed.values())
+        placed = _place(system, reference[:base], fixed)
+        if placed is not None:
+            mapping.append(placed)
+            continue
         floor = -1
         for i, part in enumerate(system):
             if assigned[i] is not None:
@@ -151,6 +219,99 @@ def collate_layout(
                 used.add(j)
         mapping.append([a for a in assigned if a is not None])  # all assigned by now
     return reference, mapping
+
+
+def _matched_by_name(system: list[PhysicalPart], reference: list[PhysicalPart]) -> dict[int, int]:
+    """System part index -> reference index, for parts whose names match, top-down."""
+    fixed: dict[int, int] = {}
+    for i, part in enumerate(system):
+        for j, ref in enumerate(reference):
+            if (
+                j not in fixed.values()
+                and ref.staff_count == part.staff_count
+                and names_match(part.name, ref.name)
+            ):
+                fixed[i] = j
+                break
+    return fixed
+
+
+# Systems space their staves differently (lyrics, ledger lines), so only a gap that differs from
+# the reference's by more than this factor counts: a missing staff makes a gap about twice the
+# usual. Costs are in log-ratio units past that allowance.
+GAP_TOLERANCE = math.log(1.35)
+CLEF_MISMATCH = 1.0  # outweighs a doubled gap (0.39): a bass staff is never a soprano's
+TOP_DOWN = 1e-3  # when nothing else decides, keep parts as high up as they will go
+SKIPPED = 0.1  # without positions, prefer neighbours to stay neighbours
+
+
+def _place(
+    system: list[PhysicalPart], reference: list[PhysicalPart], fixed: dict[int, int]
+) -> list[int] | None:
+    """Map a system's parts onto reference parts by where they sit, or None if that is unknown.
+
+    A system lacking some parts, because they rest or because a staff went unrecognized,
+    keeps the others' spacing: a missing staff leaves a gap twice the usual, and the staves
+    keep their clefs. The best mapping keeps the parts in order, gives name matches (fixed)
+    their part, and best agrees with the reference on gaps and clefs. Without names, order
+    alone would put the parts at the top whatever was missing.
+
+    Movements have no positions, only clefs; then parts that are neighbours in the system
+    stay neighbours unless the clefs say otherwise.
+    """
+    n, m = len(system), len(reference)
+    geometry = all(p.offset is not None for p in (*system, *reference))
+    if not geometry and not any(p.clef for p in system):
+        return None
+    taken = set(fixed.values())
+
+    def own(i: int, j: int) -> float:  # inf when part i cannot be reference part j
+        part, ref = system[i], reference[j]
+        if (fixed[i] != j) if i in fixed else (j in taken or ref.staff_count != part.staff_count):
+            return math.inf
+        clash = part.clef and ref.clef and part.clef != ref.clef
+        return (CLEF_MISMATCH if clash else 0.0) + TOP_DOWN * j
+
+    def gap_cost(mine: float, theirs: float) -> float:
+        if mine <= 0 or theirs <= 0:
+            return math.inf
+        return max(0.0, abs(math.log(mine / theirs)) - GAP_TOLERANCE)
+
+    cost = [[own(0, j) for j in range(m)]] + [[math.inf] * m for _ in range(n - 1)]
+    back = [[-1] * m for _ in range(n)]
+    for i in range(1, n):
+        gap = system[i].offset - system[i - 1].offset if geometry else 0.0
+        for j in range(m):
+            here = own(i, j)
+            if here == math.inf:
+                continue
+            for k in range(j):
+                if cost[i - 1][k] < math.inf:
+                    c = cost[i - 1][k] + here
+                    if geometry:
+                        c += gap_cost(gap, reference[j].offset - reference[k].offset)
+                    else:  # clefs only (movements): parts left out between matches cost a little
+                        c += SKIPPED * (j - k - 1)
+                    if c < cost[i][j]:
+                        cost[i][j], back[i][j] = c, k
+    j = min(range(m), key=lambda j: cost[n - 1][j], default=-1)
+    if j < 0 or cost[n - 1][j] == math.inf:
+        return None
+    out = [0] * n
+    for i in range(n - 1, -1, -1):
+        out[i], j = j, back[i][j]
+    return out
+
+
+def _measure_keys(measures: list[ET.Element]) -> list[tuple[str | None, int]]:
+    """Each measure's number, and how many measures before it had that number."""
+    seen: Counter[str | None] = Counter()
+    keys = []
+    for m in measures:
+        number = m.get("number")
+        keys.append((number, seen[number]))
+        seen[number] += 1
+    return keys
 
 
 def _system_starts_of(measures: list[ET.Element]) -> list[int]:
@@ -231,15 +392,15 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
     """Return a new score-partwise tree with one part per canonical (reference) part.
 
     Measures are aligned by their number attribute because Audiveris sometimes omits a measure
-    from a part instead of padding it; such gaps become whole-measure rests.
+    from a part instead of padding it; such gaps become whole-measure rests. It also sometimes
+    gives the first two measures of a page the same number, in every part alike, so a repeated
+    number is told apart by how many times it came before.
     """
     reference, mapping = collate_layout(systems)
     # Audiveris exports logical part N as MusicXML part "PN".
     parts = {p.get("id"): p for p in score.findall("part")}
     master = max(parts.values(), key=lambda p: len(p.findall("measure"))).findall("measure")
-    numbers = [m.get("number") for m in master]
-    if len(set(numbers)) != len(numbers):
-        raise CollationError("duplicate measure numbers")
+    numbers = _measure_keys(master)
     starts = _system_starts_of(master)
     if len(starts) != len(systems):
         raise CollationError(f"{len(starts)} systems in MusicXML vs {len(systems)} in book")
@@ -275,7 +436,7 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
                 # Part absent from this system (e.g. dropped staff): keep Audiveris's filler.
                 source_id = prev_source or f"P{reference[c].logical_id}"
             measures = parts[source_id].findall("measure")
-            index = {m.get("number"): i for i, m in enumerate(measures)}
+            index = {key: i for i, key in enumerate(_measure_keys(measures))}
             restate |= source_id != prev_source
             for k in range(bounds[s], bounds[s + 1]):
                 i = index.get(numbers[k])
@@ -303,9 +464,30 @@ def _layout(score: ET.Element) -> list[PhysicalPart]:
             names.get(part.get("id")),
             i,
             max((int(st.text) for st in part.iter("staves") if st.text), default=1),
+            clef=_usual_clef(part),
         )
         for i, part in enumerate(score.findall("part"))
     ]
+
+
+_CLEF_FAMILY = {"G": "G", "F": "F", "C": "C", "percussion": "P"}
+
+
+def _usual_clef(part: ET.Element) -> str | None:
+    """The clef a part's first staff is in for most measures, as a PhysicalPart clef family.
+
+    Counted per measure, not per clef sign: a misread clef at the start is printed once,
+    while the right one may then hold for the rest of the piece.
+    """
+    counts: Counter[str] = Counter()
+    current = None
+    for measure in part.findall("measure"):
+        for clef in measure.iter("clef"):
+            if clef.get("number") in (None, "1"):
+                current = _CLEF_FAMILY.get(clef.findtext("sign") or "", current)
+        if current:
+            counts[current] += 1
+    return counts.most_common(1)[0][0] if counts else None
 
 
 def join_movements(scores: list[ET.Element]) -> tuple[ET.Element, list[list[int]]]:

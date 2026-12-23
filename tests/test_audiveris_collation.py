@@ -200,3 +200,78 @@ def test_join_of_one_movement_is_unchanged():
     joined, mapping = join_movements([only])
     assert joined is only
     assert mapping == [[0]]
+
+
+def G(lid, offset, clef="G", name=None):
+    """A part placed on the page: offset in interlines below the system's first staff."""
+    return PhysicalPart(name, lid, 1, offset, clef)
+
+
+def test_a_staff_missing_from_a_system_leaves_a_gap_that_places_the_rest():
+    # Audiveris lost the alto staff: soprano, then a double gap, then tenor and bass.
+    satb = [G(5, 0, name="Soprano"), G(6, 10.8, name="Alto"), G(7, 21.6, name="Tenor"),
+            G(8, 32.6, "F", name="Bass")]  # fmt: skip
+    assert collate([satb, [G(6, 0), G(7, 21.6), G(8, 32.3, "F")]])[1] == [0, 2, 3]
+
+
+def test_choir_staves_under_a_descant_keep_their_place():
+    """Closed score with a descant over some systems: the usual two staves are the choir's,
+    and a lone bass staff is the bass, though order alone would put them at the top."""
+    with_descant = [G(1, 0), G(2, 12.3), G(3, 27.5, "F")]
+    systems = [with_descant, [G(2, 0), G(3, 14.3, "F")], [G(3, 0, "F")]]
+    assert collate(systems) == [[0, 1, 2], [1, 2], [2]]
+
+
+def test_tighter_spacing_alone_does_not_move_parts():
+    # A system set closer than the reference, and the percussion staff resting.
+    full = [G(19, 0, name="Soprano"), G(20, 13.5, name="Alto"), G(21, 27.7, name="Tenor"),
+            G(22, 42.3, "F", name="Bass"), G(23, 53.4, "P", name="Vocal Percussion")]  # fmt: skip
+    tight = [G(20, 0), G(21, 10.8), G(22, 23.3), G(23, 34.2, "F")]
+    assert collate([full, tight])[1] == [0, 1, 2, 3]
+
+
+def test_join_movements_follows_clefs_when_names_are_missing():
+    """A closed SATB score whose second movement adds a descant on top: the first movement's
+    treble and bass staves are the second's lower two, not its upper two. The bass part's clef
+    was misread once at its start; the clef it holds for most measures is the one that counts."""
+
+    def unnamed(parts):
+        score = _movement(parts)
+        for name in score.iter("part-name"):
+            name.text = ""
+        return score
+
+    first = unnamed({
+        "P1": [_measure(1, divisions=1, clef="G", pitch="E")],
+        "P2": [_measure(1, divisions=1, clef="F", pitch="C")],
+    })  # fmt: skip
+    second = unnamed({
+        "P1": [_measure(1, divisions=1, clef="G", pitch="A"), _measure(2), _measure(3)],
+        "P2": [_measure(1, divisions=1, clef="G", pitch="F"), _measure(2), _measure(3)],
+        "P3": [_measure(1, divisions=1, clef="C", pitch="D"), _measure(2, clef="F"), _measure(3)],
+    })  # fmt: skip
+    _, mapping = join_movements([first, second])
+    assert mapping == [[1, 2], [0, 1, 2]]
+
+
+def test_merge_keeps_measures_that_share_a_number_apart():
+    """Audiveris numbers the first two measures of a new page alike (17, 17), in every part."""
+    numbers = [16, 17, 17, 18]
+    score = _score(
+        {
+            "P1": [
+                _measure(n, divisions=1 if i == 0 else None, pitch="CDEF"[i], new_system=i == 1)
+                for i, n in enumerate(numbers)
+            ],
+            "P2": [
+                _measure(n, divisions=1 if i == 0 else None, pitch="GABC"[i], new_system=i == 1)
+                for i, n in enumerate(numbers)
+            ],
+        },  # fmt: skip
+        {"P1": "S.", "P2": "A."},
+    )
+    systems = [[P("Soprano", 1), P("Alto", 2)], [P("S.", 1), P("A.", 2)]]
+    out = merge_parts(score, systems)
+    parts = out.findall("part")
+    steps = [[m.findtext("note/pitch/step") for m in p.findall("measure")] for p in parts]
+    assert steps == [list("CDEF"), list("GABC")]
