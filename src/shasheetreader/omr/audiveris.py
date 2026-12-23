@@ -35,14 +35,30 @@ from shasheetreader.omr.base import (
 )
 
 # Measured on the Mutopia corpus: 400 DPI is needed to see small dots and clef parts.
+PDF_RESOLUTION = "org.audiveris.omr.image.ImageLoading.pdfResolution"
 DEFAULT_CONSTANTS = {
-    "org.audiveris.omr.image.ImageLoading.pdfResolution": "400",
+    PDF_RESOLUTION: "400",
     "org.audiveris.omr.text.Language.defaultSpecification": "eng+deu+lat",
 }
 # Java heap for Audiveris. Its launcher allows 8 GB, so the heap grows lazily and a
 # memory-capped process is killed instead of collecting garbage. With 1.5 GB a 27-page score
 # peaked at 1.7 GB resident (2.5 GB uncapped) at the same speed.
 DEFAULT_HEAP_MB = 1536
+
+
+# Audiveris drops a sheet whose image is over 20 million pixels ("Too large image"). Phone
+# screenshots placed at 72 DPI on 16-34 inch pages hit it at 400 DPI (55-123 MP) and lost every
+# page, while holding only 2-4 MP of real detail. The render resolution is lowered to fit.
+MAX_SHEET_PIXELS = 20_000_000
+PIXEL_HEADROOM = 0.9
+
+
+def resolution_for(largest_page_sq_in: float, wanted: int) -> int:
+    """The highest DPI up to `wanted` at which the largest page fits Audiveris's pixel limit."""
+    if largest_page_sq_in <= 0:
+        return wanted
+    fit = int((MAX_SHEET_PIXELS * PIXEL_HEADROOM / largest_page_sq_in) ** 0.5)
+    return max(72, min(wanted, fit))
 
 
 def heap_from_env() -> int | None:
@@ -130,6 +146,7 @@ def launch_command(exe: Path, heap_mb: int | None) -> list[str]:
 class PdfInfo:
     pages: int
     scanned_pages: list[int]  # 1-based pages that look like images rather than vector notation
+    largest_page_sq_in: float = 0.0
 
 
 def inspect_pdf(pdf: Path) -> PdfInfo:
@@ -144,12 +161,13 @@ def inspect_pdf(pdf: Path) -> PdfInfo:
             raise InvalidPdfError(f"{pdf.name} is password-protected")
         if doc.page_count == 0:
             raise InvalidPdfError(f"{pdf.name} has no pages")
-        scanned = []
+        scanned, largest = [], 0.0
         for number, page in enumerate(doc, start=1):
             # Typeset notation is drawn as vector paths; a scan is one big image with few paths.
             if page.get_images() and len(page.get_drawings()) < 20:
                 scanned.append(number)
-        return PdfInfo(doc.page_count, scanned)
+            largest = max(largest, page.rect.width * page.rect.height / 72**2)
+        return PdfInfo(doc.page_count, scanned, largest)
 
 
 def _log_warnings(log_text: str) -> list[OmrWarning]:
@@ -230,14 +248,14 @@ class AudiverisBackend:
             raise OmrNotInstalledError("Audiveris not found (set AUDIVERIS_BIN)")
         workdir.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
+        constants, notes = self._constants_for(info)
         ranges = page_batches(info.pages, self.batch_pages)
         out = workdir / f"{pdf.stem}.corrected.musicxml"
         if progress:
             progress.pages(0, info.pages)
         if len(ranges) == 1:
-            batch = self._read(
-                exe, pdf, workdir, out, self.timeout_s, _Pages(progress, 0, info.pages)
-            )
+            pages = _Pages(progress, 0, info.pages)
+            batch = self._read(exe, pdf, workdir, out, self.timeout_s, pages, constants)
             warnings, raw, log = batch.warnings, batch.raw_outputs, batch.log
         else:
             # Audiveris loads every sheet back into memory to export a book, so memory grows
@@ -250,7 +268,7 @@ class AudiverisBackend:
                 extract_pages(pdf, first, last, part)
                 left = self.timeout_s - (time.monotonic() - start)
                 pages = _Pages(progress, first - 1, info.pages)
-                batch = self._read(exe, part, folder, folder / out.name, left, pages)
+                batch = self._read(exe, part, folder, folder / out.name, left, pages, constants)
                 warnings += [
                     replace(w, message=f"pages {first}-{last}: {w.message}") for w in batch.warnings
                 ]
@@ -272,6 +290,7 @@ class AudiverisBackend:
                     f"read in {len(ranges)} batches of at most {self.batch_pages} pages; joined",
                 )
             )
+        warnings += notes
         warnings += [
             OmrWarning(WarningKind.SCANNED_PAGES, "page looks scanned", page=p)
             for p in info.scanned_pages
@@ -286,7 +305,14 @@ class AudiverisBackend:
         )
 
     def _read(
-        self, exe: Path, pdf: Path, workdir: Path, out: Path, timeout_s: float, pages: _Pages
+        self,
+        exe: Path,
+        pdf: Path,
+        workdir: Path,
+        out: Path,
+        timeout_s: float,
+        pages: _Pages,
+        constants: dict[str, str],
     ) -> OmrResult:
         """One Audiveris process over one PDF, repaired into out."""
         if timeout_s <= 0:
@@ -294,7 +320,7 @@ class AudiverisBackend:
         log = workdir / "audiveris.log"
         cmd = [*self.command_prefix, *launch_command(exe, self.heap_mb)]
         cmd += ["-batch", "-transcribe", "-export"]
-        for key, value in self.constants.items():
+        for key, value in constants.items():
             cmd += ["-constant", f"{key}={value}"]
         cmd += ["-output", str(workdir), "--", str(pdf.resolve())]
 
@@ -336,6 +362,21 @@ class AudiverisBackend:
             seconds=seconds,
             warnings=warnings,
         )
+
+    def _constants_for(self, info: PdfInfo) -> tuple[dict[str, str], list[OmrWarning]]:
+        """This PDF's engine settings: the render resolution lowered if pages are huge."""
+        constants = dict(self.constants)
+        wanted = int(constants.get(PDF_RESOLUTION, 300))
+        dpi = resolution_for(info.largest_page_sq_in, wanted)
+        if dpi >= wanted:
+            return constants, []
+        constants[PDF_RESOLUTION] = str(dpi)
+        limit = MAX_SHEET_PIXELS // 10**6
+        note = (
+            f"pages up to {info.largest_page_sq_in:.0f} sq in; read at {dpi} DPI instead of "
+            f"{wanted} to stay within the engine's {limit} MP limit"
+        )
+        return constants, [OmrWarning(WarningKind.ENGINE_WARNING, note)]
 
     def _run(
         self, cmd: list[str], workdir: Path, log: Path, timeout_s: float, pages: _Pages

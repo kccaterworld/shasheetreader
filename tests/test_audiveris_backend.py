@@ -10,11 +10,13 @@ import pymupdf
 import pytest
 
 from shasheetreader.omr.audiveris import (
+    MAX_SHEET_PIXELS,
     AudiverisBackend,
     _repair_warnings,
     inspect_pdf,
     launch_command,
     page_batches,
+    resolution_for,
 )
 from shasheetreader.omr.audiveris_postprocess import PostprocessReport
 from shasheetreader.omr.base import (
@@ -154,6 +156,31 @@ def test_constants_and_prefix_are_passed(pdf, tmp_path):
     args = (tmp_path / "work" / "args.txt").read_text()
     assert "org.audiveris.omr.image.ImageLoading.pdfResolution=400" in args
     assert args.split(" -- ")[-1] == str(pdf.resolve())
+
+
+def test_huge_pages_are_read_at_a_resolution_the_engine_accepts(tmp_path):
+    """A phone screenshot on a 22.6 x 34.2 inch page is 123 MP at 400 DPI: Audiveris drops it."""
+    doc = pymupdf.open()
+    doc.new_page(width=22.6 * 72, height=34.2 * 72)
+    pdf = tmp_path / "poster.pdf"
+    doc.save(pdf)
+    body = "Path(out / 'args.txt').write_text(' '.join(sys.argv[1:]))\n" + WRITE_MXL
+    result = AudiverisBackend(executable=fake_audiveris(tmp_path, body)).recognize(
+        pdf, tmp_path / "work"
+    )
+    args = (tmp_path / "work" / "args.txt").read_text()
+    dpi = int(args.split("pdfResolution=")[1].split()[0])
+    assert dpi < 400 and (22.6 * dpi) * (34.2 * dpi) <= MAX_SHEET_PIXELS
+    [note] = [w for w in result.warnings if "DPI instead of 400" in w.message]
+    assert not note.reportable  # a note for the developer, not a failure
+
+
+@pytest.mark.parametrize(
+    ("sq_in", "expected"),
+    [(8.5 * 11, 400), (0, 400), (22.6 * 34.2, 152), (10_000, 72)],
+)
+def test_resolution_for(sq_in, expected):
+    assert resolution_for(sq_in, 400) == expected
 
 
 def _fake_install(tmp_path):
