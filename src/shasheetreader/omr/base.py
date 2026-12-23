@@ -95,7 +95,23 @@ class OmrOutOfMemoryError(OmrFailedError):
     user_message = "The score is too large to read on this server. Try fewer pages."
 
 
+class OmrCancelledError(OmrError):
+    """The caller gave up (the user left); nothing went wrong, so nothing is reported."""
+
+    user_message = "Reading was stopped."
+
+
+class Progress(Protocol):
+    """How a long recognition tells its caller how far it got, and learns it should stop."""
+
+    def pages(self, done: int, total: int) -> None: ...
+
+    def cancelled(self) -> bool: ...
+
+
 class OmrBackend(Protocol):
     name: str
 
-    def recognize(self, pdf: Path, workdir: Path) -> OmrResult: ...
+    def recognize(
+        self, pdf: Path, workdir: Path, progress: Progress | None = None
+    ) -> OmrResult: ...

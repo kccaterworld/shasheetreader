@@ -2,6 +2,7 @@
 
 import sys
 import textwrap
+import time
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -18,6 +19,7 @@ from shasheetreader.omr.audiveris import (
 from shasheetreader.omr.audiveris_postprocess import PostprocessReport
 from shasheetreader.omr.base import (
     InvalidPdfError,
+    OmrCancelledError,
     OmrFailedError,
     OmrNotInstalledError,
     OmrOutOfMemoryError,
@@ -203,6 +205,85 @@ def test_heap_comes_from_the_environment(monkeypatch):
     assert heap_from_env() == 2048
     monkeypatch.setenv("AUDIVERIS_HEAP_MB", "0")
     assert heap_from_env() is None
+
+
+def _pdf(tmp_path: Path, pages: int) -> Path:
+    doc = pymupdf.open()
+    for n in range(pages):
+        doc.new_page().insert_text((72, 72), f"page {n + 1}")
+    path = tmp_path / "long.pdf"
+    doc.save(path)
+    return path
+
+
+class Recorder:
+    def __init__(self, cancel_after: int | None = None):
+        self.calls: list[tuple[int, int]] = []
+        self.cancel_after = cancel_after
+
+    def pages(self, done: int, total: int) -> None:
+        self.calls.append((done, total))
+
+    def cancelled(self) -> bool:
+        return self.cancel_after is not None and len(self.calls) > self.cancel_after
+
+
+# Logs one finished page at a time, like Audiveris does, then writes the export.
+PAGES_THEN_MXL = (
+    "import pymupdf\n"
+    "for n in range(pymupdf.open(sys.argv[-1]).page_count):\n"
+    "    time.sleep(0.3)\n"
+    "    print(f'INFO  [score#{n + 1}]            StepMonitoring 98   | PAGE', flush=True)\n"
+    + WRITE_MXL
+)
+
+
+def test_progress_counts_finished_pages_across_batches(tmp_path):
+    pdf = _pdf(tmp_path, 5)
+    backend = AudiverisBackend(executable=fake_audiveris(tmp_path, PAGES_THEN_MXL), batch_pages=3)
+    recorder = Recorder()
+    backend.recognize(pdf, tmp_path / "work", recorder)
+    done = [d for d, _ in recorder.calls]
+    assert recorder.calls[0] == (0, 5) and recorder.calls[-1] == (5, 5)
+    assert done == sorted(done)  # never goes backwards between batches
+    assert {t for _, t in recorder.calls} == {5}
+    assert {0, 3, 5} <= set(done)  # each batch ends on its own last page
+    assert set(done) - {0, 3, 5}  # and pages are seen while it runs
+
+
+def test_cancel_stops_the_engine(pdf, tmp_path):
+    backend = AudiverisBackend(executable=fake_audiveris(tmp_path, "time.sleep(30)"))
+    began = time.monotonic()
+    with pytest.raises(OmrCancelledError):
+        backend.recognize(pdf, tmp_path / "work", Recorder(cancel_after=1))
+    assert time.monotonic() - began < 5
+
+
+def test_timeout_stops_what_the_engine_started(pdf, tmp_path):
+    """A wrapper or launcher's children must not outlive the job."""
+    body = (
+        "import subprocess\n"
+        "child = subprocess.Popen(['sleep', '30'])\n"
+        "(out / 'child.pid').write_text(str(child.pid))\n"
+        "time.sleep(30)\n"
+    )
+    backend = AudiverisBackend(executable=fake_audiveris(tmp_path, body), timeout_s=1)
+    with pytest.raises(OmrTimeoutError):
+        backend.recognize(pdf, tmp_path / "work")
+    pid = int((tmp_path / "work" / "child.pid").read_text())
+    for _ in range(40):
+        if not _alive(pid):
+            break
+        time.sleep(0.05)
+    assert not _alive(pid)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.split(")")[-1].split()[0] != "Z"  # a zombie is dead, just not yet reaped
 
 
 @pytest.mark.parametrize(

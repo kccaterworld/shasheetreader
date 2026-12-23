@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass, field, replace
@@ -22,12 +23,14 @@ from shasheetreader.omr.audiveris_postprocess import (
 )
 from shasheetreader.omr.base import (
     InvalidPdfError,
+    OmrCancelledError,
     OmrFailedError,
     OmrNotInstalledError,
     OmrOutOfMemoryError,
     OmrResult,
     OmrTimeoutError,
     OmrWarning,
+    Progress,
     WarningKind,
 )
 
@@ -80,6 +83,9 @@ def extract_pages(pdf: Path, first: int, last: int, dest: Path) -> None:
 
 _REPO_TOOL = Path(__file__).resolve().parents[3] / "tools/audiveris/opt/audiveris/bin/Audiveris"
 _LOG_LINE = re.compile(r"^(WARN|ERROR)\s+\[[^\]]*\]\s+\S+\s+\d+\s+\|\s+(.*)$")
+# Audiveris logs each step of each sheet; PAGE is the last step, so one line per finished page.
+_PAGE_DONE = re.compile(rb"StepMonitoring\s+\d+\s+\|\s+PAGE\s*$", re.MULTILINE)
+POLL_S = 0.5  # how often a running engine is checked for progress, cancellation and time
 
 
 def find_audiveris() -> Path | None:
@@ -217,7 +223,7 @@ class AudiverisBackend:
     batch_pages: int = field(default_factory=batch_pages_from_env)
     name: str = "audiveris"
 
-    def recognize(self, pdf: Path, workdir: Path) -> OmrResult:
+    def recognize(self, pdf: Path, workdir: Path, progress: Progress | None = None) -> OmrResult:
         info = inspect_pdf(pdf)
         exe = self.executable or find_audiveris()
         if exe is None:
@@ -226,8 +232,12 @@ class AudiverisBackend:
         start = time.monotonic()
         ranges = page_batches(info.pages, self.batch_pages)
         out = workdir / f"{pdf.stem}.corrected.musicxml"
+        if progress:
+            progress.pages(0, info.pages)
         if len(ranges) == 1:
-            batch = self._read(exe, pdf, workdir, out, self.timeout_s)
+            batch = self._read(
+                exe, pdf, workdir, out, self.timeout_s, _Pages(progress, 0, info.pages)
+            )
             warnings, raw, log = batch.warnings, batch.raw_outputs, batch.log
         else:
             # Audiveris loads every sheet back into memory to export a book, so memory grows
@@ -239,7 +249,8 @@ class AudiverisBackend:
                 part = folder / pdf.name
                 extract_pages(pdf, first, last, part)
                 left = self.timeout_s - (time.monotonic() - start)
-                batch = self._read(exe, part, folder, folder / out.name, left)
+                pages = _Pages(progress, first - 1, info.pages)
+                batch = self._read(exe, part, folder, folder / out.name, left, pages)
                 warnings += [
                     replace(w, message=f"pages {first}-{last}: {w.message}") for w in batch.warnings
                 ]
@@ -274,7 +285,9 @@ class AudiverisBackend:
             warnings=warnings,
         )
 
-    def _read(self, exe: Path, pdf: Path, workdir: Path, out: Path, timeout_s: float) -> OmrResult:
+    def _read(
+        self, exe: Path, pdf: Path, workdir: Path, out: Path, timeout_s: float, pages: _Pages
+    ) -> OmrResult:
         """One Audiveris process over one PDF, repaired into out."""
         if timeout_s <= 0:
             raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
@@ -286,20 +299,7 @@ class AudiverisBackend:
         cmd += ["-output", str(workdir), "--", str(pdf.resolve())]
 
         start = time.monotonic()
-        try:
-            with log.open("wb") as fh:
-                proc = subprocess.run(
-                    cmd,
-                    stdout=fh,
-                    stderr=subprocess.STDOUT,
-                    cwd=workdir,
-                    timeout=timeout_s,
-                    check=False,
-                )
-        except subprocess.TimeoutExpired as exc:
-            raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s", log) from exc
-        except OSError as exc:
-            raise OmrNotInstalledError(f"cannot run {exe}: {exc}", log) from exc
+        proc = self._run(cmd, workdir, log, timeout_s, pages)
         seconds = time.monotonic() - start
         text = log.read_text(errors="replace")
 
@@ -336,3 +336,77 @@ class AudiverisBackend:
             seconds=seconds,
             warnings=warnings,
         )
+
+    def _run(
+        self, cmd: list[str], workdir: Path, log: Path, timeout_s: float, pages: _Pages
+    ) -> subprocess.Popen:
+        """Start the engine and wait, reporting finished pages and stopping on time or cancel.
+
+        The engine gets its own process group, so a wrapper (command_prefix) and the JVM it
+        starts are stopped together.
+        """
+        deadline = time.monotonic() + timeout_s
+        with log.open("wb") as fh:
+            try:
+                proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=workdir,
+                                        start_new_session=True)  # fmt: skip
+            except OSError as exc:
+                raise OmrNotInstalledError(f"cannot run {cmd[0]}: {exc}", log) from exc
+            try:
+                with log.open("rb") as reader:
+                    counter = _PageCounter(reader)
+                    while True:
+                        try:
+                            proc.wait(timeout=POLL_S)
+                            break
+                        except subprocess.TimeoutExpired:
+                            pass
+                        pages.report(counter.count())
+                        if pages.cancelled():
+                            raise OmrCancelledError("cancelled by the caller", log)
+                        if time.monotonic() > deadline:
+                            raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s", log)
+                    pages.report(counter.count())
+            finally:
+                _stop(proc)
+        return proc
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """Kill the engine's whole process group if anything in it is still running."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
+
+
+class _PageCounter:
+    """Counts finished pages in a log that is still being written."""
+
+    def __init__(self, reader):
+        self.reader = reader
+        self.tail = b""
+        self.done = 0
+
+    def count(self) -> int:
+        chunk = self.tail + self.reader.read()
+        complete, _, self.tail = chunk.rpartition(b"\n")
+        self.done += len(_PAGE_DONE.findall(complete))
+        return self.done
+
+
+@dataclass
+class _Pages:
+    """Progress for one batch: its pages are counted after the batches before it."""
+
+    progress: Progress | None
+    before: int
+    total: int
+
+    def report(self, done: int) -> None:
+        if self.progress:
+            self.progress.pages(min(self.total, self.before + done), self.total)
+
+    def cancelled(self) -> bool:
+        return bool(self.progress and self.progress.cancelled())
