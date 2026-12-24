@@ -137,3 +137,62 @@ def test_instruments_in_many_languages():
                _part("P4", "Violoncello"))  # fmt: skip
     classify(s)
     assert [p.kind for p in s.parts[1:]] == [PartKind.ACCOMPANIMENT] * 3
+
+
+def test_a_section_label_repeated_as_its_abbreviation_is_still_a_singer():
+    """Audiveris often gives a staff labelled "T" the abbreviation "T" too: still one label."""
+    tenor, events = _part("P2", "T", lyric="la")
+    tenor.abbreviation = "T"
+    second, more = _part("P3", "S2", lyric="la")
+    second.abbreviation = "S2"
+    s = _score(_part("P1", "Soprano", lyric="a"), (tenor, events), (second, more))
+    classify(s)
+    assert [p.kind for p in s.parts] == [PartKind.VOCAL] * 3
+
+
+def test_a_lyric_staff_between_labelled_singers_is_a_singer():
+    """OCR made "Soprano / Alto" into "mm"; a staff with lyrics between two singers is one too."""
+    s = _score(
+        _part("P1", "Voice", lyric="a"),
+        _part("P2", "mm", lyric="b"),
+        _part("P3", "Bass", lyric="c"),
+    )
+    classify(s)
+    assert s.part("P2").kind is PartKind.VOCAL
+    assert "between labelled singers" in " ".join(s.part("P2").evidence)
+    below = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "", lyric="x"))
+    classify(below)
+    assert below.part("P2").kind is PartKind.ACCOMPANIMENT
+
+
+def test_a_lead_is_a_singer_but_a_lead_guitar_is_not():
+    s = _score(_part("P1", "Lead", lyric="a"), _part("P2", "Soprano", lyric="b"),
+               _part("P3", "Lead Guitar"), _part("P4", "Violin Solo"))  # fmt: skip
+    classify(s)
+    vocal, accompaniment = PartKind.VOCAL, PartKind.ACCOMPANIMENT
+    assert [p.kind for p in s.parts] == [vocal, vocal, accompaniment, accompaniment]
+
+
+def test_an_unlabelled_staff_without_lyrics_beside_singers_is_not_one():
+    """Audiveris calls a staff it read no label for "Voice"; split-off piano staves end up so."""
+    s = _score(_part("P0", "Voice"), _part("P1", "Soprano", lyric="a"), _part("P2", "Alto"),
+               _part("P3", "Voice"), _part("P4", "Voice", lyric="b"),
+               _part("P5", "Piano", staves=2))  # fmt: skip
+    classify(s)
+    vocal, accompaniment = PartKind.VOCAL, PartKind.ACCOMPANIMENT
+    # Above the choir it may be a descant; below, a stray staff unless it has words.
+    assert [p.kind for p in s.parts] == [vocal, vocal, vocal, accompaniment, vocal, accompaniment]
+
+
+def test_voice_staves_without_lyrics_stay_singers_when_no_staff_has_a_singers_name():
+    """A hymn on staves all called "Voice" prints its words under the top staff only."""
+    s = _score(_part("P1", "Voice", lyric="a"), _part("P2", "Voice"))
+    classify(s)
+    assert [p.kind for p in s.parts] == [PartKind.VOCAL, PartKind.VOCAL]
+
+
+def test_lyrics_under_staves_only_called_voice_make_a_singer():
+    """OCR read a closed-score hymn's lower label as "I": nothing else names a singer there."""
+    s = _score(_part("P1", "Voice", lyric="a"), _part("P2", "I", lyric="b"))
+    classify(s)
+    assert [p.kind for p in s.parts] == [PartKind.VOCAL, PartKind.VOCAL]

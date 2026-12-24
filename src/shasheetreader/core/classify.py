@@ -22,8 +22,10 @@ VOCAL_WORDS = {
     "tenor", "ten", "tenore", "tenors", "tenori", "tenöre",
     "bass", "basso", "bassi", "basses", "baritone", "bar",
     "choir", "chor", "chorus", "coro", "voice", "voices", "vox", "cantus",
-    "solo", "solist", "soli",
+    "solo", "solist", "soli", "lead",
 }  # fmt: skip
+# Words for a soloist that an instrument can have too ("Violin Solo", "Lead Guitar").
+WEAK_VOCAL_WORDS = {"solo", "solist", "soli", "lead"}
 # Short, ambiguous labels: valid only when they are the whole name, not inside "Trumpet in B".
 VOCAL_INITIALS = {"s", "a", "t", "b"}
 INSTRUMENT_WORDS = {
@@ -37,7 +39,10 @@ INSTRUMENT_WORDS = {
     "bassoon", "fagott", "fagotto", "fagotti",
     "horn", "corno", "corni", "trompet", "tromba", "trombe", "trumpet", "trombone",
     "tromboni", "trombones", "tuba", "percussion", "timpani", "drums", "harpa", "harp",
+    "guitar", "guitars", "gtr", "keyboard", "keyboards", "synth",
 }  # fmt: skip
+# What Audiveris names a part it read no label for: no evidence of a singer on its own.
+_ENGINE_DEFAULT = {"voice", "voices"}
 NAMED_SINGER = 0.85  # confidence of a vocal name without lyrics; lyrics alone give 0.6
 # "S1", "A.II", "Ten.3", etc. — a vocal-section stub plus an index. "B2" also matches.
 _SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)$", re.IGNORECASE)
@@ -69,20 +74,42 @@ def classify(score: Score) -> None:
 
     # A vocal name is what makes a part a labelled singer; lyrics are often printed only under the
     # top line of a hymn, so a named Alto without lyrics counts as much as a Soprano with them.
-    any_singer = any(_named_singer(p) for p in score.parts)
-    if any_singer:
+    named = [i for i, p in enumerate(score.parts) if _named_singer(p)]
+    specific = [i for i in named if _vocal_name(score.parts[i]) not in _ENGINE_DEFAULT]
+    if named:
         # A score with named singers: a bare, instrument-named or unknown staff is accompaniment.
-        for part in score.parts:
+        for i, part in enumerate(score.parts):
             if part.kind is PartKind.UNKNOWN:
                 part.kind = PartKind.ACCOMPANIMENT
                 part.confidence = 0.65
                 part.evidence.append("the score has labelled singers, so this is not one")
             elif part.kind is PartKind.VOCAL and not _named_singer(part):
+                if not specific:
+                    # Staves the engine merely calls "Voice" name no singer, so they cover none:
+                    # "I" with lyrics under a "Voice" staff is the tenors and basses.
+                    continue
+                if named[0] < i < named[-1]:
+                    # Accompaniment sits above or below a choir, not inside it: this is a singer
+                    # whose label OCR lost (a two-line "Soprano / Alto" read as "mm").
+                    part.evidence.append("has lyrics between labelled singers")
+                    continue
                 # A lyric-only guess next to named singers is almost certainly a lyric that got
                 # attached to an accompaniment staff by mistake.
                 part.kind = PartKind.ACCOMPANIMENT
                 part.confidence = 0.55
                 part.evidence.append("named singers already cover the voices; downgraded")
+            elif (
+                specific
+                and _vocal_name(part) in _ENGINE_DEFAULT
+                and not _has_lyrics(part, score)
+                and i > specific[-1]
+            ):
+                # Audiveris exports a staff it read no label for as "Voice". Below a Soprano and
+                # an Alto, one without lyrics is a stray staff: a piano staff whose brace was
+                # missed, say. Above them it may be a descant.
+                part.kind = PartKind.ACCOMPANIMENT
+                part.confidence = 0.55
+                part.evidence.append("only the engine's default name and no lyrics, beside singers")
 
     if not score.vocal_parts() and score.parts:
         # Spec §6 fallback is for staves that could not be classified. A part named after an
@@ -106,22 +133,37 @@ def _named_instrument(part: Part) -> bool:
     return part.kind is PartKind.ACCOMPANIMENT and (part.confidence or 0) >= 0.9
 
 
+def _labels(part: Part) -> list[str]:
+    """Name and abbreviation, each once: an abbreviation that repeats the name ("T", "T") is
+    still one label."""
+    return list(dict.fromkeys(t for t in (part.name.strip(), part.abbreviation.strip()) if t))
+
+
+def _vocal_name(part: Part) -> str | None:
+    return next(
+        (hit for label in _labels(part) if (hit := _vocal_hit(_tokens(label), label))), None
+    )
+
+
+def _has_lyrics(part: Part, score: Score) -> bool:
+    return any(e.lyric for e in score.events if e.part_id == part.part_id)
+
+
 def _initial_class(part: Part, score: Score) -> None:
-    text = f"{part.name} {part.abbreviation}".strip()
-    tokens = _tokens(text)
+    text = " ".join(_labels(part))
     reasons: list[str] = []
 
-    instrument_hit = _instrument_hit(tokens, text)
-    vocal_hit = _vocal_hit(tokens, text)
+    instrument_hit = _instrument_hit(_tokens(text), text)
+    vocal_hit = _vocal_name(part)
 
-    if instrument_hit and not vocal_hit:
+    if instrument_hit and (not vocal_hit or vocal_hit in WEAK_VOCAL_WORDS):
         reasons.append(f"name matches '{instrument_hit}'")
         part.kind = PartKind.ACCOMPANIMENT
         part.confidence = 0.9
         part.evidence = reasons
         return
 
-    has_lyrics = any(e.lyric for e in score.events if e.part_id == part.part_id)
+    has_lyrics = _has_lyrics(part, score)
     if vocal_hit:
         reasons.append(f"name matches '{vocal_hit}'")
     if has_lyrics:
