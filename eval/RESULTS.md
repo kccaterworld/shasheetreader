@@ -447,7 +447,8 @@ typeset outputs are unchanged by all of them):
   gap between two neighbouring systems that are short of the score's fullest; if there is one,
   they are one system, and each part's measures are laid beside the others'. Split systems on
   the real scans scored 1.0 and separate ones 0.5 or less; no Mutopia output has a split.
-  can-you-feel went from 64 measures to 58 and its solo is one line; on the unstraightened OMR
+  can-you-feel went from 64 measures to 58 and its solo is one line (named just "Voice" beside
+  the Soprano, Alto, Tenor and Bass found under it); on the unstraightened OMR
   this alone gave Rockin' the 53 measures (of 54) and five singers it reads straightened.
 - *Unnamed staves are placed by where they sit.* A system that lost a staff, or one whose labels
   OCR did not read, was mapped top-down, so a missing staff shifted every part below it. Parts
@@ -489,8 +490,9 @@ typeset outputs are unchanged by all of them):
 
 Still open:
 
-- can-you-feel-the-love-tonight: 21% of its measures do not add up (35 of 168), and its solo is
-  called "Voice 1", since OCR did not read the label "Solo".
+- can-you-feel-the-love-tonight: 21% of its measures do not add up (35 of 168): rhythms
+  misread on the scan, a beat missing or extra in either of a staff's voices. Its solo is called
+  "Voice", since OCR did not read the label "Solo".
 - i-want page 7: the first staff dips at the page's bent left edge even after straightening, and
   Audiveris starts it partway through its first measure.
 
