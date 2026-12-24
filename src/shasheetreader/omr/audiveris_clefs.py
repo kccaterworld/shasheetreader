@@ -99,6 +99,8 @@ def find_clef_sightings(omr: Path) -> list[ClefSighting]:
     with zipfile.ZipFile(omr) as z:
         book = ET.fromstring(z.read("book.xml"))
         for sheet in book.findall("sheet"):
+            if sheet.get("invalid") == "true":
+                continue  # a page the engine found no music on: no systems, no scale
             n = sheet.get("number")
             sheet_xml = ET.fromstring(z.read(f"sheet#{n}/sheet#{n}.xml"))
             img = Image.open(io.BytesIO(z.read(f"sheet#{n}/BINARY.png"))).convert("L")

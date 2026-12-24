@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 import pymupdf
 import pytest
 
+from shasheetreader.omr import audiveris
 from shasheetreader.omr.audiveris import (
     MAX_SHEET_PIXELS,
     AudiverisBackend,
@@ -18,6 +19,7 @@ from shasheetreader.omr.audiveris import (
     launch_command,
     page_batches,
 )
+from shasheetreader.omr.audiveris_collation import CollationError
 from shasheetreader.omr.audiveris_postprocess import PostprocessReport
 from shasheetreader.omr.base import (
     InvalidPdfError,
@@ -377,3 +379,32 @@ def test_long_pdf_is_read_in_batches_and_joined(tmp_path):
     assert "pages 1-2: something odd" in messages
     assert any("3 batches" in m for m in messages)
     assert result.log.read_text().count("===== pages") == 3
+
+
+# Audiveris exports nothing from a book in which any sheet failed, as a cover does, but the book
+# it saved exports. This fake fails each PDF's last page, then exports when given its book.
+LAST_PAGE_FAILS = (
+    "import pymupdf\n"
+    "if '-transcribe' in sys.argv:\n"
+    "    n = pymupdf.open(sys.argv[-1]).page_count\n"
+    "    print(f'WARN  [score#{n}]                      Book 2044 | Error processing stub "
+    "org.audiveris.omr.step.StepException: No regularly spaced lines found')\n"
+    "    (out / 'score.omr').write_bytes(b'book')\n"
+    "    sys.exit(1)\n"
+    "assert '-export' in sys.argv and sys.argv[-1].endswith('score.omr')\n" + WRITE_MXL
+)
+
+
+def _no_collation(mxls, omr, dest):
+    raise CollationError("not a real book")
+
+
+@pytest.mark.parametrize(("pages", "batch", "skipped"), [(3, 20, [3]), (4, 2, [2, 4])])
+def test_a_page_without_music_is_left_out_not_fatal(tmp_path, monkeypatch, pages, batch, skipped):
+    monkeypatch.setattr(audiveris, "postprocess", _no_collation)
+    exe = fake_audiveris(tmp_path, LAST_PAGE_FAILS)
+    result = AudiverisBackend(executable=exe, batch_pages=batch).recognize(
+        _pdf(tmp_path, pages), tmp_path / "work"
+    )
+    assert result.musicxml.exists()
+    assert [w.page for w in result.warnings if w.kind is WarningKind.PAGES_SKIPPED] == skipped

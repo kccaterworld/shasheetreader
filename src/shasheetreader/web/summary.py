@@ -257,6 +257,14 @@ def user_warnings(analysis: Analysis) -> list[dict]:
             add(str(WarningKind.SCANNED_PAGES), "Scan", "warn",
                 f"{pages} scanned. Scans read less reliably than typeset PDFs; for the best "
                 "result, scan at 400 DPI or more.")  # fmt: skip
+        skipped = sorted({w.page for w in by_kind.get(WarningKind.PAGES_SKIPPED, []) if w.page})
+        if skipped:
+            one = len(skipped) == 1
+            add(str(WarningKind.PAGES_SKIPPED), "Pages", "info",
+                f"No music was found on {'page' if one else 'pages'} {_join(skipped)}, so "
+                f"{'it was' if one else 'they were'} left out: a cover or notes, usually. "
+                f"If {'it has' if one else 'one has'} music on it, that music is missing.",
+                )  # fmt: skip
 
     short = [i for i, m in enumerate(score.measures) if not m.is_pickup and m.length != _full(m)]
     if short:

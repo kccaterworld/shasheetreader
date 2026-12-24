@@ -555,3 +555,13 @@ def test_split_line_warning_is_said_once(tmp_path):
         "Alto 1 and Alto 2 were printed as one line with chords at 12 of 12 notes; its upper "
         "and lower notes were split apart."
     ]
+
+
+def test_pages_without_music_are_named_not_reported(make):
+    skipped = [OmrWarning(WarningKind.PAGES_SKIPPED, "no music found", page=p) for p in (1, 2)]
+    client, http = make(FakeBackend(warnings=skipped))
+    status = wait(client, upload(client).json()["id"])
+    assert status["state"] == "done" and status["report"] is None and http.posts == []
+    player = client.get(f"/api/jobs/{status['id']}/player").json()
+    [note] = [w for w in player["warnings"] if w["kind"] == "pages_skipped"]
+    assert note["message"].startswith("No music was found on pages 1 and 2, so they were left out")

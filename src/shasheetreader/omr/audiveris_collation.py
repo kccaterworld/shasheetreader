@@ -59,7 +59,12 @@ def read_book_movements(omr: Path) -> list[list[list[PhysicalPart]]]:
     """
     with zipfile.ZipFile(omr) as z:
         book = ET.fromstring(z.read("book.xml"))
-        sheets = {sheet.get("number"): sheet.findall("page") for sheet in book.findall("sheet")}
+        # A sheet the engine found no music on (a cover) is marked invalid and has no systems.
+        sheets = {
+            sheet.get("number"): sheet.findall("page")
+            for sheet in book.findall("sheet")
+            if sheet.get("invalid") != "true"
+        }
         layouts = {n: _sheet_layout(z, n) for n in sheets}
         fullest = max(
             (s.staves for pages in layouts.values() for page in pages for s in page), default=0

@@ -159,6 +159,10 @@ _REPO_TOOL = Path(__file__).resolve().parents[3] / "tools/audiveris/opt/audiveri
 _LOG_LINE = re.compile(r"^(WARN|ERROR)\s+\[[^\]]*\]\s+\S+\s+\d+\s+\|\s+(.*)$")
 # Audiveris logs each step of each sheet; PAGE is the last step, so one line per finished page.
 _PAGE_DONE = re.compile(rb"StepMonitoring\s+\d+\s+\|\s+PAGE\s*$", re.MULTILINE)
+# A sheet Audiveris could not read at all: "No regularly spaced lines found" on a cover, say.
+_SHEET_FAILED = re.compile(
+    r"^WARN\s+\[[^\]#]*#(\d+)\]\s+Book\s+\d+\s+\|\s+Error processing stub", re.MULTILINE
+)
 POLL_S = 0.5  # how often a running engine is checked for progress, cancellation and time
 
 
@@ -385,19 +389,37 @@ class AudiverisBackend:
 
         start = time.monotonic()
         proc = self._run(cmd, workdir, log, timeout_s, pages)
-        seconds = time.monotonic() - start
         text = log.read_text(errors="replace")
 
         if proc.returncode in (137, 143, -9, -15) or "OutOfMemoryError" in text:
             raise OmrOutOfMemoryError(f"Audiveris ran out of memory (exit {proc.returncode})", log)
         mxls = movement_files(workdir)
         omr = next(workdir.glob("*.omr"), None)
+        skipped = sorted({int(n) for n in _SHEET_FAILED.findall(text)})
+        if proc.returncode != 0 and not mxls and omr is not None and skipped:
+            # Audiveris exports nothing from a book in which any sheet failed, and a cover or a
+            # page of notes is enough. The book it saved holds every other sheet, read: export
+            # those, which takes seconds.
+            export_log = workdir / "audiveris-export.log"
+            cmd = [*self.command_prefix, *launch_command(exe, self.heap_mb)]
+            cmd += ["-batch", "-export", "-output", str(workdir), "--", str(omr.resolve())]
+            left = timeout_s - (time.monotonic() - start)
+            if left <= 0:
+                raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
+            proc = self._run(cmd, workdir, export_log, left, pages)
+            text += export_log.read_text(errors="replace")
+            mxls = movement_files(workdir)
         if proc.returncode != 0 or not mxls:
             raise OmrFailedError(
                 f"Audiveris exit {proc.returncode}, {len(mxls)} MusicXML files", log
             )
 
+        seconds = time.monotonic() - start
         warnings = _log_warnings(text)
+        warnings += [
+            OmrWarning(WarningKind.PAGES_SKIPPED, "no music found", page=pages.before + n)
+            for n in skipped
+        ]
         if len(mxls) > 1:
             warnings.append(
                 OmrWarning(

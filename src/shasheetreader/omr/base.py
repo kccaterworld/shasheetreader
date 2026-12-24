@@ -22,6 +22,7 @@ class WarningKind(StrEnum):
     ENGINE_EXPORT_ERROR = "engine_export_error"
     ENGINE_WARNING = "engine_warning"  # any other warning the engine logged
     SCANNED_PAGES = "scanned_pages"  # pages are images, which recognize less reliably
+    PAGES_SKIPPED = "pages_skipped"  # the engine found no music it could read on a page
 
 
 # Spec §11.2: these are auto-detected issues that send an error report.
