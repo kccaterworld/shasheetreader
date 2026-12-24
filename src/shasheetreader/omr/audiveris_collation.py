@@ -132,6 +132,13 @@ def _norm(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", (name or "").lower())
 
 
+def _label_like(name: str | None) -> bool:
+    """Whether OCR could have read name off a part label, not a stray letter of a lyric: two
+    letters or more, or a section's initial ("T", "B1")."""
+    letters = re.sub(r"[^A-Za-z]", "", name or "")
+    return len(letters) >= 2 or letters.upper() in ("S", "A", "T", "B")
+
+
 def names_match(a: str | None, b: str | None) -> bool:
     """True when one name is plausibly the other or its abbreviation ("S." ~ "Soprano")."""
     na, nb = _norm(a), _norm(b)
@@ -415,6 +422,12 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
             out.append(copy.deepcopy(child))
     part_list = ET.SubElement(out, "part-list")
     for c, ref in enumerate(reference):
+        # The reference system may be one where Audiveris read no labels: then the part is
+        # named after a staff that did have one, in whichever system mapped it here.
+        if not ref.name:
+            pairs = zip(systems, mapping, strict=True)
+            mapped = (system[m.index(c)] for system, m in pairs if c in m)
+            ref = next((phys for phys in mapped if _label_like(phys.name)), ref)
         sp = copy.deepcopy(
             next(sp for sp in score.iter("score-part") if sp.get("id") == f"P{ref.logical_id}")
         )
@@ -457,17 +470,33 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
 
 
 def _layout(score: ET.Element) -> list[PhysicalPart]:
-    """A score's parts as one 'system', so movements can be collated like systems are."""
-    names = {sp.get("id"): sp.findtext("part-name") for sp in score.iter("score-part")}
+    """A score's parts as one 'system', so movements can be collated like systems are.
+
+    Audiveris exports a part it read no label for as "Voice", so that name says nothing about
+    which part it is: such parts are placed by clef, like unnamed staves in a system.
+    """
+    names = {
+        sp.get("id"): None
+        if _norm(sp.findtext("part-name")) == "voice"
+        else sp.findtext("part-name")
+        for sp in score.iter("score-part")
+    }
     return [
         PhysicalPart(
             names.get(part.get("id")),
             i,
-            max((int(st.text) for st in part.iter("staves") if st.text), default=1),
+            _staff_count(part),
             clef=_usual_clef(part),
         )
         for i, part in enumerate(score.findall("part"))
     ]
+
+
+def _staff_count(part: ET.Element) -> int:
+    """Staves of a part; Audiveris sometimes leaves out <staves> but still numbers the notes."""
+    declared = (int(st.text) for st in part.iter("staves") if st.text)
+    used = (int(st.text) for st in part.iter("staff") if st.text and st.text.isdigit())
+    return max([*declared, *used], default=1)
 
 
 _CLEF_FAMILY = {"G": "G", "F": "F", "C": "C", "percussion": "P"}

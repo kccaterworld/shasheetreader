@@ -230,15 +230,17 @@ def test_tighter_spacing_alone_does_not_move_parts():
     assert collate([full, tight])[1] == [0, 1, 2, 3]
 
 
-def test_join_movements_follows_clefs_when_names_are_missing():
+@pytest.mark.parametrize("default_name", ["", "Voice"])
+def test_join_movements_follows_clefs_when_names_are_missing(default_name):
     """A closed SATB score whose second movement adds a descant on top: the first movement's
     treble and bass staves are the second's lower two, not its upper two. The bass part's clef
-    was misread once at its start; the clef it holds for most measures is the one that counts."""
+    was misread once at its start; the clef it holds for most measures is the one that counts.
+    Audiveris exports an unlabelled part as "Voice", which names nothing."""
 
     def unnamed(parts):
         score = _movement(parts)
         for name in score.iter("part-name"):
-            name.text = ""
+            name.text = default_name
         return score
 
     first = unnamed({
@@ -275,3 +277,48 @@ def test_merge_keeps_measures_that_share_a_number_apart():
     parts = out.findall("part")
     steps = [[m.findtext("note/pitch/step") for m in p.findall("measure")] for p in parts]
     assert steps == [list("CDEF"), list("GABC")]
+
+
+def test_join_counts_staves_audiveris_numbered_but_did_not_declare():
+    """A piano part whose <staves> was left out still has notes on staff 2: it is the piano."""
+    first = _movement(
+        {"P1": [_measure(1, divisions=1, pitch="C")], "P2": [_measure(1, divisions=1, pitch="E")]},
+        staves={"P2": 2},
+    )
+    second = _movement(
+        {"P1": [_measure(1, divisions=1, pitch="D")], "P2": [_measure(1, divisions=1, pitch="F")]}
+    )
+    ET.SubElement(second.findall("part")[1].find("measure/note"), "staff").text = "2"
+    joined, mapping = join_movements([first, second])
+    assert mapping == [[0, 1], [0, 1]]
+    assert len(joined.findall("part")) == 2
+
+
+def test_merge_names_a_part_after_a_labelled_staff_when_the_reference_has_none():
+    """The widest system may be one where OCR read no labels; another system's labels count."""
+    score = _score(
+        {
+            "P1": [_measure(1, divisions=1, pitch="C"), _measure(2, new_system=True)],
+            "P2": [_measure(1, divisions=1, pitch="E"), _measure(2, new_system=True)],
+            "P3": [_measure(1, divisions=1), _measure(2, new_system=True, pitch="D")],
+        },
+        {"P1": "Voice", "P2": "Voice", "P3": "Soprano"},
+    )
+    systems = [[P(None, 1), P(None, 2)], [P("Soprano", 3)]]
+    merged = merge_parts(score, systems)
+    assert [sp.findtext("part-name") for sp in merged.iter("score-part")] == ["Soprano", "Voice"]
+    assert [sp.get("id") for sp in merged.iter("score-part")] == ["P1", "P2"]
+
+
+def test_merge_does_not_take_a_stray_letter_for_a_label():
+    """OCR picks up single letters of lyrics or verse marks as part names: "i" names nothing."""
+    score = _score(
+        {
+            "P1": [_measure(1, divisions=1, pitch="C"), _measure(2, new_system=True)],
+            "P2": [_measure(1, divisions=1), _measure(2, new_system=True, pitch="D")],
+        },
+        {"P1": "Voice", "P2": "i"},
+    )
+    systems = [[P(None, 1)], [P("i", 2)]]
+    merged = merge_parts(score, systems)
+    assert [sp.findtext("part-name") for sp in merged.iter("score-part")] == ["Voice"]
