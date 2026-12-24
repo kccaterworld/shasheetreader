@@ -300,6 +300,11 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
             # "Alto" splits into "Alto 1" and "Alto 2"; a numbered "Voice 3" into "Voice 3a/3b".
             line.voice.name = f"{name}{chr(96 + rank)}" if name[-1:].isdigit() else f"{name} {rank}"
             line.voice.divisi_of = name
+    # Numbering a divisi can repeat another singer's name ("Voice" -> "Voice 1" beside a
+    # "Voice 1" of its own): names become file names, so they are made unique once more.
+    named = [line for singer in singers for _, line in sorted(singer, key=lambda pl: -pl[1].median)]
+    for line, name in zip(named, _unique([line.voice.name for line in named]), strict=True):
+        line.voice.name = name
     if generic and len(singers) == 4:
         for _, line in lines:
             line.voice.method += " + SATB naming"

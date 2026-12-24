@@ -179,3 +179,15 @@ def test_a_divisi_under_a_soprano_keeps_three_lines():
             score.events.append(_at("P1", 2, "C4", i, 1 + i // 4))
     assign_voices(score)
     assert len(score.voices) == 3
+
+
+def test_names_stay_unique_after_divisi_lines_are_numbered():
+    """A divisi "Voice" becomes Voice 1 and 2, as do two singers on another "Voice" staff."""
+    score = Score(parts=[_part("P1", "Soprano"), _part("P2", "Voice"), _part("P3", "Voice")])
+    score.events += _line("P1", 1, "C5", n=20)
+    score.events += _line("P2", 1, "E4", n=20)
+    score.events += [_note("P2", 1, "G4", onset=i) for i in range(0, 20, 4)]  # a divisi
+    score.events += _line("P3", 1, "C4", n=20) + _line("P3", 1, "C3", n=20)  # shared stems
+    assign_voices(score)
+    assert len(names(score)) == 5
+    assert len(set(names(score))) == 5
