@@ -565,3 +565,14 @@ def test_pages_without_music_are_named_not_reported(make):
     player = client.get(f"/api/jobs/{status['id']}/player").json()
     [note] = [w for w in player["warnings"] if w["kind"] == "pages_skipped"]
     assert note["message"].startswith("No music was found on pages 1 and 2, so they were left out")
+
+
+def test_a_page_the_engine_failed_on_is_named_and_reported(make):
+    failed = OmrWarning(WarningKind.PAGE_FAILED, "the engine failed on it", page=7)
+    client, http = make(FakeBackend(warnings=[failed]))
+    status = wait(client, upload(client).json()["id"])
+    assert status["state"] == "done" and status["report"]["notice"] == PDF_NOTICE
+    player = client.get(f"/api/jobs/{status['id']}/player").json()
+    [note] = [w for w in player["warnings"] if w["kind"] == "page_failed"]
+    assert note["severity"] == "warn"
+    assert note["message"].startswith("Page 7 could not be read")

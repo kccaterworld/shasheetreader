@@ -1,5 +1,10 @@
 from xml.etree import ElementTree as ET
 
+from shasheetreader.omr.audiveris_postprocess import (
+    carry_time,
+    last_time,
+    repair_zero_divisions,
+)
 from shasheetreader.omr.measure_padding import pad_short_measures
 from shasheetreader.omr.timesig_repair import repair_time_signatures
 
@@ -130,3 +135,42 @@ def test_measure_short_everywhere_before_a_repeat_is_left_alone():
     bl = ET.SubElement(m3, "barline", location="right")
     ET.SubElement(bl, "repeat", direction="backward")
     assert pad_short_measures(score) == 0
+
+
+def test_zero_divisions_are_rescaled_to_quarters():
+    """Audiveris writes <divisions>0</divisions> when its shortest note is a half: half notes
+    last 1 and wholes 2. A 4/4 bar of two halves becomes 2 + 2 quarters at 1 division."""
+    score = ET.fromstring(
+        "<score-partwise><part id='P1'><measure number='1'><attributes><divisions>0</divisions>"
+        "<time><beats>4</beats><beat-type>4</beat-type></time></attributes>"
+        "<note><pitch><step>B</step><octave>4</octave></pitch><duration>1</duration>"
+        "<type>half</type></note>"
+        "<note><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration>"
+        "<type>half</type></note>"
+        "<backup><duration>2</duration></backup>"
+        "<note><pitch><step>G</step><octave>3</octave></pitch><duration>2</duration>"
+        "<type>whole</type></note></measure></part></score-partwise>"
+    )
+    assert repair_zero_divisions(score) == 1
+    assert score.findtext(".//divisions") == "1"
+    assert [d.text for d in score.iter("duration")] == ["2", "2", "4", "4"]
+
+
+def test_pages_that_continue_a_piece_keep_its_time_signature():
+    """A score prints its time signature once: pages read apart from the first start without
+    one, and the repair would guess it and report a correction. The one in force is carried."""
+    earlier = _part([[3], [3], [3]])
+    assert last_time(earlier) == ("3", "4")
+
+    def later():
+        score = _part([[3], [3], [3], [3], [3]])
+        for attrs in score.iter("attributes"):
+            attrs.remove(attrs.find("time"))
+        return score
+
+    guessed = later()
+    assert [f.old for f in repair_time_signatures(guessed)] == ["none"]
+    carried = later()
+    carry_time(carried, last_time(earlier))
+    assert repair_time_signatures(carried) == []
+    assert carried.findtext(".//time/beats") == "3"

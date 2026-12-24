@@ -7,7 +7,9 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -18,6 +20,7 @@ import pymupdf
 from shasheetreader.omr.audiveris_collation import CollationError, join_movements
 from shasheetreader.omr.audiveris_postprocess import (
     PostprocessReport,
+    last_time,
     movement_files,
     postprocess,
     read_mxl,
@@ -159,10 +162,15 @@ _REPO_TOOL = Path(__file__).resolve().parents[3] / "tools/audiveris/opt/audiveri
 _LOG_LINE = re.compile(r"^(WARN|ERROR)\s+\[[^\]]*\]\s+\S+\s+\d+\s+\|\s+(.*)$")
 # Audiveris logs each step of each sheet; PAGE is the last step, so one line per finished page.
 _PAGE_DONE = re.compile(rb"StepMonitoring\s+\d+\s+\|\s+PAGE\s*$", re.MULTILINE)
-# A sheet Audiveris could not read at all: "No regularly spaced lines found" on a cover, say.
+# A sheet Audiveris could not read: "No regularly spaced lines found" on a cover, which it
+# marks invalid in its book, or one on which it crashed, which it leaves half-read.
 _SHEET_FAILED = re.compile(
     r"^WARN\s+\[[^\]#]*#(\d+)\]\s+Book\s+\d+\s+\|\s+Error processing stub", re.MULTILINE
 )
+# A sheet Audiveris crashed on is read once more at this resolution: of two crashes on the
+# choir's scans, one (a chord stack, at 400 DPI) passed at 300. The other (a volta at the end of
+# a staff) failed at 300, 350 and 400.
+RETRY_DPI = 300
 POLL_S = 0.5  # how often a running engine is checked for progress, cancellation and time
 
 
@@ -324,6 +332,7 @@ class AudiverisBackend:
             # Audiveris loads every sheet back into memory to export a book, so memory grows
             # with the page count. Long PDFs are read in batches, each in its own process.
             warnings, raw, scores, logs = [], [], [], []
+            time_in_force = None  # printed once, so a later batch starts without it
             for first, last in ranges:
                 folder = workdir / f"pages-{first:03d}-{last:03d}"
                 folder.mkdir(exist_ok=True)
@@ -331,7 +340,10 @@ class AudiverisBackend:
                 extract_pages(source, first, last, part)
                 left = self.timeout_s - (time.monotonic() - start)
                 pages = _Pages(progress, first - 1, info.pages)
-                batch = self._read(exe, part, folder, folder / out.name, left, pages, constants)
+                batch = self._read(
+                    exe, part, folder, folder / out.name, left, pages, constants, time_in_force
+                )
+                time_in_force = last_time(ET.parse(batch.musicxml).getroot()) or time_in_force
                 warnings += [
                     replace(w, message=f"pages {first}-{last}: {w.message}") for w in batch.warnings
                 ]
@@ -376,10 +388,17 @@ class AudiverisBackend:
         timeout_s: float,
         pages: _Pages,
         constants: dict[str, str],
+        time_in_force: tuple[str, str] | None = None,
+        retry: bool = True,
     ) -> OmrResult:
-        """One Audiveris process over one PDF, repaired into out."""
+        """One Audiveris process over one PDF, repaired into out.
+
+        time_in_force is the time signature where the PDF's pages start, if they continue a
+        piece."""
         if timeout_s <= 0:
             raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
+        start = time.monotonic()
+        deadline = start + timeout_s
         log = workdir / "audiveris.log"
         cmd = [*self.command_prefix, *launch_command(exe, self.heap_mb)]
         cmd += ["-batch", "-transcribe", "-export"]
@@ -387,7 +406,6 @@ class AudiverisBackend:
             cmd += ["-constant", f"{key}={value}"]
         cmd += ["-output", str(workdir), "--", str(pdf.resolve())]
 
-        start = time.monotonic()
         proc = self._run(cmd, workdir, log, timeout_s, pages)
         text = log.read_text(errors="replace")
 
@@ -395,54 +413,147 @@ class AudiverisBackend:
             raise OmrOutOfMemoryError(f"Audiveris ran out of memory (exit {proc.returncode})", log)
         mxls = movement_files(workdir)
         omr = next(workdir.glob("*.omr"), None)
-        skipped = sorted({int(n) for n in _SHEET_FAILED.findall(text)})
-        if proc.returncode != 0 and not mxls and omr is not None and skipped:
+        failed = sorted({int(n) for n in _SHEET_FAILED.findall(text)})
+        crashed: list[int] = []
+        warnings = _log_warnings(text)
+        if proc.returncode != 0 and not mxls and omr is not None and failed:
             # Audiveris exports nothing from a book in which any sheet failed, and a cover or a
             # page of notes is enough. The book it saved holds every other sheet, read: export
-            # those, which takes seconds.
-            export_log = workdir / "audiveris-export.log"
-            cmd = [*self.command_prefix, *launch_command(exe, self.heap_mb)]
-            cmd += ["-batch", "-export", "-output", str(workdir), "--", str(omr.resolve())]
-            left = timeout_s - (time.monotonic() - start)
-            if left <= 0:
-                raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
-            proc = self._run(cmd, workdir, export_log, left, pages)
-            text += export_log.read_text(errors="replace")
-            mxls = movement_files(workdir)
-        if proc.returncode != 0 or not mxls:
+            # those, which takes seconds. A sheet it crashed on would be read again, and crash
+            # again, unless it is set aside as Audiveris sets aside a cover.
+            crashed = set_aside(omr, failed)
+            if crashed:
+                warnings += self._around(
+                    exe, pdf, omr, crashed, out, deadline, pages, constants, time_in_force, retry
+                )
+            else:
+                proc, mxls = self._export(exe, omr, workdir, deadline, pages)
+                text += (workdir / "audiveris-export.log").read_text(errors="replace")
+                warnings = _log_warnings(text)
+        if not crashed and (proc.returncode != 0 or not mxls):
             raise OmrFailedError(
                 f"Audiveris exit {proc.returncode}, {len(mxls)} MusicXML files", log
             )
 
-        seconds = time.monotonic() - start
-        warnings = _log_warnings(text)
         warnings += [
             OmrWarning(WarningKind.PAGES_SKIPPED, "no music found", page=pages.before + n)
-            for n in skipped
+            for n in failed
+            if n not in crashed
         ]
-        if len(mxls) > 1:
-            warnings.append(
-                OmrWarning(
-                    WarningKind.ENGINE_WARNING,
-                    f"Audiveris split the score into {len(mxls)} movements; joined them",
-                )
-            )
-        try:
-            if omr is None:
-                raise CollationError("no .omr book was written")
-            warnings += _repair_warnings(postprocess(mxls, omr, out))
-        except CollationError as exc:
-            _write_raw(mxls, out)
-            warnings.append(OmrWarning(WarningKind.COLLATION_FAILED, str(exc)))
-
+        if not crashed:
+            warnings += _repaired(mxls, omr, out, time_in_force)
         return OmrResult(
             musicxml=out,
             raw_outputs=[*mxls, *([omr] if omr else [])],
             log=log,
             pages=0,
-            seconds=seconds,
+            seconds=time.monotonic() - start,
             warnings=warnings,
         )
+
+    def _export(
+        self, exe: Path, omr: Path, workdir: Path, deadline: float, pages: _Pages
+    ) -> tuple[subprocess.Popen, list[Path]]:
+        """Export a saved book's read sheets as MusicXML into workdir."""
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
+        cmd = [*self.command_prefix, *launch_command(exe, self.heap_mb)]
+        cmd += ["-batch", "-export", "-output", str(workdir), "--", str(omr.resolve())]
+        proc = self._run(cmd, workdir, workdir / "audiveris-export.log", left, pages)
+        return proc, movement_files(workdir)
+
+    def _around(
+        self,
+        exe: Path,
+        pdf: Path,
+        omr: Path,
+        crashed: list[int],
+        out: Path,
+        deadline: float,
+        pages: _Pages,
+        constants: dict[str, str],
+        time_in_force: tuple[str, str] | None,
+        retry: bool,
+    ) -> list[OmrWarning]:
+        """Join into out the book read around the sheets Audiveris crashed on, and those sheets.
+
+        Each run of sheets between them is exported from a copy of the book in which every
+        other sheet is set aside. Each crashed sheet is read again on its own at a lower
+        resolution: a crash can hang on how a symbol falls on the pixel grid. One that fails
+        again is left out, and named.
+        """
+        sheets = _sheets(omr)
+        dpi = int(constants.get(PDF_RESOLUTION, 300))
+        pieces: list[Path] = []
+        warnings: list[OmrWarning] = []
+        run: list[int] = []
+        carried = time_in_force
+
+        def keep(piece: Path) -> None:
+            nonlocal carried
+            pieces.append(piece)
+            carried = last_time(ET.parse(piece).getroot()) or carried
+
+        def export_run() -> None:
+            if not any(sheets[n] for n in run):  # only covers, or nothing
+                run.clear()
+                return
+            folder = omr.parent / f"sheets-{run[0]:03d}-{run[-1]:03d}"
+            folder.mkdir(exist_ok=True)
+            book = folder / omr.name
+            shutil.copyfile(omr, book)
+            set_aside(book, [n for n in sheets if n not in run])
+            proc, mxls = self._export(exe, book, folder, deadline, pages)
+            if proc.returncode != 0 or not mxls:
+                raise OmrFailedError(
+                    f"Audiveris exit {proc.returncode} exporting sheets {run[0]}-{run[-1]}",
+                    folder / "audiveris-export.log",
+                )
+            warnings.extend(_repaired(mxls, book, folder / out.name, carried))
+            keep(folder / out.name)
+            run.clear()
+
+        for n in sorted(sheets):
+            if n not in crashed:
+                run.append(n)
+                continue
+            export_run()
+            page = pages.before + n
+            if retry and dpi > RETRY_DPI:
+                folder = omr.parent / f"page-{n:03d}"
+                folder.mkdir(exist_ok=True)
+                one = folder / pdf.name
+                extract_pages(pdf, n, n, one)
+                # Its progress is counted at the end of this PDF's pages, which are all read.
+                done = _Pages(pages.progress, pages.before + len(sheets) - 1, pages.total)
+                lower = constants | {PDF_RESOLUTION: str(RETRY_DPI)}
+                try:
+                    again = self._read(
+                        exe, one, folder, folder / out.name, deadline - time.monotonic(),
+                        done, lower, carried, retry=False,
+                    )  # fmt: skip
+                except (OmrFailedError, OmrOutOfMemoryError):
+                    pass
+                else:
+                    warnings.append(
+                        OmrWarning(
+                            WarningKind.ENGINE_WARNING,
+                            f"read again at {RETRY_DPI} DPI after the engine failed on it at {dpi}",
+                            page=page,
+                        )
+                    )
+                    warnings += [replace(w, page=page) if w.page else w for w in again.warnings]
+                    keep(again.musicxml)
+                    continue
+            warnings.append(OmrWarning(WarningKind.PAGE_FAILED, "the engine failed on it", page))
+        export_run()
+
+        if not pieces:
+            raise OmrFailedError(f"Audiveris failed on sheet(s) {crashed} and read no other")
+        joined, _ = join_movements([ET.parse(p).getroot() for p in pieces])
+        ET.ElementTree(joined).write(out, encoding="utf-8", xml_declaration=True)
+        return warnings
 
     def _prepared(
         self, pdf: Path, info: PdfInfo, workdir: Path, progress: Progress | None
@@ -504,6 +615,82 @@ class AudiverisBackend:
             finally:
                 _stop(proc)
         return proc
+
+
+def _sheets(omr: Path) -> dict[int, bool]:
+    """The book's sheets, each with whether Audiveris read it (it marks a cover invalid)."""
+    with zipfile.ZipFile(omr) as z:
+        book = ET.fromstring(z.read("book.xml"))
+    return {int(s.get("number", 0)): s.get("invalid") != "true" for s in book.findall("sheet")}
+
+
+def _repaired(
+    mxls: list[Path], omr: Path | None, out: Path, time_in_force: tuple[str, str] | None = None
+) -> list[OmrWarning]:
+    """Audiveris's movements, collated and repaired into out; what was repaired."""
+    warnings = []
+    if len(mxls) > 1:
+        warnings.append(
+            OmrWarning(
+                WarningKind.ENGINE_WARNING,
+                f"Audiveris split the score into {len(mxls)} movements; joined them",
+            )
+        )
+    try:
+        if omr is None:
+            raise CollationError("no .omr book was written")
+        warnings += _repair_warnings(postprocess(mxls, omr, out, time=time_in_force))
+    except CollationError as exc:
+        _write_raw(mxls, out)
+        warnings.append(OmrWarning(WarningKind.COLLATION_FAILED, str(exc)))
+    return warnings
+
+
+def set_aside(omr: Path, sheets: list[int]) -> list[int]:
+    """Mark these sheets invalid in the book, as Audiveris marks a cover; give those it had not.
+
+    A sheet it found no staves on is already marked, holds no page and is in no score. One it
+    crashed on keeps the steps it reached, its page, and its place in a score, so exporting the
+    book reads it again. Made to look like the former, it is passed over; so is a sheet it read,
+    which is how one run of the book's pages is exported on its own.
+    """
+    try:
+        with zipfile.ZipFile(omr) as z:
+            book = ET.fromstring(z.read("book.xml"))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError):
+        return []
+    crashed = [
+        n
+        for sheet in book.findall("sheet")
+        if (n := int(sheet.get("number", 0))) in sheets and sheet.get("invalid") != "true"
+    ]
+    if not crashed:
+        return []
+    for sheet in book.findall("sheet"):
+        if int(sheet.get("number", 0)) in crashed:
+            for key in [k for k in sheet.attrib if k != "number"]:
+                del sheet.attrib[key]
+            sheet.set("invalid", "true")
+            for page in sheet.findall("page"):
+                sheet.remove(page)
+            steps = sheet.find("steps")
+            if steps is not None:
+                steps.text = "LOAD BINARY"
+    for score in book.findall("score"):
+        for ref in score.findall("page"):
+            if int(ref.get("sheet-number", 0)) in crashed:
+                score.remove(ref)
+        if score.find("page") is None:
+            book.remove(score)
+    with tempfile.NamedTemporaryFile(dir=omr.parent, suffix=".omr", delete=False) as tmp:
+        with zipfile.ZipFile(omr) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "book.xml":
+                    data = ET.tostring(book, encoding="utf-8", xml_declaration=True)
+                zout.writestr(item, data)
+    Path(tmp.name).replace(omr)
+    return crashed
 
 
 def _stop(proc: subprocess.Popen) -> None:

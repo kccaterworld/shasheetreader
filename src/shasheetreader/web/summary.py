@@ -257,6 +257,13 @@ def user_warnings(analysis: Analysis) -> list[dict]:
             add(str(WarningKind.SCANNED_PAGES), "Scan", "warn",
                 f"{pages} scanned. Scans read less reliably than typeset PDFs; for the best "
                 "result, scan at 400 DPI or more.")  # fmt: skip
+        failed = sorted({w.page for w in by_kind.get(WarningKind.PAGE_FAILED, []) if w.page})
+        if failed:
+            one = len(failed) == 1
+            add(str(WarningKind.PAGE_FAILED), "Pages", "warn",
+                f"{'Page' if one else 'Pages'} {_join(failed)} could not be read: the music "
+                f"reader failed on {'it' if one else 'them'}. The rest of the piece is here, but "
+                f"{'that page is' if one else 'those pages are'} missing.")  # fmt: skip
         skipped = sorted({w.page for w in by_kind.get(WarningKind.PAGES_SKIPPED, []) if w.page})
         if skipped:
             one = len(skipped) == 1

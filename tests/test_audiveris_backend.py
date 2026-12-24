@@ -395,7 +395,7 @@ LAST_PAGE_FAILS = (
 )
 
 
-def _no_collation(mxls, omr, dest):
+def _no_collation(mxls, omr, dest, time=None):
     raise CollationError("not a real book")
 
 
@@ -408,3 +408,72 @@ def test_a_page_without_music_is_left_out_not_fatal(tmp_path, monkeypatch, pages
     )
     assert result.musicxml.exists()
     assert [w.page for w in result.warnings if w.kind is WarningKind.PAGES_SKIPPED] == skipped
+
+
+# Audiveris crashes on page 2 and marks cover page 1 invalid. Exporting the book reads any sheet
+# it left half-read again, and crashes again, so the export succeeds only once page 2 is set aside.
+# Read alone at 300 DPI, page 2 passes if RETRY_PASSES is set. Each piece's one note tells which
+# it is: D for page 2, E for the pages after it.
+COVER_AND_CRASH = f"MUSICXML = {MUSICXML!r}\n" + textwrap.dedent(
+    r"""
+    import os, pymupdf, re
+
+    def write(step):
+        with zipfile.ZipFile(out / "score.mxl", "w") as z:
+            z.writestr("score.xml", MUSICXML.replace("<step>C</step>", f"<step>{step}</step>"))
+
+    def book(xml):
+        with zipfile.ZipFile(out / "score.omr", "w") as z:
+            z.writestr("book.xml", xml)
+
+    def crash(n):
+        print(f"WARN  [score#{n}]  Book 2044 | Error processing stub java.lang.Exception")
+
+    if "-transcribe" in sys.argv and any(a.endswith("Resolution=300") for a in sys.argv):
+        assert pymupdf.open(sys.argv[-1]).page_count == 1
+        if not os.environ.get("RETRY_PASSES"):
+            crash(1)
+            book('<book><sheet number="1"><steps>LOAD</steps><page id="1"/></sheet></book>')
+            sys.exit(1)
+        (out / "score.omr").write_bytes(b"book")
+        write("D")
+    elif "-transcribe" in sys.argv:
+        print("WARN  [score#1]  Book 2044 | Error processing stub StepException: "
+              "No regularly spaced lines found")
+        crash(2)
+        n = pymupdf.open(sys.argv[-1]).page_count
+        sheets = ['<sheet number="1" invalid="true"><steps>LOAD BINARY</steps></sheet>',
+                  '<sheet number="2" version="5.11.0"><steps>LOAD CHORDS</steps>'
+                  '<page id="1" movement-start="true"/></sheet>']
+        sheets += [f'<sheet number="{k}"><steps>LOAD PAGE</steps><page id="1"/></sheet>'
+                   for k in range(3, n + 1)]
+        refs = "".join(f'<page sheet-number="{k}" sheet-page-id="1"/>' for k in range(2, n + 1))
+        book(f"<book>{''.join(sheets)}<score>{refs}</score></book>")
+        sys.exit(1)
+    else:
+        with zipfile.ZipFile(sys.argv[-1]) as z:
+            xml = z.read("book.xml").decode()
+        for n, attrs, steps in re.findall(r'<sheet number="(\d+)"([^>]*)><steps>([^<]*)', xml):
+            if "invalid" not in attrs and not steps.endswith("PAGE"):
+                crash(n)
+                sys.exit(1)
+        assert 'sheet-number="2"' not in xml and 'sheet-number="3"' in xml
+        write("E")
+    """
+)
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_a_page_the_engine_crashes_on_is_read_again_or_left_out(tmp_path, monkeypatch, passes):
+    monkeypatch.setattr(audiveris, "postprocess", _no_collation)
+    if passes:
+        monkeypatch.setenv("RETRY_PASSES", "1")
+    exe = fake_audiveris(tmp_path, COVER_AND_CRASH)
+    result = AudiverisBackend(executable=exe).recognize(_pdf(tmp_path, 4), tmp_path / "work")
+    steps = [n.text for n in ET.parse(result.musicxml).getroot().iter("step")]
+    assert steps == (["D", "E"] if passes else ["E"])
+    by_kind = {kind: [w.page for w in result.warnings if w.kind is kind] for kind in WarningKind}
+    assert by_kind[WarningKind.PAGES_SKIPPED] == [1]
+    assert by_kind[WarningKind.PAGE_FAILED] == ([] if passes else [2])
+    again = [w for w in result.warnings if "read again at 300 DPI" in w.message]
+    assert [w.page for w in again] == ([2] if passes else [])
