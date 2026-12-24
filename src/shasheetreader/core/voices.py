@@ -33,6 +33,8 @@ SHARED_STEM_SHARE = 0.5  # above this, the two lines are two singers, not a divi
 SATB = ("Soprano", "Alto", "Tenor", "Bass")
 GENERIC_NAMES = {"", "voice", "voices", "choir", "chor", "chorus", "coro", "vox", "singers"}
 _NAMED = re.compile(r"(sopran|alt|ten|bass|bar|mezzo|contralto)", re.IGNORECASE)
+_WOMEN = re.compile(r"(sopran|alt|mezzo|contralto)", re.IGNORECASE)
+_MEN = re.compile(r"(ten|bass|bar)", re.IGNORECASE)
 
 
 def assign_voices(score: Score) -> None:
@@ -209,6 +211,9 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
                 names.append(f"{base} {siblings.index(singer) + 1}")
         if generic:  # e.g. three lines on staves called "Voice": number them top-down
             names = [f"Voice {i}" for i in range(1, len(singers) + 1)]
+    closed = [] if generic and len(singers) == 4 else _closed_satb(singers)
+    for at in closed:
+        names[at : at + 4] = SATB
 
     for singer, name in zip(singers, _unique(names), strict=True):
         if len(singer) == 1:
@@ -221,6 +226,41 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
     if generic and len(singers) == 4:
         for _, line in lines:
             line.voice.method += " + SATB naming"
+    for at in closed:
+        for singer in singers[at : at + 4]:
+            singer[0][1].voice.method += " + closed-SATB naming"
+
+
+def _closed_satb(singers: list[list[tuple[Part, _Line]]]) -> list[int]:
+    """Where two staves of two singers each hold women over men: closed SATB.
+
+    Scanned labels often survive only in part ("Alto" for "Soprano Alto"), which would name the
+    lines Alto 1/2 and Bass 1/2. A staff named for men cannot be the upper one, nor one named
+    for women the lower; the pitches rule out SSAA and TTBB (soprano at E4 or above, bass
+    below G3). Gives the index of each such staff pair's first singer, when there is just one.
+    """
+    staves: list[tuple[str, list[_Line]]] = []
+    for singer in singers:
+        part = singer[0][0]
+        if staves and staves[-1][0] == part.part_id:
+            staves[-1][1].extend(line for _, line in singer)
+        else:
+            staves.append((part.part_id, [line for _, line in singer]))
+    names = {p.part_id: p.name for singer in singers for p, _ in singer}
+    sizes = [len(singer) for singer in singers]
+    found, at = [], 0
+    for (upper_id, upper), (lower_id, lower) in zip(staves, staves[1:], strict=False):
+        if (
+            len(upper) == len(lower) == 2
+            and sizes[at : at + 4] == [1, 1, 1, 1]
+            and not _MEN.search(names[upper_id])
+            and not _WOMEN.search(names[lower_id])
+            and upper[0].median >= 64
+            and lower[-1].median < 55
+        ):
+            found.append(at)
+        at += sum(1 for singer in singers if singer[0][0].part_id == upper_id)
+    return found if len(found) == 1 else []
 
 
 def _unique(names: list[str]) -> list[str]:

@@ -120,3 +120,28 @@ def test_accompaniment_parts_get_no_voices():
     assign_voices(score)
     assert [v.part_id for v in score.voices] == ["P1"]
     assert all(e.voice_id == "P2#1" for e in score.events if e.part_id == "P2")
+
+
+def test_closed_satb_under_a_descant_becomes_satb():
+    """Two staves of two singers, women over men, are S/A/T/B whatever OCR made of their labels."""
+    score = Score(parts=[_part("P1", "Descant"), _part("P2", "Alto"), _part("P3", "Bass")])
+    score.events += _line("P1", 1, "G5")
+    score.events += _line("P2", 1, "C5") + _line("P2", 2, "E4")
+    score.events += _line("P3", 1, "G3") + _line("P3", 2, "C3")
+    assign_voices(score)
+    assert names(score) == ["Descant", "Soprano", "Alto", "Tenor", "Bass"]
+
+
+def test_divided_sections_keep_their_names():
+    """SSAA and TTBB on two staves are not closed SATB: their names or pitches say so."""
+    ssaa = Score(parts=[_part("P1", "Soprano"), _part("P2", "Alto")])
+    ssaa.events += _line("P1", 1, "C5") + _line("P1", 2, "A4")
+    ssaa.events += _line("P2", 1, "F4") + _line("P2", 2, "D4")
+    assign_voices(ssaa)
+    assert names(ssaa) == ["Soprano 1", "Soprano 2", "Alto 1", "Alto 2"]
+
+    ttbb = Score(parts=[_part("P1", "Men"), _part("P2", "Men")])
+    ttbb.events += _line("P1", 1, "D4") + _line("P1", 2, "B3")
+    ttbb.events += _line("P2", 1, "G3") + _line("P2", 2, "D3")
+    assign_voices(ttbb)
+    assert "Soprano" not in names(ttbb)
