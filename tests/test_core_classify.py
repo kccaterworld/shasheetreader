@@ -84,7 +84,21 @@ def test_ocr_garbled_section_labels_are_read_as_sections():
 def test_names_are_not_mistaken_for_garbled_sections():
     s = _score(_part("P1", "Bill"), _part("P2", "Ali"), _part("P3", "S II"), _part("P4", "Soprano"))
     classify(s)
-    assert [p.name for p in s.parts] == ["Bill", "Ali", "S II", "Soprano"]
+    assert [p.name for p in s.parts] == ["Bill", "Ali", "Soprano 2", "Soprano"]
+
+
+def test_section_labels_are_spelt_out_one_way():
+    """OCR lost the first system's "Soprano", leaving the later systems' "S" beside "Alto";
+    another score writes "Soprano I" beside "Alto 2". Singers see these names."""
+    names = ["S", "A.", "Tenor", "B", "Soprano I", "Alto 2", "Ten. II", "bass1", "Basso continuo"]
+    s = _score(*(_part(f"P{i}", n) for i, n in enumerate(names)))
+    classify(s)
+    assert [p.name for p in s.parts] == [
+        "Soprano", "Alto", "Tenor", "Bass", "Soprano 1", "Alto 2", "Tenor 2", "Bass 1",
+        "Basso continuo",
+    ]  # fmt: skip
+    assert "name read as 'S'" in s.parts[0].evidence
+    assert not any("name read as" in e for e in s.parts[2].evidence)
 
 
 def test_lyrics_beside_named_singers_do_not_make_an_instrument_vocal():

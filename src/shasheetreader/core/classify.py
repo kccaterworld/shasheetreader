@@ -52,6 +52,12 @@ _SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)$", re.IG
 # as "Bill" or "Ali" stay names.
 _OCR_SECTION = re.compile(r"^([SATBsatb])\.?\s*([Il|!\[\]]{1,3})$")
 _SECTION_WORD = {"s": "Soprano", "a": "Alto", "t": "Tenor", "b": "Bass"}
+_INITIAL = re.compile(r"^([SATBsatb])\.?$")
+# "Soprano II", "Alto 1": a section's full word and its number, either way of writing it.
+_NUMBERED_SECTION = re.compile(
+    r"^(soprano|mezzo|alto|tenor|baritone|bass)\.?\s*(i{1,3}|iv|\d+)$", re.IGNORECASE
+)
+_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
 
 
 def repaired_section(name: str) -> str | None:
@@ -63,15 +69,38 @@ def repaired_section(name: str) -> str | None:
     return f"{_SECTION_WORD[found.group(1).lower()]} {len(found.group(2))}"
 
 
+def section_name(name: str) -> str | None:
+    """The section a label names, spelt out: "Soprano 2" for "S2", "S. II" or OCR's "SI]",
+    "Alto" for "A", "Soprano 1" for "Soprano I". None for any other name.
+
+    Singers see these names, and a score often labels its first system in full and the rest by
+    initials, so OCR that misses the first leaves "S" beside "Alto". Numbers are written one
+    way, so "Soprano I" and "Alto 2" in one score do not look like different schemes.
+    """
+    cleaned = re.sub(r"\s+", " ", (name or "").strip())
+    if repaired := repaired_section(cleaned):
+        return repaired
+    if found := _INITIAL.match(cleaned):
+        return _SECTION_WORD[found.group(1).lower()]
+    if found := _SECTION.match(cleaned):
+        word = _SECTION_WORD[found.group(1)[0].lower()]
+    elif found := _NUMBERED_SECTION.match(cleaned):
+        word = found.group(1).capitalize()
+    else:
+        return None
+    index = found.group(2).lower()
+    return f"{word} {_ROMAN.get(index) or int(index)}"
+
+
 def classify(score: Score) -> None:
     """Classify every part in place. Runs rounds, so one part's label can disambiguate another."""
     for part in score.parts:
-        garbled, repaired = part.name, repaired_section(part.name)
-        if repaired:
-            part.name = repaired
+        written, full = part.name, section_name(part.name)
+        if full:
+            part.name = full
         _initial_class(part, score)
-        if repaired:
-            part.evidence.append(f"name read as '{garbled}'")
+        if full and full != written:
+            part.evidence.append(f"name read as '{written}'")
 
     # A vocal name is what makes a part a labelled singer; lyrics are often printed only under the
     # top line of a hymn, so a named Alto without lyrics counts as much as a Soprano with them.
