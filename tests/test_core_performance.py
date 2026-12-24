@@ -2,6 +2,7 @@
 
 from fractions import Fraction
 
+from shasheetreader.core import performance
 from shasheetreader.core.model import Event, EventKind, Measure, Pitch, Score
 from shasheetreader.core.performance import expand
 
@@ -76,3 +77,32 @@ def test_explicit_repeat_times():
 
 def test_empty_score_returns_empty():
     assert expand(Score()) == ([], [])
+
+
+def _plan(*bars):
+    score = Score(measures=[_bar(i + 1, 4 * i, **kw) for i, kw in enumerate(bars)])
+    return [(m.source.number, m.pass_index) for m in expand(score)[0]]
+
+
+def test_a_repeat_without_its_own_start_repeats_from_the_last_one():
+    """|: m1 :| m2 :| m3: the second :| goes back to m2, not round to m1 for ever."""
+    plan = _plan({"repeat_start": True, "repeat_end": True}, {"repeat_end": True}, {})
+    assert plan == [(1, 1), (1, 2), (2, 1), (2, 2), (3, 1)]
+
+
+def test_a_repeat_after_second_endings_starts_after_them():
+    """|: m1 [1 m2 :| [2 m3 | m4 :| m5: the endings close their section; m4 repeats alone."""
+    plan = _plan(
+        {"repeat_start": True},
+        {"repeat_end": True, "endings": (1,)},
+        {"endings": (2,)},
+        {"repeat_end": True},
+        {},
+    )
+    assert plan == [(1, 1), (2, 1), (1, 2), (3, 2), (4, 1), (4, 2), (5, 1)]
+
+
+def test_a_runaway_repeat_falls_back_to_written_order(monkeypatch):
+    monkeypatch.setattr(performance, "MAX_PASSES", 1)
+    plan = _plan({"repeat_start": True}, {"repeat_end": True}, {})
+    assert plan == [(1, 1), (2, 1), (3, 1)]

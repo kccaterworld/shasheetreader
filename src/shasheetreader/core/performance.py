@@ -60,6 +60,9 @@ def _shifted(event: Event, shift: Fraction) -> Event:
     return replace(event, onset=event.onset + shift)
 
 
+MAX_PASSES = 8  # no piece plays its measures this many times over on average
+
+
 @dataclass
 class _Step:
     source: Measure
@@ -71,7 +74,8 @@ def _schedule(measures: list[Measure]) -> list[_Step]:
 
     Algorithm:
       - Walk measures left to right.
-      - Track the index of the last `repeat_start` (or 0).
+      - Track the index of the last `repeat_start` (or 0, or just after the last finished
+        `repeat_end`).
       - When a `repeat_end` arrives, finish this pass and start another from the start marker,
         up to `repeat_times` passes total.
       - On a volta measure, play it only when `pass_index` is listed in its endings.
@@ -104,8 +108,25 @@ def _schedule(measures: list[Measure]) -> list[_Step]:
                 index = repeat_start
                 jumped_back = True
                 continue
-            # Finished all passes of this section; clear the state.
+            # Finished all passes of this section. A later `:|` with no `|:` of its own
+            # repeats from here, not from this section's start: back there, it would meet
+            # this `:|` again and go round for ever.
+            repeat_start = index + 1
+            pass_index = 1
+            done_passes = 0
+        elif (
+            measure.endings
+            and pass_index > 1
+            and not measure.repeat_start
+            and (index + 1 == len(measures) or not measures[index + 1].endings)
+        ):
+            # Out of the endings by a later one, which has no `:|`: the section is done. (Out
+            # of a first ending without one, the bracket was misread short: the `:|` follows.)
+            repeat_start = index + 1
             pass_index = 1
             done_passes = 0
         index += 1
+        if len(schedule) > MAX_PASSES * len(measures):
+            # Misread barlines can still make a loop; written order is better than none.
+            return [_Step(source=m, pass_index=1) for m in measures]
     return schedule
