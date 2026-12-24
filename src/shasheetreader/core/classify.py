@@ -58,6 +58,10 @@ _NUMBERED_SECTION = re.compile(
     r"^(soprano|mezzo|alto|tenor|baritone|bass)\.?\s*(i{1,3}|iv|\d+)\.?$", re.IGNORECASE
 )
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
+# After the full word, OCR's l, |, ] and the like can only be a numeral: "Soprano l".
+_OCR_NUMBERED = re.compile(
+    r"^(soprano|mezzo|alto|tenor|baritone|bass)\.?\s+([Il|!\[\]]{1,3})$", re.IGNORECASE
+)
 
 
 def repaired_section(name: str) -> str | None:
@@ -71,7 +75,7 @@ def repaired_section(name: str) -> str | None:
 
 def section_name(name: str) -> str | None:
     """The section a label names, spelt out: "Soprano 2" for "S2", "S. II" or OCR's "SI]",
-    "Alto" for "A", "Soprano 1" for "Soprano I". None for any other name.
+    "Alto" for "A", "Soprano 1" for "Soprano I" or OCR's "Soprano l". None for any other name.
 
     Singers see these names, and a score often labels its first system in full and the rest by
     initials, so OCR that misses the first leaves "S" beside "Alto". Numbers are written one
@@ -82,6 +86,8 @@ def section_name(name: str) -> str | None:
         return repaired
     if found := _INITIAL.match(cleaned):
         return _SECTION_WORD[found.group(1).lower()]
+    if (found := _OCR_NUMBERED.match(cleaned)) and not _NUMBERED_SECTION.match(cleaned):
+        return f"{found.group(1).capitalize()} {len(found.group(2))}"
     if found := _SECTION.match(cleaned):
         word = _SECTION_WORD[found.group(1)[0].lower()]
     elif found := _NUMBERED_SECTION.match(cleaned):
