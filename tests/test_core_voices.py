@@ -1,5 +1,6 @@
 """Voice separation (spec §7): artifact absorption, divisi and shared stems, naming."""
 
+from dataclasses import replace
 from fractions import Fraction
 
 from shasheetreader.core.model import Event, EventKind, Part, PartKind, Pitch, Score
@@ -145,3 +146,36 @@ def test_divided_sections_keep_their_names():
     ttbb.events += _line("P2", 1, "G3") + _line("P2", 2, "D3")
     assign_voices(ttbb)
     assert "Soprano" not in names(ttbb)
+
+
+def _at(part, voice, pitch, onset, measure):
+    note = _note(part, voice, pitch, onset=onset)
+    return replace(note, measure=measure)
+
+
+def test_a_staff_written_as_chords_and_as_two_voices_is_two_singers():
+    """Closed score: shared stems where the rhythm agrees, two voices where it does not."""
+    score = Score(parts=[_part("P1", "Tenor/Bass")])
+    for i in range(8):  # measures 1-2: one voice of chords
+        score.events += [_at("P1", 1, "E4", i, 1 + i // 4), _at("P1", 1, "C3", i, 1 + i // 4)]
+    for i in range(8, 16):  # measures 3-4: tenor and bass in voices of their own
+        score.events += [_at("P1", 1, "G3", i, 1 + i // 4), _at("P1", 2, "C3", i, 1 + i // 4)]
+    for i in range(16, 20):  # measure 5: shared stems again, singing in unison
+        score.events.append(_at("P1", 1, "A3", i, 5))
+    assign_voices(score)
+    assert names(score) == ["Tenor", "Bass"]
+    tenor, bass = (sorted(score.events_of(v.voice_id), key=lambda e: e.onset) for v in score.voices)
+    assert [e.pitch.name for e in tenor] == ["E4"] * 8 + ["G3"] * 8 + ["A3"] * 4
+    assert [e.pitch.name for e in bass] == ["C3"] * 16 + ["A3"] * 4
+
+
+def test_a_divisi_under_a_soprano_keeps_three_lines():
+    """Three pitches at once, often enough, is three singers: S, A1 and A2."""
+    score = Score(parts=[_part("P1", "Voice")])
+    for i in range(12):
+        score.events.append(_at("P1", 1, "C5", i, 1 + i // 4))
+        score.events.append(_at("P1", 2, "E4", i, 1 + i // 4))
+        if i % 3 == 0:
+            score.events.append(_at("P1", 2, "C4", i, 1 + i // 4))
+    assign_voices(score)
+    assert len(score.voices) == 3

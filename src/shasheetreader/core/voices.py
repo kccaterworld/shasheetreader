@@ -10,6 +10,9 @@ Measured on the 37 Audiveris outputs in the eval runs, three things drive the ru
    lines only when chords are a real share of it: mostly chords means two singers sharing stems
    (closed SATB), some chords means divisi (S1/S2). Outside the chords both lines carry the
    unison note, as spec §7 requires. A handful of chords stays as chords, with a warning.
+   Scans and closed-score editions mix the two notations on one staff: chords where the
+   singers' rhythms agree, a voice each where they part. When three pitches rarely sound at
+   once there, the staff is two singers, read measure by measure, not each voice split apart.
 3. Mutopia and many editions label every staff "Voice". With four lines over vocal parts that
    have no singer names, the lines are named Soprano, Alto, Tenor, Bass from the top down.
 
@@ -48,8 +51,11 @@ def assign_voices(score: Score) -> None:
             continue
         main, absorbed = _absorb_artifacts(events)
         lines = []
-        for voice_id in main:
-            lines.extend(_split_chords(voice_id, [e for e in events if e.voice_id == voice_id]))
+        if _two_singers(part, main, events):
+            lines = _two_singer_lines(main, events)
+        else:
+            for voice_id in main:
+                lines.extend(_split_chords(voice_id, [e for e in events if e.voice_id == voice_id]))
         # Highest first, so names and numbering follow the score from the top down.
         lines.sort(key=lambda line: -line.median)
         for line in lines:
@@ -167,6 +173,77 @@ def _split_chords(voice_id: str, events: list[Event]) -> list[_Line]:
     return [
         _Line(f"{voice_id}:1", voice_id, upper, method, confidence, [note], role="upper"),
         _Line(f"{voice_id}:2", voice_id, lower, method, confidence, [note], role="lower"),
+    ]
+
+
+def _two_singers(part: Part, main: list[str], events: list[Event]) -> bool:
+    """A staff of two singers that the engine wrote partly as chords, partly as two voices.
+
+    Closed-score editions share stems where the two singers' rhythms agree and give each a
+    voice where they part; the engine's voices follow the notation, so splitting each voice's
+    chords on its own makes three or four lines of two singers. The staff holds two singers
+    when three pitches rarely sound at once. (A real divisi under a soprano sounds three.)
+    """
+    if len(main) < 2 or len(part.staff_ids) != 1:
+        return False
+    by_voice: dict[str, dict[Fraction, set[int]]] = defaultdict(lambda: defaultdict(set))
+    for e in events:
+        by_voice[e.voice_id][e.onset].add(e.pitch.midi)
+    chordy = any(
+        (chords := sum(1 for ps in by_voice[v].values() if len(ps) > 1)) >= DIVISI_MIN_CHORDS
+        and chords >= DIVISI_MIN_SHARE * len(by_voice[v])
+        for v in main
+    )
+    if not chordy:
+        return False
+    onsets = sorted({e.onset for e in events})
+    thick = sum(
+        1 for t in onsets if len({e.pitch.midi for e in events if e.onset <= t < e.end}) >= 3
+    )
+    return thick < DIVISI_MIN_SHARE * len(onsets)
+
+
+def _two_singer_lines(main: list[str], events: list[Event]) -> list[_Line]:
+    """Upper and lower singer of a two-singer staff, read measure by measure.
+
+    Where one voice carries the measure, its chords are both singers (top and bottom note) and
+    its single notes are sung by both. Where several voices share it, the highest is the upper
+    singer and the lowest the lower; one in between joins the nearer.
+    """
+    base = main[0]
+    by_measure: dict[int, dict[str, list[Event]]] = defaultdict(lambda: defaultdict(list))
+    for e in events:
+        by_measure[e.measure][e.voice_id].append(e)
+    upper: list[Event] = []
+    lower: list[Event] = []
+
+    def onset_groups(evs: list[Event]) -> list[list[Event]]:
+        groups: dict[Fraction, list[Event]] = defaultdict(list)
+        for e in evs:
+            groups[e.onset].append(e)
+        return [sorted(g, key=lambda e: -e.pitch.midi) for _, g in sorted(groups.items())]
+
+    for measure in sorted(by_measure):
+        voices = by_measure[measure]
+        present = [v for v in main if voices.get(v)]
+        if len(present) == 1:
+            for group in onset_groups(voices[present[0]]):
+                upper.append(replace(group[0], voice_id=f"{base}:1"))
+                lower.append(replace(group[-1], voice_id=f"{base}:2"))
+            continue
+        mean = {v: statistics.mean(e.pitch.midi for e in voices[v]) for v in present}
+        high, low = max(present, key=mean.get), min(present, key=mean.get)
+        for v in present:
+            to_upper = v == high or (v != low and mean[high] - mean[v] < mean[v] - mean[low])
+            for group in onset_groups(voices[v]):
+                if to_upper:
+                    upper.append(replace(group[0], voice_id=f"{base}:1"))
+                else:
+                    lower.append(replace(group[-1], voice_id=f"{base}:2"))
+    note = f"voices {', '.join(main)} and their chords read as two singers, measure by measure"
+    return [
+        _Line(f"{base}:1", base, upper, "two-singer staff", 0.75, [note], role="upper"),
+        _Line(f"{base}:2", base, lower, "two-singer staff", 0.75, [note], role="lower"),
     ]
 
 
