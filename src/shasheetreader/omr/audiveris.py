@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -33,6 +34,7 @@ from shasheetreader.omr.base import (
     Progress,
     WarningKind,
 )
+from shasheetreader.omr.dewarp import render_gray, straighten_page
 
 # Measured on the Mutopia corpus: 400 DPI is needed to see small dots and clef parts.
 PDF_RESOLUTION = "org.audiveris.omr.image.ImageLoading.pdfResolution"
@@ -63,21 +65,58 @@ def fit_scale(page_sq_in: float, dpi: int) -> float:
     return min(1.0, (MAX_SHEET_PIXELS * PIXEL_HEADROOM / (page_sq_in * dpi**2)) ** 0.5)
 
 
-def fit_pages(pdf: Path, dest: Path, dpi: int) -> int:
-    """Write pdf to dest with each page too large to render at dpi shrunk to fit; the other
-    pages are copied untouched. Returns how many pages were shrunk."""
-    shrunk = 0
+@dataclass
+class Prepared:
+    """What prepare_pages changed: 1-based page numbers."""
+
+    shrunk: list[int] = field(default_factory=list)
+    straightened: list[int] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.shrunk or self.straightened)
+
+
+def prepare_pages(
+    pdf: Path,
+    dest: Path,
+    dpi: int,
+    scanned: list[int],
+    cancelled: Callable[[], bool] = lambda: False,
+) -> Prepared:
+    """Write pdf to dest as Audiveris should read it, and say what changed.
+
+    A page too large to render at dpi is shrunk to fit. A scanned page whose staves bend, or
+    whose barlines slant, is replaced by a straightened image of it, at the size Audiveris would
+    render it (a little wider if squaring it up needed the room). Other pages are copied
+    untouched.
+    """
+    done = Prepared()
     with pymupdf.open(pdf) as src, pymupdf.open() as out:
-        for number, page in enumerate(src):
+        for number, page in enumerate(src, start=1):
+            if cancelled():
+                raise OmrCancelledError("cancelled while preparing pages")
             scale = fit_scale(page.rect.width * page.rect.height / 72**2, dpi)
+            size = pymupdf.Rect(0, 0, page.rect.width * scale, page.rect.height * scale)
+            if number in scanned:
+                image = render_gray(page, dpi * scale / 72)
+                straight, warp = straighten_page(image)
+                if warp.changed:
+                    h, w = straight.shape
+                    pix = pymupdf.Pixmap(pymupdf.csGRAY, w, h, straight.tobytes(), 0)
+                    # Exactly one image pixel per rendered pixel at dpi.
+                    new = out.new_page(width=w * 72 / dpi, height=h * 72 / dpi)
+                    new.insert_image(new.rect, pixmap=pix)
+                    done.straightened.append(number)
+                    continue
             if scale >= 1:
-                out.insert_pdf(src, from_page=number, to_page=number)
+                out.insert_pdf(src, from_page=number - 1, to_page=number - 1)
                 continue
-            fitted = out.new_page(width=page.rect.width * scale, height=page.rect.height * scale)
-            fitted.show_pdf_page(fitted.rect, src, number)
-            shrunk += 1
-        out.save(dest)
-    return shrunk
+            fitted = out.new_page(width=size.width, height=size.height)
+            fitted.show_pdf_page(fitted.rect, src, number - 1)
+            done.shrunk.append(number)
+        if done:
+            out.save(dest, deflate=True)  # straightened pages are raw pixels otherwise
+    return done
 
 
 def heap_from_env() -> int | None:
@@ -267,7 +306,7 @@ class AudiverisBackend:
             raise OmrNotInstalledError("Audiveris not found (set AUDIVERIS_BIN)")
         workdir.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
-        source, notes = self._fitted(pdf, info, workdir)
+        source, notes = self._prepared(pdf, info, workdir, progress)
         constants = self.constants
         ranges = page_batches(info.pages, self.batch_pages)
         out = workdir / f"{pdf.stem}.corrected.musicxml"
@@ -383,21 +422,32 @@ class AudiverisBackend:
             warnings=warnings,
         )
 
-    def _fitted(self, pdf: Path, info: PdfInfo, workdir: Path) -> tuple[Path, list[OmrWarning]]:
-        """The PDF to read: pdf itself, or a copy with its oversized pages shrunk to fit. The
-        copy keeps pdf's name, so Audiveris names its output files the same either way."""
+    def _prepared(
+        self, pdf: Path, info: PdfInfo, workdir: Path, progress: Progress | None
+    ) -> tuple[Path, list[OmrWarning]]:
+        """The PDF to read: pdf itself, or a copy with oversized pages shrunk to fit and warped
+        scans straightened. The copy keeps pdf's name, so Audiveris names its output files the
+        same either way."""
         dpi = int(self.constants.get(PDF_RESOLUTION, 300))
-        if fit_scale(info.largest_page_sq_in, dpi) >= 1:
+        if fit_scale(info.largest_page_sq_in, dpi) >= 1 and not info.scanned_pages:
             return pdf, []
-        folder = workdir / "fitted"
+        folder = workdir / "prepared"
         folder.mkdir(exist_ok=True)
         source = folder / pdf.name
-        shrunk = fit_pages(pdf, source, dpi)
-        note = (
-            f"{shrunk} of {info.pages} pages (up to {info.largest_page_sq_in:.0f} sq in) shrunk "
-            f"to fit the engine's {MAX_SHEET_PIXELS // 10**6} MP limit at {dpi} DPI"
-        )
-        return source, [OmrWarning(WarningKind.ENGINE_WARNING, note)]
+        cancelled = progress.cancelled if progress else lambda: False
+        done = prepare_pages(pdf, source, dpi, info.scanned_pages, cancelled)
+        notes = []
+        if done.shrunk:
+            notes.append(
+                f"{len(done.shrunk)} of {info.pages} pages (up to "
+                f"{info.largest_page_sq_in:.0f} sq in) shrunk to fit the engine's "
+                f"{MAX_SHEET_PIXELS // 10**6} MP limit at {dpi} DPI"
+            )
+        if done.straightened:
+            pages = ", ".join(map(str, done.straightened))
+            notes.append(f"bent or slanted page(s) {pages} straightened")
+        warnings = [OmrWarning(WarningKind.ENGINE_WARNING, n) for n in notes]
+        return (source if done else pdf), warnings
 
     def _run(
         self, cmd: list[str], workdir: Path, log: Path, timeout_s: float, pages: _Pages
