@@ -289,9 +289,13 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
                 names.append(words[siblings.index(singer)])
             else:
                 names.append(f"{base} {siblings.index(singer) + 1}")
-        if generic:  # e.g. three lines on staves called "Voice": number them top-down
-            names = [f"Voice {i}" for i in range(1, len(singers) + 1)]
     closed = [] if generic and len(singers) == 4 else _closed_satb(singers)
+    if generic and len(singers) != 4:
+        # E.g. three lines on staves called "Voice": number them top-down, leaving out those
+        # named as closed SATB below. A solo staff above them is then just "Voice".
+        rest = [i for i in range(len(singers)) if not any(at <= i < at + 4 for at in closed)]
+        for n, i in enumerate(rest, 1):
+            names[i] = "Voice" if len(rest) == 1 else f"Voice {n}"
     for at in closed:
         names[at : at + 4] = SATB
 

@@ -133,6 +133,16 @@ def test_closed_satb_under_a_descant_becomes_satb():
     assert names(score) == ["Descant", "Soprano", "Alto", "Tenor", "Bass"]
 
 
+def test_an_unlabelled_solo_over_closed_satb_is_just_voice():
+    """No staff has a label: the solo over the choir's two staves needs no number."""
+    score = Score(parts=[_part("P1", "Voice"), _part("P2", "Voice"), _part("P3", "Voice")])
+    score.events += _line("P1", 1, "A4")
+    score.events += _line("P2", 1, "C5") + _line("P2", 2, "E4")
+    score.events += _line("P3", 1, "G3") + _line("P3", 2, "C3")
+    assign_voices(score)
+    assert names(score) == ["Voice", "Soprano", "Alto", "Tenor", "Bass"]
+
+
 def test_divided_sections_keep_their_names():
     """SSAA and TTBB on two staves are not closed SATB: their names or pitches say so."""
     ssaa = Score(parts=[_part("P1", "Soprano"), _part("P2", "Alto")])
