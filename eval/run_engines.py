@@ -12,6 +12,7 @@ Layout written to <out>/<engine>/<score>/:
 
 Usage: uv run --group eval python eval/run_engines.py [--corpus DIR] [--split dev]
                                                       [--constant KEY=VALUE] [--out DIR] [--mem 2G]
+                                                      [--match GLOB] [--timeout SECONDS]
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from shasheetreader.omr.base import OmrError
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def run_audiveris(pdf: Path, out: Path, mem: str, constants: list[str]) -> dict:
+def run_audiveris(pdf: Path, out: Path, mem: str, constants: list[str], timeout_s: float) -> dict:
     timing = out / "time.txt"
     prefix = [
         "systemd-run", "--user", "--scope", "--quiet",
@@ -39,7 +40,7 @@ def run_audiveris(pdf: Path, out: Path, mem: str, constants: list[str]) -> dict:
         "/usr/bin/time", "-f", "%e %M", "-o", str(timing),
     ]  # fmt: skip
     settings = dict(DEFAULT_CONSTANTS) | dict(c.split("=", 1) for c in constants)
-    backend = AudiverisBackend(constants=settings, command_prefix=prefix, timeout_s=3600)
+    backend = AudiverisBackend(constants=settings, command_prefix=prefix, timeout_s=timeout_s)
     start = time.monotonic()
     res: dict = {"constants": [f"{k}={v}" for k, v in settings.items()]}
     try:
@@ -118,11 +119,19 @@ def main() -> None:
                     help="extra Audiveris -constant (repeatable)")  # fmt: skip
     ap.add_argument("--split", choices=["dev", "test", "out_of_scope"],
                     help="only PDFs in this corpus split")  # fmt: skip
+    ap.add_argument("--match", action="append", default=[], metavar="GLOB",
+                    help="only PDFs whose path in the corpus matches (repeatable)")  # fmt: skip
+    ap.add_argument("--timeout", type=float, default=3600, help="seconds per PDF, all batches")
     args = ap.parse_args()
     # Engines run with cwd set to their output folder, so every path must be absolute.
     corpus, run_dir = args.corpus.resolve(), args.out.resolve()
 
-    pdfs = sorted(p for p in corpus.rglob("*.pdf") if not args.split or split_of(p) == args.split)
+    pdfs = sorted(
+        p
+        for p in corpus.rglob("*.pdf")
+        if (not args.split or split_of(p) == args.split)
+        and (not args.match or any(p.relative_to(corpus).match(g) for g in args.match))
+    )
     print(f"{len(pdfs)} PDFs -> {run_dir}")
     failures = 0
     for engine in args.engines:
@@ -131,7 +140,7 @@ def main() -> None:
             name = "-".join(pdf.relative_to(corpus).with_suffix("").parts[-3:])
             out = run_dir / engine / name
             out.mkdir(parents=True, exist_ok=True)
-            res = ENGINES[engine](pdf, out, args.mem, args.constant)
+            res = ENGINES[engine](pdf, out, args.mem, args.constant, args.timeout)
             gt = ground_truth_for(pdf)
             res.update(pdf=str(pdf), ground_truth=str(gt) if gt else None,
                        pages=pymupdf.open(pdf).page_count)  # fmt: skip
