@@ -179,7 +179,9 @@ What it took, measured on the 37 Audiveris outputs rather than assumed:
   that line, Brahms's *In stiller Nacht* (1709), really does divide: the true MIDI has five
   notes sounding at every one of those onsets, the basses splitting in octaves. It is exported
   as Soprano, Alto 1, Alto 2, Tenor, Bass 1, Bass 2. Because spec §7 copies unison passages into
-  both divisi lines, the pooled eval counts each such note once.
+  both divisi lines, the pooled eval counts each such note once. (Since 2026-12-23 the altos
+  are one line: their staff rarely sounds three pitches at once, so it holds two singers. See
+  "Real scans" below.)
 - **Names.** Mutopia labels every staff "Voice"; four singers over generic staves are named
   Soprano, Alto, Tenor, Bass top-down, and names are kept unique since they become file names.
 - **Tempo.** No piece had a metronome mark that survived OMR; the words were German as often as
@@ -345,7 +347,8 @@ Failures and flags, by cause:
   rockin-around-the-christmas-tree's SATB staves are OCR'd as Alto, Bass and Voice, which gives 9
   lines and 20 of 108 bad measures. cant-sleep's divisi labels are OCR'd some 30 ways ("S l",
   "S ll", "SI]", "A II"), so most staves are not recognized as singers and the singers get only a
-  few notes per page: the next thing to fix for screenshot PDFs.
+  few notes per page: the next thing to fix for screenshot PDFs. (Both fixed since: see "Real
+  scans" below.)
 - **61 pages exceeded 3 GB (last-christmas). Fixed.** Two causes. Audiveris's launcher allows
   an 8 GB Java heap, so the heap grows lazily and a capped process is killed instead of
   collecting garbage; starting the bundled Java with a 1.5 GB heap cut a 27-page score from 2.5 to
@@ -356,7 +359,8 @@ Failures and flags, by cause:
   measures don't add up (12%, against 1-2% for the other typeset pieces).
 - **can-you-feel-the-love-tonight** (300 DPI scan, 70 s/page): parts are labelled only "Voice",
   so naming falls back to "Voice 1 1" and so on, split into 11 lines; a third of the measures
-  don't add up. The worst read of the set.
+  don't add up. The worst read of the set. (Now Soprano, Alto, Tenor, Bass, plus four lines
+  from its solo staff: see "Real scans" below.)
 - **i-want-it-that-way** (277 DPI scan): part collation failed, so only 16 measures and a handful
   of notes survived for most singers. **Fixed:** Audiveris had split the song into 6 movements
   and we used only the first, collated against the systems of all six. Each movement is now
@@ -370,6 +374,104 @@ Failures and flags, by cause:
 
 Speed: 20 s/page over the pieces that finished (typeset pages are lighter than Mutopia's), peak
 2.5 GB on a 27-page book.
+
+## Real scans: bent and slanted pages, lost labels (runs `real-dewarp`, `real-straighten`, 2026-12-23)
+
+Four of the nine page-image PDFs are phone photos or book scans whose pages are not flat. On the
+others (screenshots, flatbed scans) the staves bend by 0.07 interlines or less and strokes lean
+1 degree or less.
+
+| piece | bend, interlines | lean of barlines, degrees |
+| --- | --- | --- |
+| i-want-it-that-way | 0.9–3.0 | up to 4.8 |
+| rockin-around-the-christmas-tree | 0.6–1.7 | under 1 |
+| my-girl | 0.3 | under 1 |
+| can-you-feel-the-love-tonight | 0.2 | about 1 |
+
+**Bent pages lose staves and systems.** Audiveris corrects one skew angle per page. Where staff
+lines curve, or tilt by different amounts down the page, it loses staves near the bent edge and
+splits systems into single staves: i-want found 120 of its 150 staves, and Rockin' lost the top
+staff of page 2 and broke page 3 into single staves. `omr/dewarp.py` now traces every staff on
+a scanned page (a five-line comb in narrow strips, centred to a fraction of a pixel, chained
+across the page) and shifts each pixel column up or down until all staves are straight and
+parallel. The page's overall rotation is kept: levelling the staves by shifting columns turns a
+rotation into a shear, and the leaning barlines and brackets then broke systems apart (i-want
+pages 10 and 12 split into 8 and 6 systems in a first try). A pass is kept only if the page
+measures straighter after it. Only pages bent by 0.4 interlines or more are touched: at 0.2-0.3
+(can-you-feel, my-girl) straightening found the same staves and systems, and my-girl lost a
+measure.
+
+**Slanted pages split systems.** A page photographed at an angle is also slanted: its barlines
+and stems are not square to the staff lines, and by more on one side of the page than the other.
+Audiveris finds a system by the bar or bracket that joins its staves at the left; on i-want, the
+pages whose strokes leaned 3.6-4.8 degrees from square (3, 10, 12) came apart into single staves,
+and once those were fixed, page 9 at 2.1 degrees did too. Page 4, at about 1.8 degrees, kept its
+systems as it was but lost one when squared. The lean is now measured in five vertical strips (the
+lean that lines the ink up into the sharpest columns, refined between candidates) and fitted as a
+line across the page, since a photo taken at an angle leans more on one side; past 2 degrees, each
+pixel row is shifted sideways until the strokes stand square to the staves, keeping the rotation.
+The page is widened by up to 8% when squaring would push the music off its edge (i-want page 7 is
+photographed that tight). Of the real PDFs, only i-want's pages lean that far; the rest stay at 1
+degree or less.
+
+Results, before (run `real-2`) and after (run `real-straighten`), both post-processed with
+today's code:
+
+| piece | staves / systems found | measures | bad measures | singers (notes) |
+| --- | --- | --- | --- | --- |
+| i-want-it-that-way | 120 / 43 → 150 / 26 (the score has 150 / 25; page 7 still splits once) | 90 → 59 | 128 of 1056 (12%) → 41 of 456 (9%) | Soprano 1, Soprano 2, Alto, Tenor, Baritone 1, Baritone 2 → Soprano (223), Alto (224), Tenor (184), Baritone (210), and four short "Voice" lines (28-33) |
+| rockin-around-the-christmas-tree | 39 / 20 → 40 / 19 (all of them) | 56 → 53 (the score has 54) | 42 of 270 (16%) → 13 of 153 (8%) | the descant as two lines of 50, Soprano, Alto, Tenor, Bass → the descant as one line of 10, Soprano (163), Alto (164), Tenor (215), Bass (238) |
+| my-girl, can-you-feel-the-love-tonight | not straightened (bent 0.2-0.3, leaning 1 degree or less): unchanged | | | |
+
+Straightening costs about 3 s per page it changes (43 s for i-want's 13 pages, 15 s for Rockin's
+5); a page that needs none is checked in under 1 s. Per page, i-want now takes 34 s against 27 s,
+and Rockin' 49 s against 42 s.
+
+**Everything after OMR, on all twenty choir PDFs.** Read with today's code on the unchanged
+`real-2` OMR, 16 of 20 now give plausible singers, against 12 at the start of the day. The
+fixes, each checked on every eval output (Mutopia typeset outputs are unchanged by all of them):
+
+- *Unnamed staves are placed by where they sit.* A system that lost a staff, or one whose labels
+  OCR did not read, was mapped top-down, so a missing staff shifted every part below it. Parts
+  are now placed by their spacing on the page (a missing staff leaves a gap about twice the
+  usual) and clef; movements with no labels are joined by clef. Rockin's two-staff systems no
+  longer go to the descant and treble.
+- *Measures that share a number.* Audiveris sometimes numbers the first two measures of a page
+  alike; collation used to give up ("duplicate measure numbers"). cant-sleep went from 30 parts
+  and 245 bad measures of 1949 to 7 parts and 29 of 455.
+- *OCR'd section labels.* cant-sleep's "S I", "A II" come back as "Sl", "SI]", "All"; they are
+  read as Soprano 1, Soprano 2, Alto 2.
+- *Names from any labelled staff.* When the widest system is one Audiveris read no labels on
+  (i-want, after straightening, where it also missed a piano brace), parts took its default
+  name, "Voice"; they now take a label read on any system. Movement joins no longer match parts
+  by that default name, and a piano part whose `<staves>` Audiveris left out joins the piano.
+- *Classification.* A label repeated as its abbreviation ("T", "T") is still a section label
+  (last-christmas's later batches lost six singers to this); a staff with lyrics between two
+  labelled singers is a singer (can-you-feel's "Soprano / Alto", read as "mm"); staves called
+  only "Voice", Audiveris's name for an unlabelled staff, do not make a lyric-bearing staff
+  accompaniment (the degraded scan of hymn 630 got its tenors and basses back); "Lead" is a
+  singer. A "Voice" staff without lyrics below named singers is accompaniment: a piano staff
+  whose brace was missed.
+- *Two singers on a staff, written two ways.* Closed-score editions share stems where the
+  singers' rhythms agree and give each a voice where they part. Splitting each engine voice's
+  chords on its own made three or four lines of two singers (Rockin's tenor/bass staff: Bass 1,
+  2a, 2b and 3). When three pitches rarely sound at once on such a staff (under 10% of onsets),
+  it is read as two singers, measure by measure. Rockin' now gives Voice (its descant), Soprano,
+  Alto, Tenor, Bass. On the degraded Mutopia scans six hymns lose a spurious Alto 1/2 or
+  Bass 1/2 split, and exported-MIDI F1 does not drop (dev-scan-medium 0.834 -> 0.835,
+  test-scan-medium 0.593 -> 0.595).
+- *Closed-score naming.* Two adjacent staves of two singers each, women over men by pitch, are
+  named Soprano, Alto, Tenor, Bass even when OCR kept only "Alto" and "Bass" of their labels.
+
+Still open:
+
+- can-you-feel-the-love-tonight's solo staff comes out as four lines (Voice 1a, 1b, 2a, 2b)
+  instead of one, and 23% of its measures do not add up.
+- i-want's four short "Voice" lines (28-33 notes each): on page 2 Audiveris missed the piano's
+  brace and read its two staves as two more parts, and the second movement, which has no labels,
+  is joined onto those parts too.
+- last-christmas splits its Solo and has 12% bad measures; white-winter-hymnal's body-percussion
+  staves are labelled with singers' names.
 
 ## Training Audiveris's classifier (2026-10-18)
 
