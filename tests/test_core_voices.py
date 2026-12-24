@@ -169,6 +169,19 @@ def test_a_staff_written_as_chords_and_as_two_voices_is_two_singers():
     assert [e.pitch.name for e in bass] == ["C3"] * 16 + ["A3"] * 4
 
 
+def test_notes_misread_as_too_long_do_not_make_a_divisi():
+    """Three pitches sound at once where a long note overlaps, but no three start together."""
+    score = Score(parts=[_part("P1", "Tenor/Bass")])
+    for i in range(8):
+        score.events += [_at("P1", 1, "E4", i, 1 + i // 4), _at("P1", 1, "C3", i, 1 + i // 4)]
+    for i in range(8, 16):
+        score.events += [_at("P1", 1, "G3", i, 1 + i // 4), _at("P1", 2, "C3", i, 1 + i // 4)]
+    for start in (Fraction(1, 2), Fraction(9, 2)):  # misread: held over the next three chords
+        score.events.append(replace(_at("P1", 2, "D3", start, 1), duration=Fraction(3)))
+    assign_voices(score)
+    assert names(score) == ["Tenor", "Bass"]
+
+
 def test_a_divisi_under_a_soprano_keeps_three_lines():
     """Three pitches at once, often enough, is three singers: S, A1 and A2."""
     score = Score(parts=[_part("P1", "Voice")])

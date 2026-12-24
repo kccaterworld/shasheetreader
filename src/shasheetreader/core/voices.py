@@ -11,8 +11,9 @@ Measured on the 37 Audiveris outputs in the eval runs, three things drive the ru
    (closed SATB), some chords means divisi (S1/S2). Outside the chords both lines carry the
    unison note, as spec §7 requires. A handful of chords stays as chords, with a warning.
    Scans and closed-score editions mix the two notations on one staff: chords where the
-   singers' rhythms agree, a voice each where they part. When three pitches rarely sound at
-   once there, the staff is two singers, read measure by measure, not each voice split apart.
+   singers' rhythms agree, a voice each where they part. When three pitches rarely start
+   together there, the staff is two singers, read measure by measure, not each voice split
+   apart.
 3. Mutopia and many editions label every staff "Voice". With four lines over vocal parts that
    have no singer names, the lines are named Soprano, Alto, Tenor, Bass from the top down.
 
@@ -182,7 +183,9 @@ def _two_singers(part: Part, main: list[str], events: list[Event]) -> bool:
     Closed-score editions share stems where the two singers' rhythms agree and give each a
     voice where they part; the engine's voices follow the notation, so splitting each voice's
     chords on its own makes three or four lines of two singers. The staff holds two singers
-    when three pitches rarely sound at once. (A real divisi under a soprano sounds three.)
+    when three pitches rarely start together. (A real divisi under a soprano starts three.)
+    Three that merely sound together say little: on a scan, a note misread as too long
+    overlaps the next ones, and pure two-singer hymns read that way at up to 17% of onsets.
     """
     if len(main) < 2 or len(part.staff_ids) != 1:
         return False
@@ -196,11 +199,11 @@ def _two_singers(part: Part, main: list[str], events: list[Event]) -> bool:
     )
     if not chordy:
         return False
-    onsets = sorted({e.onset for e in events})
-    thick = sum(
-        1 for t in onsets if len({e.pitch.midi for e in events if e.onset <= t < e.end}) >= 3
-    )
-    return thick < DIVISI_MIN_SHARE * len(onsets)
+    starting: dict[Fraction, set[int]] = defaultdict(set)
+    for e in events:
+        starting[e.onset].add(e.pitch.midi)
+    thick = sum(1 for pitches in starting.values() if len(pitches) >= 3)
+    return thick < DIVISI_MIN_SHARE * len(starting)
 
 
 def _two_singer_lines(main: list[str], events: list[Event]) -> list[_Line]:
