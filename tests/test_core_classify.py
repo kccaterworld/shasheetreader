@@ -102,6 +102,26 @@ def test_section_labels_are_spelt_out_one_way():
     assert not any("name read as" in e for e in s.parts[2].evidence)
 
 
+def test_a_descant_over_named_singers_sings_but_a_descant_recorder_does_not():
+    s = _score(
+        _part("P1", "Descant", lyric="a"),
+        _part("P2", "Soprano", lyric="b"),
+        _part("P3", "Alto", lyric="c"),
+        _part("P4", "Descant Recorder"),
+    )
+    classify(s)
+    assert [p.kind for p in s.parts] == [PartKind.VOCAL] * 3 + [PartKind.ACCOMPANIMENT]
+
+
+def test_a_singer_labelled_only_in_digits_is_a_voice():
+    """OCR read a smudged "S1" as "81": a singer, by its lyrics among the others, but no name."""
+    s = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "81", lyric="b"),
+               _part("P3", "Alto", lyric="c"))  # fmt: skip
+    classify(s)
+    assert s.parts[1].kind is PartKind.VOCAL and s.parts[1].name == "Voice"
+    assert "name read as '81'" in s.parts[1].evidence
+
+
 def test_lyrics_beside_named_singers_do_not_make_an_instrument_vocal():
     """Audiveris sometimes glues a lyric onto an accompaniment staff; the labels should win."""
     s = _score(

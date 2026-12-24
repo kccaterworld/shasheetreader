@@ -259,6 +259,9 @@ def _singers(lines: list[tuple[Part, _Line]]) -> list[list[tuple[Part, _Line]]]:
     return list(groups.values())
 
 
+_SECTION_NUMBER = re.compile(r"(Soprano|Mezzo|Alto|Tenor|Baritone|Bass) ([12])")
+
+
 def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]) -> None:
     """Name every line, guaranteeing unique names (they become MIDI file names).
 
@@ -298,12 +301,21 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
         for n, i in enumerate(rest, 1):
             names[i] = "Voice" if len(rest) == 1 else f"Voice {n}"
 
+    taken = set(names) | {p.name.strip() for p in vocal}
     for singer, name in zip(singers, _unique(names), strict=True):
         if len(singer) == 1:
             singer[0][1].voice.name = name
             continue
+        # A staff labelled "Soprano I" over "Soprano II" is read as one of them: with no other
+        # staff for the other number, its two lines are both.
+        both = _SECTION_NUMBER.fullmatch(name)
+        if both and f"{both.group(1)} {3 - int(both.group(2))}" in taken:
+            both = None
         for rank, (_, line) in enumerate(sorted(singer, key=lambda pl: -pl[1].median), 1):
             # "Alto" splits into "Alto 1" and "Alto 2"; a numbered "Voice 3" into "Voice 3a/3b".
+            if both:
+                line.voice.name, line.voice.divisi_of = f"{both.group(1)} {rank}", both.group(1)
+                continue
             line.voice.name = f"{name}{chr(96 + rank)}" if name[-1:].isdigit() else f"{name} {rank}"
             line.voice.divisi_of = name
     # Closed SATB: each staff's lines, high to low, are Soprano and Alto, Tenor and Bass, whether

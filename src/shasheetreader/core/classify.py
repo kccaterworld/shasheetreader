@@ -22,10 +22,10 @@ VOCAL_WORDS = {
     "tenor", "ten", "tenore", "tenors", "tenori", "tenöre",
     "bass", "basso", "bassi", "basses", "baritone", "bar",
     "choir", "chor", "chorus", "coro", "voice", "voices", "vox", "cantus",
-    "solo", "solist", "soli", "lead",
+    "solo", "solist", "soli", "lead", "descant",
 }  # fmt: skip
-# Words for a soloist that an instrument can have too ("Violin Solo", "Lead Guitar").
-WEAK_VOCAL_WORDS = {"solo", "solist", "soli", "lead"}
+# Words for a singer that an instrument can have too ("Violin Solo", "Descant Recorder").
+WEAK_VOCAL_WORDS = {"solo", "solist", "soli", "lead", "descant"}
 # Short, ambiguous labels: valid only when they are the whole name, not inside "Trumpet in B".
 VOCAL_INITIALS = {"s", "a", "t", "b"}
 INSTRUMENT_WORDS = {
@@ -39,7 +39,7 @@ INSTRUMENT_WORDS = {
     "bassoon", "fagott", "fagotto", "fagotti",
     "horn", "corno", "corni", "trompet", "tromba", "trombe", "trumpet", "trombone",
     "tromboni", "trombones", "tuba", "percussion", "timpani", "drums", "harpa", "harp",
-    "guitar", "guitars", "gtr", "keyboard", "keyboards", "synth",
+    "guitar", "guitars", "gtr", "keyboard", "keyboards", "synth", "recorder", "recorders",
 }  # fmt: skip
 # What Audiveris names a part it read no label for: no evidence of a singer on its own.
 _ENGINE_DEFAULT = {"voice", "voices"}
@@ -147,6 +147,13 @@ def classify(score: Score) -> None:
                 part.kind = PartKind.ACCOMPANIMENT
                 part.confidence = 0.55
                 part.evidence.append("only the engine's default name and no lyrics, beside singers")
+
+    for part in score.vocal_parts():
+        if re.fullmatch(r"[\W\d_]*\d[\W\d_]*", part.name.strip()):
+            # Digits and no letter ("81" for a smudged "S1") are OCR noise, not a label: the
+            # singer is named as Audiveris names a staff it read no label for.
+            part.evidence.append(f"name read as '{part.name}'")
+            part.name = "Voice"
 
     if not score.vocal_parts() and score.parts:
         # Spec §6 fallback is for staves that could not be classified. A part named after an

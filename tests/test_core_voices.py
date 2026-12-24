@@ -163,6 +163,37 @@ def test_a_treble_staff_over_a_bass_staff_is_closed_satb():
     assert "Soprano" not in names(score)
 
 
+def test_a_staff_read_by_one_of_its_two_labels_names_both():
+    """ "Soprano I" over "Soprano II" beside one staff: OCR keeps one line of the label. With
+    no staff of its own for Soprano 1, the staff's two lines are Soprano 1 and 2."""
+    score = Score(parts=[_part("P1", "Soprano 2"), _part("P2", "Alto 1")])
+    score.events += _line("P1", 1, "C5", n=10) + [
+        _note("P1", 1, "A4", onset=i) for i in (0, 2, 4, 6)
+    ]
+    score.events += _line("P2", 1, "F4", n=10) + [
+        _note("P2", 1, "D4", onset=i) for i in (0, 2, 4, 6)
+    ]
+    assign_voices(score)
+    assert names(score) == ["Soprano 1", "Soprano 2", "Alto 1", "Alto 2"]
+
+    divided = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Soprano 2")])
+    divided.events += _line("P1", 1, "C5")
+    divided.events += _line("P2", 1, "A4", n=10) + [
+        _note("P2", 1, "F4", onset=i) for i in (0, 2, 4, 6)
+    ]
+    assign_voices(divided)
+    assert names(divided) == ["Soprano 1", "Soprano 2a", "Soprano 2b"]
+
+    # Soprano 2 is two singers of its own staff: Soprano 1's divisi is still 1a and 1b.
+    beside = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Soprano 2")])
+    beside.events += _line("P1", 1, "C5", n=10) + [
+        _note("P1", 1, "A4", onset=i) for i in (0, 2, 4, 6)
+    ]
+    beside.events += _line("P2", 1, "G4") + _line("P2", 2, "E4")
+    assign_voices(beside)
+    assert names(beside)[:2] == ["Soprano 1a", "Soprano 1b"]
+
+
 def test_divided_sections_keep_their_names():
     """SSAA and TTBB on two staves are not closed SATB: their names or pitches say so."""
     ssaa = Score(parts=[_part("P1", "Soprano"), _part("P2", "Alto")])
