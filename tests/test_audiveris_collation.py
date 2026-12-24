@@ -4,6 +4,7 @@ from dataclasses import replace
 from xml.etree import ElementTree as ET
 
 import numpy as np
+import pymupdf
 import pytest
 from PIL import Image
 
@@ -334,23 +335,44 @@ def test_merge_does_not_take_a_stray_letter_for_a_label():
 IL = 20  # interline of the drawn pages, pixels
 
 
-def _book(tmp_path, systems, joined):
+def _book(tmp_path, systems, joined, ocr=None, printed=None):
     """An .omr of one page: systems are lists of (logical id, staff top y, clef); joined says
-    which neighbouring systems a barline runs between. Every system has two measures."""
+    which neighbouring systems a barline runs between. Every system has two measures.
+
+    ocr names parts as Audiveris read them, by (system, logical id); printed gives each
+    system's labels as the page's PDF prints them, one per part (None: no label).
+    """
+    height = max(top for system in systems for _, top, _ in system) + 200
     book = ET.Element("book")
-    sheet = ET.SubElement(ET.SubElement(book, "sheet", number="1"), "page", id="1")
+    book_sheet = ET.SubElement(book, "sheet", number="1")
+    if printed is not None:
+        pdf = tmp_path / "score.pdf"
+        doc = pymupdf.open()
+        page = doc.new_page(width=800, height=height)  # one point per sheet pixel
+        for system, labels in zip(systems, printed, strict=True):
+            for (_, top, _), label in zip(system, labels, strict=True):
+                if label:
+                    page.insert_text((20, top + 2.5 * IL), label, fontsize=IL)
+        doc.save(pdf)
+        source = ET.SubElement(book_sheet, "input")
+        ET.SubElement(source, "path").text = str(pdf)
+        ET.SubElement(source, "number").text = "1"
+    sheet = ET.SubElement(book_sheet, "page", id="1")
     score = ET.SubElement(book, "score")
     for lid in sorted({lid for system in systems for lid, _, _ in system}):
         ET.SubElement(score, "logical-part", id=str(lid), **{"staff-count": "1"})
     ET.SubElement(score, "page", **{"sheet-number": "1", "sheet-page-id": "1"})
     drawn = ET.Element("sheet")
+    ET.SubElement(drawn, "picture", width="800", height=str(height))
     ET.SubElement(ET.SubElement(drawn, "scale"), "interline", main=str(IL))
     page = ET.SubElement(drawn, "page")
-    dark = np.zeros((1200, 800), dtype=bool)
+    dark = np.zeros((height, 800), dtype=bool)
     staff_id = 0
-    for system in systems:
+    for s, system in enumerate(systems):
+        names = [(ocr or {}).get((s, lid)) for lid, _, _ in system]
         ET.SubElement(sheet, "system").extend(
-            ET.Element("part", {"logical-id": str(lid)}) for lid, _, _ in system
+            ET.Element("part", {"logical-id": str(lid), **({"name": n} if n else {})})
+            for (lid, _, _), n in zip(system, names, strict=True)
         )
         drawn_system = ET.SubElement(page, "system")
         for _ in range(2):
@@ -358,7 +380,7 @@ def _book(tmp_path, systems, joined):
         for lid, top, clef in system:
             staff_id += 1
             staff = ET.SubElement(ET.SubElement(drawn_system, "part", id=str(lid)), "staff",
-                                  id=str(staff_id))  # fmt: skip
+                                  id=str(staff_id), left="100", right="700")  # fmt: skip
             lines = ET.SubElement(staff, "lines")
             for k in range(5):
                 line = ET.SubElement(lines, "line")
@@ -417,3 +439,33 @@ def test_merge_lays_the_measures_of_a_split_system_side_by_side():
     steps = [[m.findtext("note/pitch/step") for m in p.findall("measure")] for p in parts]
     assert steps == [list("CDGA"), list("EFBC")]
     assert [m.get("number") for m in parts[1].findall("measure")] == ["1", "2", "3", "4"]
+
+
+def test_printed_labels_place_staves_ocr_misread(tmp_path):
+    """Don't Worry Be Happy hides staves while they rest: systems of Whistle, Soprano, Alto,
+    Tenor and Bass, and later of Solo, S., S2., A., A2., T. and B., all evenly spaced. OCR read
+    "8." and "82." for the S labels, so neither name nor spacing placed the short systems; the
+    PDF's own text holds the labels as printed."""
+    five = [(1, 100, "G"), (2, 200, "G"), (3, 300, "G"), (4, 400, "G"), (5, 500, "F")]
+    seven = [(6, 700, "G"), (7, 800, "G"), (8, 900, "G"), (9, 1000, "G"), (10, 1100, "G"),
+             (4, 1200, "G"), (5, 1300, "F")]  # fmt: skip
+    ocr = {(0, 2): "8.", (1, 6): "Solo", (1, 8): "82.", (1, 10): "AZ."}
+    printed = [["Whistle", "Soprano", "Alto", "Tenor", "Bass"],
+               ["Solo", "S.", "S2.", "A.", "A2.", "T.", "B."]]  # fmt: skip
+
+    [as_read] = read_book_movements(_book(tmp_path, [five, seven], [], ocr=ocr))
+    assert collate(as_read)[0] == [2, 3, 4, 5, 6]  # pushed down past the soprano
+
+    [movement] = read_book_movements(_book(tmp_path, [five, seven], [], ocr, printed))
+    assert [p.name for p in movement[1]] == printed[1]
+    assert all(p.printed for system in movement for p in system)
+    assert collate(movement) == [[0, 1, 3, 5, 6], list(range(7))]
+
+
+def test_ocr_names_stay_where_the_page_prints_no_labels(tmp_path):
+    systems = [[(1, 100, "G"), (2, 200, "F")], [(1, 400, "G"), (2, 500, "F")]]
+    ocr = {(0, 1): "Soprano", (0, 2): "Bass"}
+    omr = _book(tmp_path, systems, [], ocr, printed=[[None, None], [None, None]])
+    [movement] = read_book_movements(omr)
+    assert [[p.name for p in system] for system in movement] == [["Soprano", "Bass"], [None, None]]
+    assert not any(p.printed for system in movement for p in system)

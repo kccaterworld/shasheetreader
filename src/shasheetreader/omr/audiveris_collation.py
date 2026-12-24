@@ -17,13 +17,14 @@ import math
 import re
 import zipfile
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import numpy as np
 from PIL import Image
 
+from shasheetreader.omr.printed_labels import PrintedText, Span, staff_labels
 from shasheetreader.omr.system_joins import joined_at_left
 
 
@@ -40,6 +41,8 @@ class PhysicalPart:
     # Which of the systems Audiveris split this one into the part was read in, top-down; its
     # measures are that system's. 0 for a system it read whole.
     fragment: int = 0
+    # The name was read from the PDF's own text, not by OCR (see printed_labels).
+    printed: bool = False
 
 
 class CollationError(Exception):
@@ -57,7 +60,7 @@ def read_book_movements(omr: Path) -> list[list[list[PhysicalPart]]]:
     Systems Audiveris split in two are returned as one, their parts marked with the fragment
     they were read in; each fragment is still a system of its own in the MusicXML.
     """
-    with zipfile.ZipFile(omr) as z:
+    with zipfile.ZipFile(omr) as z, PrintedText() as text:
         book = ET.fromstring(z.read("book.xml"))
         # A sheet the engine found no music on (a cover) is marked invalid and has no systems.
         sheets = {
@@ -65,7 +68,11 @@ def read_book_movements(omr: Path) -> list[list[list[PhysicalPart]]]:
             for sheet in book.findall("sheet")
             if sheet.get("invalid") != "true"
         }
-        layouts = {n: _sheet_layout(z, n) for n in sheets}
+        inputs = {
+            sheet.get("number"): (sheet.findtext("input/path"), sheet.findtext("input/number"))
+            for sheet in book.findall("sheet")
+        }
+        layouts = {n: _sheet_layout(z, n, text, *inputs[n]) for n in sheets}
         fullest = max(
             (s.staves for pages in layouts.values() for page in pages for s in page), default=0
         )
@@ -92,7 +99,8 @@ def read_book_movements(omr: Path) -> list[list[list[PhysicalPart]]]:
             on_page: list[list[PhysicalPart]] = []
             for k, sy in enumerate(sheet_pages[idx].findall("system")):
                 layout = page[k] if k < len(page) else None
-                parts = _system(sy, counts, layout.places if layout else [])
+                parts = _system(sy, counts, layout.places if layout else [],
+                                layout.labels if layout else [])  # fmt: skip
                 if on_page and layout and layout.joins_previous:
                     fragment = on_page[-1][-1].fragment + 1
                     on_page[-1] += [replace(p, fragment=fragment) for p in parts]
@@ -108,15 +116,24 @@ def _staff_counts(logical_parts) -> dict[int, int]:
 
 
 def _system(
-    system: ET.Element, counts: dict[int, int], places: list[tuple[float, str | None]]
+    system: ET.Element,
+    counts: dict[int, int],
+    places: list[tuple[float, str | None]],
+    labels: list[str | None],
 ) -> list[PhysicalPart]:
+    """The system's parts. Where the PDF's text labels any of them, its text names them all: a
+    part it does not label has no label, whatever OCR made of the page there."""
     parts = []
     found = system.findall("part")
     if len(places) != len(found):
         places = [(None, None)] * len(found)  # the sheet disagrees: go without
-    for part, (offset, clef) in zip(found, places, strict=True):
+    printed = len(labels) == len(found) and any(labels)
+    for k, (part, (offset, clef)) in enumerate(zip(found, places, strict=True)):
         lid = int(part.get("logical-id"))
-        parts.append(PhysicalPart(part.get("name"), lid, counts.get(lid, 1), offset, clef))
+        name = labels[k] if printed else part.get("name")
+        parts.append(
+            PhysicalPart(name, lid, counts.get(lid, 1), offset, clef, printed=bool(printed))
+        )
     return parts
 
 
@@ -141,10 +158,19 @@ class _Layout:
     last_bottom: tuple[float, float] | None  # left end of the last staff's bottom line
     interline: float
     joins_previous: bool = False
+    # Each part's label in the PDF's own text, if the page has text (see printed_labels).
+    labels: list[str | None] = field(default_factory=list)
 
 
-def _sheet_layout(z: zipfile.ZipFile, number: str) -> list[list[_Layout]]:
-    """For each page of a sheet, each system's layout (see _Layout)."""
+def _sheet_layout(
+    z: zipfile.ZipFile,
+    number: str,
+    text: PrintedText,
+    pdf: str | None = None,
+    page_number: str | None = None,
+) -> list[list[_Layout]]:
+    """For each page of a sheet, each system's layout (see _Layout). pdf and page_number are the
+    page the sheet was read from, for its text."""
     try:
         sheet = ET.fromstring(z.read(f"sheet#{number}/sheet#{number}.xml"))
     except (KeyError, ET.ParseError):
@@ -153,6 +179,9 @@ def _sheet_layout(z: zipfile.ZipFile, number: str) -> list[list[_Layout]]:
     interline = float(scale.get("main", 0)) if scale is not None else 0.0
     if interline <= 0:
         return []
+    picture = sheet.find("picture")
+    width = float(picture.get("width", 0)) if picture is not None else 0.0
+    words = text.words(pdf, page_number, width)
     pages = []
     for page in sheet.findall("page"):
         systems = []
@@ -176,6 +205,8 @@ def _sheet_layout(z: zipfile.ZipFile, number: str) -> list[list[_Layout]]:
                 staff_id = part.find("staff").get("id")
                 places.append((top / interline, clefs.get(staff_id, (0, None))[1]))
             staves = system.findall("part/staff")
+            spans = [_span(part) for part in system.findall("part")] if words else []
+            labels = staff_labels(words, spans, interline) if spans and all(spans) else []
             first = staves[0].find("lines/line/point") if staves else None
             last = staves[-1].findall("lines/line")[-1:] if staves else []
             last_point = last[0].find("point") if last else None
@@ -187,10 +218,26 @@ def _sheet_layout(z: zipfile.ZipFile, number: str) -> list[list[_Layout]]:
                     _xy(first),
                     _xy(last_point),
                     interline,
+                    labels=labels,
                 )
             )
         pages.append(systems)
     return pages
+
+
+def _span(part: ET.Element) -> Span | None:
+    """Where a part's staves sit on the sheet, or None if they have no lines to measure."""
+    staves = part.findall("staff")
+    top = staves[0].findall("lines/line[1]/point") if staves else []
+    bottom = staves[-1].findall("lines/line")[-1:] if staves else []
+    bottom = bottom[0].findall("point") if bottom else []
+    if not top or not bottom or staves[0].get("left") is None:
+        return None
+    return Span(
+        float(staves[0].get("left")),
+        sum(float(pt.get("y", 0)) for pt in top) / len(top),
+        sum(float(pt.get("y", 0)) for pt in bottom) / len(bottom),
+    )
 
 
 def _xy(point: ET.Element | None) -> tuple[float, float] | None:
@@ -544,6 +591,11 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
             next(sp for sp in score.iter("score-part") if sp.get("id") == f"P{ref.logical_id}")
         )
         sp.set("id", f"P{c + 1}")
+        if ref.printed and ref.name:
+            # Audiveris named the part by OCR; the PDF's own text says what is printed.
+            for tag in ("part-name", "part-abbreviation"):
+                if (el := sp.find(tag)) is not None:
+                    el.text = ref.name
         for el in sp.iter():
             if el.get("id", "").startswith(f"P{ref.logical_id}-"):
                 el.set("id", el.get("id").replace(f"P{ref.logical_id}-", f"P{c + 1}-", 1))

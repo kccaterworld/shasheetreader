@@ -46,7 +46,7 @@ _ENGINE_DEFAULT = {"voice", "voices"}
 NAMED_SINGER = 0.85  # confidence of a vocal name without lyrics; lyrics alone give 0.6
 STRAY_LYRICS = 0.05  # lyrics on fewer of a staff's notes than this are not its own
 # "S1", "A.II", "Ten.3", etc. — a vocal-section stub plus an index. "B2" also matches.
-_SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)$", re.IGNORECASE)
+_SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)\.?$", re.IGNORECASE)
 # OCR reads the strokes of a roman numeral as l, |, ], [ or !: "Sl" is S I, "All" is A II and
 # "SI]" is S II. Only after a single section letter, and never a lowercase i, so that names such
 # as "Bill" or "Ali" stay names.
@@ -55,7 +55,7 @@ _SECTION_WORD = {"s": "Soprano", "a": "Alto", "t": "Tenor", "b": "Bass"}
 _INITIAL = re.compile(r"^([SATBsatb])\.?$")
 # "Soprano II", "Alto 1": a section's full word and its number, either way of writing it.
 _NUMBERED_SECTION = re.compile(
-    r"^(soprano|mezzo|alto|tenor|baritone|bass)\.?\s*(i{1,3}|iv|\d+)$", re.IGNORECASE
+    r"^(soprano|mezzo|alto|tenor|baritone|bass)\.?\s*(i{1,3}|iv|\d+)\.?$", re.IGNORECASE
 )
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
 
