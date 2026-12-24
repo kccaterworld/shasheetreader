@@ -3,7 +3,7 @@
 from dataclasses import replace
 from fractions import Fraction
 
-from shasheetreader.core.model import Event, EventKind, Part, PartKind, Pitch, Score
+from shasheetreader.core.model import Event, EventKind, Part, PartKind, Pitch, Score, Staff
 from shasheetreader.core.voices import assign_voices
 
 
@@ -141,6 +141,26 @@ def test_an_unlabelled_solo_over_closed_satb_is_just_voice():
     score.events += _line("P3", 1, "G3") + _line("P3", 2, "C3")
     assign_voices(score)
     assert names(score) == ["Voice", "Soprano", "Alto", "Tenor", "Bass"]
+
+
+def _chords_over_two_voices(lower_clef):
+    score = Score(parts=[_part("P1", "Alto"), _part("P2", "Bass")])
+    score.staves = [Staff("P1#1", "P1", "G"), Staff("P2#1", "P2", lower_clef)]
+    score.events += _line("P1", 1, "C5", n=10)  # a divisi now and then: one singer
+    score.events += [_note("P1", 1, "E4", onset=i) for i in (0, 2, 4, 6)]
+    score.events += _line("P2", 1, "G3") + _line("P2", 2, "C3")
+    return score
+
+
+def test_a_treble_staff_over_a_bass_staff_is_closed_satb():
+    """A divisi over two voices: the clefs say S/A over T/B, whatever the labels."""
+    score = _chords_over_two_voices("F")
+    assign_voices(score)
+    assert names(score) == ["Soprano", "Alto", "Tenor", "Bass"]
+
+    score = _chords_over_two_voices("G")  # two treble staves: nothing says the lower is men
+    assign_voices(score)
+    assert "Soprano" not in names(score)
 
 
 def test_divided_sections_keep_their_names():

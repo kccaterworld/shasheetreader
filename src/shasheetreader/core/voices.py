@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from fractions import Fraction
 
@@ -289,15 +289,14 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
                 names.append(words[siblings.index(singer)])
             else:
                 names.append(f"{base} {siblings.index(singer) + 1}")
-    closed = [] if generic and len(singers) == 4 else _closed_satb(singers)
+    closed = [] if generic and len(singers) == 4 else _closed_satb(singers, _clefs(score))
+    in_closed = {part_id for pair in closed for part_id in pair}
     if generic and len(singers) != 4:
         # E.g. three lines on staves called "Voice": number them top-down, leaving out those
         # named as closed SATB below. A solo staff above them is then just "Voice".
-        rest = [i for i in range(len(singers)) if not any(at <= i < at + 4 for at in closed)]
+        rest = [i for i, s in enumerate(singers) if s[0][0].part_id not in in_closed]
         for n, i in enumerate(rest, 1):
             names[i] = "Voice" if len(rest) == 1 else f"Voice {n}"
-    for at in closed:
-        names[at : at + 4] = SATB
 
     for singer, name in zip(singers, _unique(names), strict=True):
         if len(singer) == 1:
@@ -307,6 +306,16 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
             # "Alto" splits into "Alto 1" and "Alto 2"; a numbered "Voice 3" into "Voice 3a/3b".
             line.voice.name = f"{name}{chr(96 + rank)}" if name[-1:].isdigit() else f"{name} {rank}"
             line.voice.divisi_of = name
+    # Closed SATB: each staff's lines, high to low, are Soprano and Alto, Tenor and Bass, whether
+    # the staff was read as two singers or as one singer's divisi.
+    for upper_id, lower_id in closed:
+        for part_id, words in ((upper_id, SATB[:2]), (lower_id, SATB[2:])):
+            on_staff = sorted(
+                (ln for p, ln in lines if p.part_id == part_id), key=lambda ln: -ln.median
+            )
+            for line, word in zip(on_staff, words, strict=True):
+                line.voice.name, line.voice.divisi_of = word, None
+                line.voice.method += " + closed-SATB naming"
     # Numbering a divisi can repeat another singer's name ("Voice" -> "Voice 1" beside a
     # "Voice 1" of its own): names become file names, so they are made unique once more.
     named = [line for singer in singers for _, line in sorted(singer, key=lambda pl: -pl[1].median)]
@@ -315,18 +324,29 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
     if generic and len(singers) == 4:
         for _, line in lines:
             line.voice.method += " + SATB naming"
-    for at in closed:
-        for singer in singers[at : at + 4]:
-            singer[0][1].voice.method += " + closed-SATB naming"
 
 
-def _closed_satb(singers: list[list[tuple[Part, _Line]]]) -> list[int]:
-    """Where two staves of two singers each hold women over men: closed SATB.
+def _clefs(score: Score) -> dict[str, tuple[str, int]]:
+    """Each part's first staff's clef: sign and octave change."""
+    staves = {st.staff_id: st for st in score.staves}
+    return {
+        p.part_id: (staves[p.staff_ids[0]].clef_sign, staves[p.staff_ids[0]].clef_octave_change)
+        for p in score.parts
+        if p.staff_ids and p.staff_ids[0] in staves
+    }
+
+
+def _closed_satb(
+    singers: list[list[tuple[Part, _Line]]], clefs: dict[str, tuple[str, int]]
+) -> list[tuple[str, str]]:
+    """Where two staves of two lines each hold women over men: closed SATB.
 
     Scanned labels often survive only in part ("Alto" for "Soprano Alto"), which would name the
     lines Alto 1/2 and Bass 1/2. A staff named for men cannot be the upper one, nor one named
-    for women the lower; the pitches rule out SSAA and TTBB (soprano at E4 or above, bass
-    below G3). Gives the index of each such staff pair's first singer, when there is just one.
+    for women the lower. A treble staff over a bass staff is women over men, whether each was
+    read as two singers or as one singer's divisi. Otherwise the staves must hold two singers
+    each, and the pitches rule out SSAA and TTBB (soprano at E4 or above, bass below G3).
+    Gives the pair's part ids, when there is just one pair.
     """
     staves: list[tuple[str, list[_Line]]] = []
     for singer in singers:
@@ -336,19 +356,25 @@ def _closed_satb(singers: list[list[tuple[Part, _Line]]]) -> list[int]:
         else:
             staves.append((part.part_id, [line for _, line in singer]))
     names = {p.part_id: p.name for singer in singers for p, _ in singer}
-    sizes = [len(singer) for singer in singers]
-    found, at = [], 0
+    singers_on = Counter(singer[0][0].part_id for singer in singers)
+    found = []
     for (upper_id, upper), (lower_id, lower) in zip(staves, staves[1:], strict=False):
+        treble_over_bass = clefs.get(upper_id) == ("G", 0) and clefs.get(lower_id, ("",))[0] == "F"
+        two_singers_each = singers_on[upper_id] == singers_on[lower_id] == 2
         if (
             len(upper) == len(lower) == 2
-            and sizes[at : at + 4] == [1, 1, 1, 1]
             and not _MEN.search(names[upper_id])
             and not _WOMEN.search(names[lower_id])
-            and upper[0].median >= 64
-            and lower[-1].median < 55
+            and (
+                treble_over_bass
+                or (
+                    two_singers_each
+                    and max(ln.median for ln in upper) >= 64
+                    and min(ln.median for ln in lower) < 55
+                )
+            )
         ):
-            found.append(at)
-        at += sum(1 for singer in singers if singer[0][0].part_id == upper_id)
+            found.append((upper_id, lower_id))
     return found if len(found) == 1 else []
 
 

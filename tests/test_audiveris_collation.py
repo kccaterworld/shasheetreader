@@ -469,3 +469,31 @@ def test_ocr_names_stay_where_the_page_prints_no_labels(tmp_path):
     [movement] = read_book_movements(omr)
     assert [[p.name for p in system] for system in movement] == [["Soprano", "Bass"], [None, None]]
     assert not any(p.printed for system in movement for p in system)
+
+
+def test_a_part_absent_from_a_system_borrows_neither_notes_nor_name():
+    """This Land Is Your Land: a first system of one choir staff ("Soprano Alto", read as
+    "Alto"), later the choir on two staves. Audiveris gave that first staff the logical part
+    the tenors' bass staff has later, so the part's first measures are the choir's notes and its
+    name is the choir staff's label; neither belongs to the tenors and basses."""
+    score = _score(
+        {
+            "P1": [_measure(1, divisions=1), _measure(2, new_system=True, clef="G", pitch="E")],
+            "P2": [
+                _measure(1, divisions=1, clef="G", pitch="C"),
+                _measure(2, new_system=True, clef="F", pitch="D"),
+            ],
+        },
+        {"P1": "Voice", "P2": "Alto"},
+    )
+    systems = [[P("Alto", 2)], [P(None, 1), P(None, 2)]]
+    merged = merge_parts(score, systems)
+
+    upper, lower = merged.findall("part")
+    assert [sp.findtext("part-name") for sp in merged.iter("score-part")] == ["Alto", "Voice"]
+    assert [m.findtext("note/pitch/step") for m in upper.findall("measure")] == ["C", "E"]
+    first, second = lower.findall("measure")
+    assert first.find("note/rest") is not None  # not the choir's C a second time
+    # The clef in force before is not restated ahead of the part's own, as if it were the part's.
+    assert [c.findtext("sign") for c in second.iter("clef")] == ["F"]
+    assert second.findtext("note/pitch/step") == "D"

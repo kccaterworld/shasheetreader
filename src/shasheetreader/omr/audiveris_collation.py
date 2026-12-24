@@ -513,6 +513,23 @@ def _carried_attributes(measures: list[ET.Element], upto: int) -> ET.Element | N
     return attrs
 
 
+def _drop_restated(carried: ET.Element, measure: ET.Element) -> None:
+    """Leave out of carried what the measure sets again before its first note: a part can change
+    clef where it changes staff ("Alto" on a first system, the tenors' bass staff after), and
+    the old clef restated ahead of the new one would look like the part's own."""
+    own = []
+    for el in measure:
+        if el.tag in ("note", "forward", "backup"):
+            break
+        if el.tag == "attributes":
+            own.append(el)
+    clefs = {c.get("number", "1") for attrs in own for c in attrs.findall("clef")}
+    tags = {child.tag for attrs in own for child in attrs if child.tag != "clef"}
+    for child in list(carried):
+        if child.tag in tags or (child.tag == "clef" and child.get("number", "1") in clefs):
+            carried.remove(child)
+
+
 def measure_length(m: ET.Element) -> int:
     """Duration of a measure's content, in its own divisions."""
     pos = longest = 0
@@ -580,6 +597,12 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
         if child.tag not in ("part-list", "part"):
             out.append(copy.deepcopy(child))
     part_list = ET.SubElement(out, "part-list")
+    # The labels read on each canonical part's staves, in any system.
+    labels: list[set[str]] = [set() for _ in reference]
+    for system, m in zip(systems, mapping, strict=True):
+        for phys, c in zip(system, m, strict=True):
+            if phys.name:
+                labels[c].add(_norm(phys.name))
     for c, ref in enumerate(reference):
         # The reference system may be one where Audiveris read no labels: then the part is
         # named after a staff that did have one, in whichever system mapped it here.
@@ -591,11 +614,20 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
             next(sp for sp in score.iter("score-part") if sp.get("id") == f"P{ref.logical_id}")
         )
         sp.set("id", f"P{c + 1}")
+        name = None
         if ref.printed and ref.name:
-            # Audiveris named the part by OCR; the PDF's own text says what is printed.
+            name = ref.name  # Audiveris named the part by OCR; the PDF's text says what is printed
+        elif not ref.name:
+            # No staff of this part has a label. Audiveris names a logical part after the first
+            # staff it gave that id, which may be another part's ("Alto" over "Tenor Bass" on a
+            # first system of one choir staff): that name is not this part's.
+            given = _norm(sp.findtext("part-name"))
+            if given and given not in labels[c] and any(given in other for other in labels):
+                name = "Voice"  # Audiveris's own name for a part it read no label for
+        if name:
             for tag in ("part-name", "part-abbreviation"):
                 if (el := sp.find(tag)) is not None:
-                    el.text = ref.name
+                    el.text = name
         for el in sp.iter():
             if el.get("id", "").startswith(f"P{ref.logical_id}-"):
                 el.set("id", el.get("id").replace(f"P{ref.logical_id}-", f"P{c + 1}-", 1))
@@ -615,9 +647,13 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
                 phys = system[mapping[s].index(c)]
                 source_id, fragment = f"P{phys.logical_id}", phys.fragment
             else:
-                # Part absent from this system (e.g. dropped staff): keep Audiveris's filler.
+                # Part absent from this system (e.g. dropped staff): keep Audiveris's filler,
+                # unless that logical part sings here in another part's place, as one staff
+                # can be the choir's on a first system and the tenors' later: then rests.
                 source_id = prev_source or f"P{reference[c].logical_id}"
-            measures = parts[source_id].findall("measure")
+                if any(f"P{p.logical_id}" == source_id for p in system):
+                    source_id = None
+            measures = parts[source_id].findall("measure") if source_id else []
             index = {key: i for i, key in enumerate(_measure_keys(measures))}
             restate |= source_id != prev_source or fragment > 0
             slots = range(bounds[first[s]], bounds[first[s] + 1])
@@ -632,6 +668,7 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
                     if restate:
                         carried = _carried_attributes(measures, i)
                         if carried is not None:
+                            _drop_restated(carried, m)
                             at = 1 if len(m) and m[0].tag == "print" else 0
                             m.insert(at, carried)
                         restate = False
@@ -639,7 +676,7 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
                 if renumber:
                     new_part[-1].set("number", renumber[k])
             restate |= fragment > 0  # the next system's measures follow fragment 0's
-            prev_source = source_id
+            prev_source = source_id or prev_source
     return out
 
 

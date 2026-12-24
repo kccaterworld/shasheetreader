@@ -244,28 +244,28 @@ def _normalize_part(
         if index >= len(score.measures):
             break
         measure = score.measures[index]
-        attrs = measure_el.find("attributes")
-        if attrs is not None:
-            divisions = int(attrs.findtext("divisions") or divisions)
-            for clef in attrs.findall("clef"):
-                staff_id = f"{part_id}#{clef.get('number', '1')}"
-                if staff_id in staves_seen:
-                    continue
-                staves_seen.add(staff_id)
-                score.staves.append(
-                    Staff(staff_id=staff_id, part_id=part_id,
-                          clef_sign=clef.findtext("sign") or "G",
-                          clef_octave_change=int(clef.findtext("clef-octave-change") or 0))
-                )  # fmt: skip
-                part = score.part(part_id)
-                if part and staff_id not in part.staff_ids:
-                    part.staff_ids.append(staff_id)
 
-        # Walk the measure; `<backup>` and `<forward>` move the cursor between voices.
+        # Walk the measure; `<backup>` and `<forward>` move the cursor between voices. A measure
+        # may hold several `<attributes>` (one restated, one its own): each counts from there.
         bar_cursor = Fraction(0)
         last_onset = Fraction(0)  # where the most recent non-chord note began
         for child in measure_el:
-            if child.tag == "backup":
+            if child.tag == "attributes":
+                divisions = int(child.findtext("divisions") or divisions)
+                for clef in child.findall("clef"):
+                    staff_id = f"{part_id}#{clef.get('number', '1')}"
+                    if staff_id in staves_seen:
+                        continue
+                    staves_seen.add(staff_id)
+                    score.staves.append(
+                        Staff(staff_id=staff_id, part_id=part_id,
+                              clef_sign=clef.findtext("sign") or "G",
+                              clef_octave_change=int(clef.findtext("clef-octave-change") or 0))
+                    )  # fmt: skip
+                    part = score.part(part_id)
+                    if part and staff_id not in part.staff_ids:
+                        part.staff_ids.append(staff_id)
+            elif child.tag == "backup":
                 bar_cursor -= _duration_quarters(child, divisions)
             elif child.tag == "forward":
                 bar_cursor += _duration_quarters(child, divisions)

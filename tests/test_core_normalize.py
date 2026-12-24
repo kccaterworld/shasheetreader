@@ -467,3 +467,26 @@ def test_movement_title_without_credits(tmp_path):
         '<part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>'
     )
     assert normalize(_write(tmp_path, _one_bar(head)))[0].title == "Only Movement"
+
+
+def test_every_attributes_block_of_a_measure_counts(tmp_path):
+    """A measure can open with restated attributes and then its own: river's bass measures
+    came as (time, clef) then (divisions 4). Reading only the first block kept the divisions of
+    8 from before and halved every note."""
+    path = _write(
+        tmp_path,
+        HEAD
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes(divisions=8)}
+    {_note("C", 4, 32)}
+  </measure>
+  <measure number="2">
+    <attributes><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+    <attributes><divisions>4</divisions></attributes>
+    {_note("D", 4, 8)}{_note("E", 4, 8)}
+  </measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert [(e.onset, e.duration) for e in score.events] == [(0, 4), (4, 2), (6, 2)]
