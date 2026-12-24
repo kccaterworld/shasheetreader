@@ -44,6 +44,7 @@ INSTRUMENT_WORDS = {
 # What Audiveris names a part it read no label for: no evidence of a singer on its own.
 _ENGINE_DEFAULT = {"voice", "voices"}
 NAMED_SINGER = 0.85  # confidence of a vocal name without lyrics; lyrics alone give 0.6
+STRAY_LYRICS = 0.05  # lyrics on fewer of a staff's notes than this are not its own
 # "S1", "A.II", "Ten.3", etc. — a vocal-section stub plus an index. "B2" also matches.
 _SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)$", re.IGNORECASE)
 # OCR reads the strokes of a roman numeral as l, |, ], [ or !: "Sl" is S I, "All" is A II and
@@ -101,12 +102,13 @@ def classify(score: Score) -> None:
             elif (
                 specific
                 and _vocal_name(part) in _ENGINE_DEFAULT
-                and not _has_lyrics(part, score)
+                and _lyric_share(part, score) < STRAY_LYRICS
                 and i > specific[-1]
             ):
                 # Audiveris exports a staff it read no label for as "Voice". Below a Soprano and
                 # an Alto, one without lyrics is a stray staff: a piano staff whose brace was
-                # missed, say. Above them it may be a descant.
+                # missed, say. Above them it may be a descant. A syllable or two OCR hung on
+                # it from the singers' words is not lyrics of its own.
                 part.kind = PartKind.ACCOMPANIMENT
                 part.confidence = 0.55
                 part.evidence.append("only the engine's default name and no lyrics, beside singers")
@@ -147,6 +149,11 @@ def _vocal_name(part: Part) -> str | None:
 
 def _has_lyrics(part: Part, score: Score) -> bool:
     return any(e.lyric for e in score.events if e.part_id == part.part_id)
+
+
+def _lyric_share(part: Part, score: Score) -> float:
+    notes = [e for e in score.events if e.part_id == part.part_id and e.is_sounding]
+    return sum(1 for e in notes if e.lyric) / len(notes) if notes else 0.0
 
 
 def _initial_class(part: Part, score: Score) -> None:

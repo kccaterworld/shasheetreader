@@ -1,5 +1,6 @@
 """Classification (spec §6): singers vs instruments, with the all-vocal fallback."""
 
+from dataclasses import replace
 from fractions import Fraction
 
 from shasheetreader.core.classify import classify
@@ -182,6 +183,15 @@ def test_an_unlabelled_staff_without_lyrics_beside_singers_is_not_one():
     vocal, accompaniment = PartKind.VOCAL, PartKind.ACCOMPANIMENT
     # Above the choir it may be a descant; below, a stray staff unless it has words.
     assert [p.kind for p in s.parts] == [vocal, vocal, vocal, accompaniment, vocal, accompaniment]
+
+
+def test_a_stray_syllable_does_not_make_an_unlabelled_staff_a_singer():
+    """OCR hangs a syllable of the singers' words on a split-off piano staff now and then."""
+    piano, events = _part("P3", "Voice", lyric="love")
+    events += [replace(events[0], onset=Fraction(i), lyric=None) for i in range(1, 40)]
+    s = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "Alto"), (piano, events))
+    classify(s)
+    assert s.part("P3").kind is PartKind.ACCOMPANIMENT
 
 
 def test_voice_staves_without_lyrics_stay_singers_when_no_staff_has_a_singers_name():
