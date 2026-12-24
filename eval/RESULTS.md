@@ -491,8 +491,18 @@ Still open:
 
 - can-you-feel-the-love-tonight: 21% of its measures do not add up (35 of 168), and its solo is
   called "Voice 1", since OCR did not read the label "Solo".
-- last-christmas splits its Solo and has 12% bad measures; white-winter-hymnal's body-percussion
-  staves are labelled with singers' names.
+- i-want page 7: the first staff dips at the page's bent left edge even after straightening, and
+  Audiveris starts it partway through its first measure.
+
+Looked at and found right, though the report flags them:
+
+- last-christmas's "12% bad measures" are the Beatbox staff's (119 of 128), whose percussion
+  rhythms Audiveris reads short; the singers have 9 of about 960. Its Solo staff carries two lines
+  in places (the lead and an echo, "You gave it away"), so Solo 1 and Solo 2 are right.
+- so-easy-to-fall-in-love's Soprano 2 and Alto 2 are almost empty because their staves rest for
+  most of the song.
+- white-winter-hymnal's body-percussion staves are labelled "Body Perc. — Altos" and so on, and
+  classified as singers, but their notes have no pitch, so they give no singer lines.
 
 ## Training Audiveris's classifier (2026-10-18)
 
