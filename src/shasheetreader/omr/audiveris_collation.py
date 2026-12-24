@@ -6,19 +6,25 @@ per label spelling. Its .omr book records which physical parts each system reall
 top-to-bottom order; this module uses that to map every system's parts onto the parts of a
 reference system and rewrites the MusicXML so each part is one continuous line.
 
-Only the standard library is used so this can run inside the slim web container.
+A system Audiveris split in two (see system_joins) is put back together first.
 """
 
 from __future__ import annotations
 
 import copy
+import io
 import math
 import re
 import zipfile
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
+
+import numpy as np
+from PIL import Image
+
+from shasheetreader.omr.system_joins import joined_at_left
 
 
 @dataclass(frozen=True)
@@ -31,6 +37,9 @@ class PhysicalPart:
     # sheets; None when unknown (a MusicXML layout has neither).
     offset: float | None = None
     clef: str | None = None
+    # Which of the systems Audiveris split this one into the part was read in, top-down; its
+    # measures are that system's. 0 for a system it read whole.
+    fragment: int = 0
 
 
 class CollationError(Exception):
@@ -44,11 +53,19 @@ def read_book_movements(omr: Path) -> list[list[list[PhysicalPart]]]:
     with the one before, which on a poor scan can happen several times in one song. Each
     movement numbers its logical parts from 1 with its own staff counts, so its systems only
     make sense against its own logical-part list.
+
+    Systems Audiveris split in two are returned as one, their parts marked with the fragment
+    they were read in; each fragment is still a system of its own in the MusicXML.
     """
     with zipfile.ZipFile(omr) as z:
         book = ET.fromstring(z.read("book.xml"))
         sheets = {sheet.get("number"): sheet.findall("page") for sheet in book.findall("sheet")}
-        places = {n: _sheet_places(z, n) for n in sheets}
+        layouts = {n: _sheet_layout(z, n) for n in sheets}
+        fullest = max(
+            (s.staves for pages in layouts.values() for page in pages for s in page), default=0
+        )
+        for n, pages in layouts.items():
+            _find_splits(z, n, pages, fullest)
     scores = book.findall("score")
     if not scores:  # a book without movement records: treat it as one movement
         counts = _staff_counts(book.iter("logical-part"))
@@ -66,9 +83,17 @@ def read_book_movements(omr: Path) -> list[list[list[PhysicalPart]]]:
             sheet_pages = sheets.get(number, [])
             if not 0 <= idx < len(sheet_pages):
                 raise CollationError(f"book refers to missing page {idx + 1} of sheet {number}")
-            page_places = places[number][idx] if idx < len(places[number]) else []
+            page = layouts[number][idx] if idx < len(layouts[number]) else []
+            on_page: list[list[PhysicalPart]] = []
             for k, sy in enumerate(sheet_pages[idx].findall("system")):
-                systems.append(_system(sy, counts, page_places[k] if k < len(page_places) else []))
+                layout = page[k] if k < len(page) else None
+                parts = _system(sy, counts, layout.places if layout else [])
+                if on_page and layout and layout.joins_previous:
+                    fragment = on_page[-1][-1].fragment + 1
+                    on_page[-1] += [replace(p, fragment=fragment) for p in parts]
+                else:
+                    on_page.append(parts)
+            systems += [_from_first_staff(system) for system in on_page]
         movements.append(systems)
     return movements
 
@@ -90,8 +115,31 @@ def _system(
     return parts
 
 
-def _sheet_places(z: zipfile.ZipFile, number: str) -> list[list[list[tuple[float, str | None]]]]:
-    """For each page of a sheet, each system's parts as (offset, clef); see PhysicalPart."""
+def _from_first_staff(system: list[PhysicalPart]) -> list[PhysicalPart]:
+    """The system with its parts' offsets measured from its first staff, not the page top."""
+    if not system or any(p.offset is None for p in system):
+        return [replace(p, offset=None) for p in system]
+    top = system[0].offset
+    return [replace(p, offset=p.offset - top) for p in system]
+
+
+@dataclass
+class _Layout:
+    """A system as the sheet draws it. Positions in pixels, unless said otherwise."""
+
+    # Each part's first staff: its top line, in interlines below the page top, and its clef
+    # ("G", "F", "C" or "P" for percussion). Empty if a staff has no lines to measure.
+    places: list[tuple[float, str | None]]
+    staves: int
+    measures: int
+    first_top: tuple[float, float] | None  # left end of the first staff's top line
+    last_bottom: tuple[float, float] | None  # left end of the last staff's bottom line
+    interline: float
+    joins_previous: bool = False
+
+
+def _sheet_layout(z: zipfile.ZipFile, number: str) -> list[list[_Layout]]:
+    """For each page of a sheet, each system's layout (see _Layout)."""
     try:
         sheet = ET.fromstring(z.read(f"sheet#{number}/sheet#{number}.xml"))
     except (KeyError, ET.ParseError):
@@ -113,19 +161,73 @@ def _sheet_places(z: zipfile.ZipFile, number: str) -> list[list[list[tuple[float
                 x = float(bounds.get("x", 0))
                 if x < clefs.get(staff, (float("inf"), ""))[0]:
                     clefs[staff] = (x, shape[:1])
-            parts: list[tuple[float, str | None]] = []
-            tops = []
+            places: list[tuple[float, str | None]] = []
             for part in system.findall("part"):
                 points = part.findall("staff[1]/lines/line[1]/point")
                 if not points:
-                    parts = []
+                    places = []
                     break
-                tops.append(sum(float(pt.get("y", 0)) for pt in points) / len(points))
+                top = sum(float(pt.get("y", 0)) for pt in points) / len(points)
                 staff_id = part.find("staff").get("id")
-                parts.append(((tops[-1] - tops[0]) / interline, clefs.get(staff_id, (0, None))[1]))
-            systems.append(parts)
+                places.append((top / interline, clefs.get(staff_id, (0, None))[1]))
+            staves = system.findall("part/staff")
+            first = staves[0].find("lines/line/point") if staves else None
+            last = staves[-1].findall("lines/line")[-1:] if staves else []
+            last_point = last[0].find("point") if last else None
+            systems.append(
+                _Layout(
+                    places,
+                    len(staves),
+                    len(system.findall("stack")),
+                    _xy(first),
+                    _xy(last_point),
+                    interline,
+                )
+            )
         pages.append(systems)
     return pages
+
+
+def _xy(point: ET.Element | None) -> tuple[float, float] | None:
+    return None if point is None else (float(point.get("x", 0)), float(point.get("y", 0)))
+
+
+def _find_splits(z: zipfile.ZipFile, number: str, pages: list[list[_Layout]], fullest: int):
+    """Mark each system that is the lower part of one Audiveris split (joins_previous).
+
+    Only systems short of the fullest system's staves, that together are no fuller, with the
+    same measures, are looked at, so the page image is read only for pages that have some.
+    """
+    dark = None
+    for page in pages:
+        group = 0  # staves of the system the one before belongs to, so far
+        for k, lower in enumerate(page):
+            upper = page[k - 1] if k else None
+            if upper is None or not _could_join(upper, lower, group, fullest):
+                group = lower.staves
+                continue
+            if dark is None:
+                try:
+                    png = Image.open(io.BytesIO(z.read(f"sheet#{number}/BINARY.png")))
+                except KeyError:
+                    return
+                dark = np.asarray(png.convert("L")) < 128
+            x = min(upper.last_bottom[0], lower.first_top[0])
+            lower.joins_previous = joined_at_left(
+                dark, lower.interline, x, upper.last_bottom[1], lower.first_top[1]
+            )
+            group = group + lower.staves if lower.joins_previous else lower.staves
+
+
+def _could_join(upper: _Layout, lower: _Layout, group: int, fullest: int) -> bool:
+    return (
+        upper.last_bottom is not None
+        and lower.first_top is not None
+        and upper.staves < fullest
+        and lower.staves < fullest
+        and group + lower.staves <= fullest
+        and upper.measures == lower.measures
+    )
 
 
 def _norm(name: str | None) -> str:
@@ -402,6 +504,10 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
     from a part instead of padding it; such gaps become whole-measure rests. It also sometimes
     gives the first two measures of a page the same number, in every part alike, so a repeated
     number is told apart by how many times it came before.
+
+    A system Audiveris split is exported as several, one after the other; each part's measures
+    are taken from the one it was read in, and laid beside the others', not after them. Later
+    measures are renumbered to close the gap.
     """
     reference, mapping = collate_layout(systems)
     # Audiveris exports logical part N as MusicXML part "PN".
@@ -409,8 +515,9 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
     master = max(parts.values(), key=lambda p: len(p.findall("measure"))).findall("measure")
     numbers = _measure_keys(master)
     starts = _system_starts_of(master)
-    if len(starts) != len(systems):
-        raise CollationError(f"{len(starts)} systems in MusicXML vs {len(systems)} in book")
+    exported = sum(fragment_count(system) for system in systems)
+    if len(starts) != exported:
+        raise CollationError(f"{len(starts)} systems in MusicXML vs {exported} in book")
     for system in systems:
         for phys in system:
             if f"P{phys.logical_id}" not in parts:
@@ -438,34 +545,71 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
         part_list.append(sp)
 
     bounds = starts + [len(master)]
+    # Each system's MusicXML systems: one, or one per fragment of a split system.
+    first = [sum(fragment_count(system) for system in systems[:s]) for s in range(len(systems))]
+    renumber = _closing_numbers(master, bounds, first) if exported > len(systems) else None
     for c in range(len(reference)):
         new_part = ET.SubElement(out, "part", {"id": f"P{c + 1}"})
         prev_source = None
         restate = False  # next copied measure must restate its source's attributes
         for s, system in enumerate(systems):
+            fragment = 0
             if c in mapping[s]:
-                source_id = f"P{system[mapping[s].index(c)].logical_id}"
+                phys = system[mapping[s].index(c)]
+                source_id, fragment = f"P{phys.logical_id}", phys.fragment
             else:
                 # Part absent from this system (e.g. dropped staff): keep Audiveris's filler.
                 source_id = prev_source or f"P{reference[c].logical_id}"
             measures = parts[source_id].findall("measure")
             index = {key: i for i, key in enumerate(_measure_keys(measures))}
-            restate |= source_id != prev_source
-            for k in range(bounds[s], bounds[s + 1]):
-                i = index.get(numbers[k])
+            restate |= source_id != prev_source or fragment > 0
+            slots = range(bounds[first[s]], bounds[first[s] + 1])
+            read = range(bounds[first[s] + fragment], bounds[first[s] + fragment + 1])
+            for n, k in enumerate(slots):
+                i = index.get(numbers[read[n]]) if n < len(read) else None
                 if i is None:
                     new_part.append(_rest_measure(master, k))
                     restate = True
-                    continue
-                m = copy.deepcopy(measures[i])
-                if restate:
-                    carried = _carried_attributes(measures, i)
-                    if carried is not None:
-                        at = 1 if len(m) and m[0].tag == "print" else 0
-                        m.insert(at, carried)
-                    restate = False
-                new_part.append(m)
+                else:
+                    m = copy.deepcopy(measures[i])
+                    if restate:
+                        carried = _carried_attributes(measures, i)
+                        if carried is not None:
+                            at = 1 if len(m) and m[0].tag == "print" else 0
+                            m.insert(at, carried)
+                        restate = False
+                    new_part.append(m)
+                if renumber:
+                    new_part[-1].set("number", renumber[k])
+            restate |= fragment > 0  # the next system's measures follow fragment 0's
             prev_source = source_id
+    return out
+
+
+def fragment_count(system: list[PhysicalPart]) -> int:
+    """How many systems Audiveris read this one as."""
+    return 1 + max((p.fragment for p in system), default=0)
+
+
+def split_fragments(systems: list[list[PhysicalPart]], mapping: list[list[int]]):
+    """A collation's mapping as Audiveris's own systems see it: one list per fragment."""
+    return [
+        [m for p, m in zip(system, parts, strict=True) if p.fragment == f]
+        for system, parts in zip(systems, mapping, strict=True)
+        for f in range(fragment_count(system))
+    ]
+
+
+def _closing_numbers(master: list[ET.Element], bounds: list[int], first: list[int]) -> dict:
+    """Master measure index -> its new number, once fragments' measures are dropped."""
+    dropped = 0
+    out = {}
+    for s, g in enumerate(first):
+        last = first[s + 1] if s + 1 < len(first) else len(bounds) - 1
+        for k in range(bounds[g], bounds[g + 1]):
+            number = master[k].get("number", "")
+            out[k] = str(int(number) - dropped) if number.isdigit() else number
+        dropped += bounds[last] - bounds[g + 1]
     return out
 
 

@@ -20,9 +20,11 @@ from shasheetreader.omr.audiveris_clefs import (
 from shasheetreader.omr.audiveris_collation import (
     CollationError,
     collate,
+    fragment_count,
     join_movements,
     merge_parts,
     read_book_movements,
+    split_fragments,
 )
 from shasheetreader.omr.measure_padding import pad_short_measures, trim_overfull_measures
 from shasheetreader.omr.rhythm_repair import repair_voice_rhythms
@@ -78,13 +80,15 @@ def postprocess(mxls: list[Path] | Path, omr: Path, dest: Path) -> PostprocessRe
         raw_parts = max(raw_parts, len(score.findall("part")))
         try:
             merged_movements.append(merge_parts(score, systems))
-            collated.append(collate(systems))
+            # Clefs are seen on Audiveris's own systems, split ones too.
+            collated.append(split_fragments(systems, collate(systems)))
         except CollationError as exc:
             if len(mxls) == 1:
                 raise
             failures.append(f"movement {k + 1}: {exc}")
             merged_movements.append(score)
-            collated.append([[] for _ in systems])  # its parts are unknown: no clef votes
+            # Its parts are unknown: no clef votes.
+            collated.append([[] for system in systems for _ in range(fragment_count(system))])
     joined, join_map = join_movements(merged_movements)
     # Octave clefs are voted on over the whole piece: one movement's handful of systems is too
     # few votes to overrule the rest.

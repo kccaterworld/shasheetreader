@@ -1,6 +1,11 @@
+import io
+import zipfile
+from dataclasses import replace
 from xml.etree import ElementTree as ET
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from shasheetreader.omr.audiveris_collation import (
     CollationError,
@@ -10,6 +15,8 @@ from shasheetreader.omr.audiveris_collation import (
     join_movements,
     merge_parts,
     names_match,
+    read_book_movements,
+    split_fragments,
 )
 
 
@@ -322,3 +329,91 @@ def test_merge_does_not_take_a_stray_letter_for_a_label():
     systems = [[P(None, 1)], [P("i", 2)]]
     merged = merge_parts(score, systems)
     assert [sp.findtext("part-name") for sp in merged.iter("score-part")] == ["Voice"]
+
+
+IL = 20  # interline of the drawn pages, pixels
+
+
+def _book(tmp_path, systems, joined):
+    """An .omr of one page: systems are lists of (logical id, staff top y, clef); joined says
+    which neighbouring systems a barline runs between. Every system has two measures."""
+    book = ET.Element("book")
+    sheet = ET.SubElement(ET.SubElement(book, "sheet", number="1"), "page", id="1")
+    score = ET.SubElement(book, "score")
+    for lid in sorted({lid for system in systems for lid, _, _ in system}):
+        ET.SubElement(score, "logical-part", id=str(lid), **{"staff-count": "1"})
+    ET.SubElement(score, "page", **{"sheet-number": "1", "sheet-page-id": "1"})
+    drawn = ET.Element("sheet")
+    ET.SubElement(ET.SubElement(drawn, "scale"), "interline", main=str(IL))
+    page = ET.SubElement(drawn, "page")
+    dark = np.zeros((1200, 800), dtype=bool)
+    staff_id = 0
+    for system in systems:
+        ET.SubElement(sheet, "system").extend(
+            ET.Element("part", {"logical-id": str(lid)}) for lid, _, _ in system
+        )
+        drawn_system = ET.SubElement(page, "system")
+        for _ in range(2):
+            ET.SubElement(drawn_system, "stack")
+        for lid, top, clef in system:
+            staff_id += 1
+            staff = ET.SubElement(ET.SubElement(drawn_system, "part", id=str(lid)), "staff",
+                                  id=str(staff_id))  # fmt: skip
+            lines = ET.SubElement(staff, "lines")
+            for k in range(5):
+                line = ET.SubElement(lines, "line")
+                for x in (100, 700):
+                    ET.SubElement(line, "point", x=str(x), y=str(top + k * IL))
+                dark[top + k * IL : top + k * IL + 2, 100:700] = True
+            sig = ET.SubElement(ET.SubElement(drawn_system, "sig"), "inters")
+            bounds = ET.SubElement(ET.SubElement(sig, "clef", shape=f"{clef}_CLEF",
+                                                 staff=str(staff_id)), "bounds")  # fmt: skip
+            bounds.attrib.update(x="110", y=str(top), w="20", h="80")
+        dark[system[0][1] : system[-1][1] + 4 * IL, 100:103] = True  # each system's barline
+    for upper, lower in joined:
+        dark[systems[upper][-1][1] : systems[lower][0][1], 100:103] = True
+    png = io.BytesIO()
+    Image.fromarray(np.where(dark, 0, 255).astype(np.uint8)).save(png, "PNG")
+    omr = tmp_path / "score.omr"
+    with zipfile.ZipFile(omr, "w") as z:
+        z.writestr("book.xml", ET.tostring(book))
+        z.writestr("sheet#1/sheet#1.xml", ET.tostring(drawn))
+        z.writestr("sheet#1/BINARY.png", png.getvalue())
+    return omr
+
+
+def test_a_system_audiveris_split_is_read_back_as_one(tmp_path):
+    """Its treble staff came out as one system and its bass staff as the next."""
+    systems = [[(2, 100, "G")], [(3, 260, "F")], [(2, 500, "G"), (3, 660, "F")]]
+    omr = _book(tmp_path, systems, joined=[(0, 1)])
+    [movement] = read_book_movements(omr)
+    assert [[(p.logical_id, p.fragment, p.offset) for p in s] for s in movement] == [
+        [(2, 0, 0.0), (3, 1, 8.0)],
+        [(2, 0, 0.0), (3, 0, 8.0)],
+    ]
+    assert split_fragments(movement, collate(movement)) == [[0], [1], [0, 1]]
+
+
+def test_systems_not_joined_by_a_line_stay_apart(tmp_path):
+    systems = [[(2, 100, "G")], [(3, 260, "F")], [(2, 500, "G"), (3, 660, "F")]]
+    [movement] = read_book_movements(_book(tmp_path, systems, joined=[]))
+    assert [[p.logical_id for p in s] for s in movement] == [[2], [3], [2, 3]]
+
+
+def test_merge_lays_the_measures_of_a_split_system_side_by_side():
+    """Audiveris exported the split system as two: the bass's measures 3-4 are 1-2's."""
+
+    def part(first, second, third):  # each a pair of pitches, or None for rests
+        return [
+            _measure(n, divisions=1 if n == 1 else None, new_system=n in (3, 5), pitch=pitch)
+            for n, pitch in enumerate([*(first or [None] * 2), *(second or [None] * 2), *third], 1)
+        ]
+
+    score = _score({"P1": part("CD", None, "GA"), "P2": part(None, "EF", "BC")},
+                   {"P1": "Voice", "P2": "Voice"})  # fmt: skip
+    split = [G(1, 0), replace(G(2, 8, "F"), fragment=1)]
+    merged = merge_parts(score, [split, [G(1, 0), G(2, 8, "F")]])
+    parts = merged.findall("part")
+    steps = [[m.findtext("note/pitch/step") for m in p.findall("measure")] for p in parts]
+    assert steps == [list("CDGA"), list("EFBC")]
+    assert [m.get("number") for m in parts[1].findall("measure")] == ["1", "2", "3", "4"]
