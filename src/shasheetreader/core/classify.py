@@ -53,10 +53,17 @@ _SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)\.?$", re
 _OCR_SECTION = re.compile(r"^([SATBsatb])\.?\s*([Il|!\[\]]{1,3})$")
 _SECTION_WORD = {"s": "Soprano", "a": "Alto", "t": "Tenor", "b": "Bass"}
 _INITIAL = re.compile(r"^([SATBsatb])\.?$")
+# A section's word as editions print it, Italian and German too, spelt as singers here read it.
+_SPELLED = {
+    "soprano": "Soprano", "sopran": "Soprano", "mezzo": "Mezzo", "alto": "Alto", "alt": "Alto",
+    "tenor": "Tenor", "tenore": "Tenor", "baritone": "Baritone", "bariton": "Baritone",
+    "baritono": "Baritone", "bass": "Bass", "basso": "Bass",
+}  # fmt: skip
+_WORDS = "|".join(sorted(_SPELLED, key=len, reverse=True))
 # "Soprano II", "Alto 1": a section's full word and its number, either way of writing it.
-_NUMBERED_SECTION = re.compile(
-    r"^(soprano|mezzo|alto|tenor|baritone|bass)\.?\s*(i{1,3}|iv|\d+)\.?$", re.IGNORECASE
-)
+_NUMBERED_SECTION = re.compile(rf"^({_WORDS})\.?\s*(i{{1,3}}|iv|\d+)\.?$", re.IGNORECASE)
+# "Tenore.", "Basso-.": the word alone, with what OCR or the edition left after it.
+_SECTION_WORD_ONLY = re.compile(rf"^({_WORDS})[\s.\-:,]*$", re.IGNORECASE)
 _ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
 # After the full word, OCR's l, |, ] and the like can only be a numeral: "Soprano l".
 _OCR_NUMBERED = re.compile(
@@ -91,7 +98,9 @@ def section_name(name: str) -> str | None:
     if found := _SECTION.match(cleaned):
         word = _SECTION_WORD[found.group(1)[0].lower()]
     elif found := _NUMBERED_SECTION.match(cleaned):
-        word = found.group(1).capitalize()
+        word = _SPELLED[found.group(1).lower()]
+    elif found := _SECTION_WORD_ONLY.match(cleaned):
+        return _SPELLED[found.group(1).lower()]
     else:
         return None
     index = found.group(2).lower()

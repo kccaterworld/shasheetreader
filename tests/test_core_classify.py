@@ -89,14 +89,17 @@ def test_names_are_not_mistaken_for_garbled_sections():
 
 def test_section_labels_are_spelt_out_one_way():
     """OCR lost the first system's "Soprano", leaving the later systems' "S" beside "Alto";
-    another score writes "Soprano I" beside "Alto 2". Singers see these names."""
+    another score writes "Soprano I" beside "Alto 2", and an Italian one "Tenore." and
+    "Basso". Singers see these names."""
     names = ["S", "A.", "Tenor", "B", "Soprano I", "Alto 2", "Ten. II", "bass1", "Basso continuo",
-             "S2.", "Soprano l", "Alto ll"]  # fmt: skip
+             "S2.", "Soprano l", "Alto ll", "Tenore.", "Basso-.", "Sopran",
+             "Tenore II"]  # fmt: skip
     s = _score(*(_part(f"P{i}", n) for i, n in enumerate(names)))
     classify(s)
     assert [p.name for p in s.parts] == [
         "Soprano", "Alto", "Tenor", "Bass", "Soprano 1", "Alto 2", "Tenor 2", "Bass 1",
-        "Basso continuo", "Soprano 2", "Soprano 1", "Alto 2",
+        "Basso continuo", "Soprano 2", "Soprano 1", "Alto 2", "Tenor", "Bass", "Soprano",
+        "Tenor 2",
     ]  # fmt: skip
     assert "name read as 'S'" in s.parts[0].evidence
     assert not any("name read as" in e for e in s.parts[2].evidence)

@@ -110,6 +110,9 @@ def test_a_piano_read_as_two_parts_in_one_system_is_still_one_part():
     reference, mapping = collate_layout(systems)
     assert [p.staff_count for p in reference] == [1, 1, 2]
     assert mapping == [[0, 1, 2, 2], [0, 1, 2], [0, 1, 2]]
+    # The upper hand may carry the piano's label, where the whole piano has none.
+    labelled = [P("S", 1), P("A", 2), P("PIANO.", 3), P(None, 4)]
+    assert collate_layout([labelled, systems[1], systems[2]])[1][0] == [0, 1, 2, 2]
     # Hands with labels of their own are singers' staves, as the piano's layout is not the usual.
     singers = [P("S", 1), P("A", 2), P("T", 3), P("B", 4)]
     assert collate_layout([singers, systems[1]])[1] == [[0, 1, 2, 3], [0, 1, 4]]

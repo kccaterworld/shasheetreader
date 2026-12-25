@@ -443,6 +443,10 @@ def collate_closed(
     return reference, mapping, closed
 
 
+# A label naming a keyboard, as a two-staff part's label on its upper staff may.
+_KEYBOARD = re.compile(r"pian|pno|pf|klav|organ|orgel|harp|cembal|accomp|keyboard", re.IGNORECASE)
+
+
 def _signature(system: list[PhysicalPart]) -> tuple[int, ...]:
     return tuple(p.staff_count for p in system)
 
@@ -453,7 +457,8 @@ def _split_at(system: list[PhysicalPart], layout: list[PhysicalPart]) -> int | N
 
     The engine reads a piano's hands as two parts in some systems of a scan, where the brace
     is faint or broken. The rest of the system must be there, part for part, to say so; and the
-    two must have no labels of their own (singers on staves of their own would).
+    two must have no labels of their own (singers on staves of their own would), but for the
+    part's own label on the upper one: its name, or a keyboard's ("PIANO.") where it has none.
     """
     sig, want = _signature(system), _signature(layout)
     if len(sig) != len(want) + 1 or len(want) < 2:
@@ -462,8 +467,10 @@ def _split_at(system: list[PhysicalPart], layout: list[PhysicalPart]) -> int | N
         if count == 2 and sig[i] == sig[i + 1] == 1 and sig[:i] == want[:i]:
             if sig[i + 2 :] != want[i + 1 :] or system[i + 1].name:
                 return None
-            upper = system[i].name
-            return i if not upper or names_match(upper, layout[i].name) else None
+            upper, whole = system[i].name, layout[i].name
+            if not upper or names_match(upper, whole) or (not whole and _KEYBOARD.search(upper)):
+                return i
+            return None
     return None
 
 
@@ -1021,9 +1028,12 @@ def join_movements(scores: list[ET.Element]) -> tuple[ET.Element, list[list[int]
             out.append(copy.deepcopy(child))
     part_list = ET.SubElement(out, "part-list")
     for c in range(len(reference)):
-        # Named from a movement that has the part to itself, not a staff it shares.
+        # Named from a movement that has the part to itself, not a staff it shares; the first
+        # that has a label for it, if any does (the engine reads labels on some pages only).
+        own = [s for s in range(len(scores)) if c in mapping[s] and c not in closed[s]]
+        labelled = [s for s in own if layouts[s][mapping[s].index(c)].name]
         s = next(
-            (s for s in range(len(scores)) if c in mapping[s] and c not in closed[s]),
+            iter(labelled or own),
             next(s for s in range(len(scores)) if c in mapping[s] or c in closed[s]),
         )
         k = mapping[s].index(c) if c in mapping[s] else closed[s][c][0]
