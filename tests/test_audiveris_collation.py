@@ -12,6 +12,7 @@ from shasheetreader.omr.audiveris_collation import (
     CollationError,
     PhysicalPart,
     collate,
+    collate_closed,
     collate_layout,
     join_movements,
     merge_parts,
@@ -30,6 +31,10 @@ from shasheetreader.omr.audiveris_collation import (
         ("T 1", "Tenor 1"),
         ("Bar.", "Baritone"),
         ("81", "Soprano 1"),  # OCR's "S1"
+        ("S1", "Sl"),  # OCR's "S I" or "S1"
+        ("SI", "Soprano 1"),
+        ("SI]", "S2"),  # OCR's "S II"
+        ("SZ", "S2"),  # OCR's "S2"
     ],
 )
 def test_names_match(a, b):
@@ -38,7 +43,16 @@ def test_names_match(a, b):
 
 @pytest.mark.parametrize(
     ("a", "b"),
-    [("S.", "Alto"), ("T1", "Tenor 2"), (None, "Bass"), ("", "Bass"), ("Pno.", "Soprano")],
+    [
+        ("S.", "Alto"),
+        ("T1", "Tenor 2"),
+        (None, "Bass"),
+        ("", "Bass"),
+        ("Pno.", "Soprano"),
+        ("Sl", "S2"),
+        ("Si", "S1"),  # a word, not OCR's numeral
+        ("S", "Solo"),  # a section is not a soloist
+    ],
 )
 def test_names_do_not_match(a, b):
     assert not names_match(a, b)
@@ -74,6 +88,53 @@ def test_a_staff_labelled_for_another_number_of_its_section_is_not_that_part():
     first = [G(3, 0), G(4, 13, name="Soprano 2"), G(5, 26), G(6, 39, name="Alto 2")]
     later = [G(3, 0), G(4, 13), G(5, 26), G(6, 39)]
     assert collate([full, first, later]) == [[0, 1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4]]
+
+
+def test_a_label_ocr_misread_still_finds_its_part():
+    """SSAA under a descant, the reference's "S1" read as "Sl". A system without the descant
+    labels its staves "S1", "SZ" and "A.": they are the three under it, not the top three."""
+    full = [G(1, 0, name="descant"), G(2, 13, name="Sl"), G(3, 26, name="S2"), G(4, 39)]
+    later = [G(5, 0, name="S1"), G(6, 13, name="SZ"), G(7, 28, name="A.")]
+    assert collate([full, later]) == [[0, 1, 2, 3], [1, 2, 3]]
+
+
+def test_a_section_its_labels_number_sings_one_staff_in_unison():
+    """The labels number the sopranos' two staves (OCR's "Sl" and "SI]" for S I and S II); a
+    system printing one soprano staff, one line on it, gives that line to both."""
+    full = [G(1, 0, name="Sl"), G(2, 13, name="SI]"), G(3, 26, name="A."), G(4, 39, "F", "B.")]
+    one = [G(5, 0, name="S"), G(3, 13, name="A."), G(4, 26, "F", "B.")]
+    _, mapping, closed = collate_closed([full, one])
+    assert mapping[1] == [0, 2, 3]
+    assert closed[1] == {0: (0, True), 1: (0, False)}
+
+
+def test_a_treble_clef_with_an_8_under_it_is_the_tenors():
+    """Only the tenors sing: their one staff is not the sopranos', whatever the order says."""
+    tenor = PhysicalPart(None, 3, 1, 24, "G", octave_below=True)
+    full = [G(1, 0), G(2, 12), tenor, G(4, 36, "F")]
+    alone = [PhysicalPart(None, 5, 1, 0, "G", octave_below=True)]
+    assert collate([full, alone]) == [[0, 1, 2, 3], [2]]
+
+
+def test_labels_of_the_reference_layout_place_a_system_the_reference_has_none_on():
+    """The engine read no labels on the first full system, but did on the next of its layout:
+    "T." and "B." alone are the tenors and basses, not the top two staves."""
+    plain = [G(1, 0), G(2, 12), G(3, 24), G(4, 36)]
+    named = [G(5, 0, name="S."), G(6, 12, name="A."), G(7, 24, name="T."), G(8, 36, name="B.")]
+    low = [G(9, 0, name="T."), G(10, 12, name="B.")]
+    assert collate([plain, named, low]) == [[0, 1, 2, 3], [0, 1, 2, 3], [2, 3]]
+
+
+def test_a_soloists_staff_is_a_part_of_its_own():
+    """A soloist over the altos while the sopranos rest, then over the sopranos: not the
+    sopranos' part, but one of its own, above the part under it where it first appears."""
+    piano = PhysicalPart(None, 7, 2, 48, "G")
+    full = [G(1, 0, name="S."), G(2, 12, name="A."), G(3, 24, name="T."), G(4, 36, "F"), piano]
+    solo = [G(5, 0, name="(Solo)"), G(2, 12, name="A."), G(3, 24), G(4, 36, "F"), piano]
+    both = [G(5, 0, name="(Solo)"), G(6, 12, name="(others)"), G(2, 24), G(3, 36), G(4, 48, "F")]
+    reference, mapping = collate_layout([full, solo, both])
+    assert [p.name for p in reference] == ["S.", "(Solo)", "A.", "T.", None, None]
+    assert mapping == [[0, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 0, 2, 3, 4]]
 
 
 def test_dropped_part_maps_by_name_then_order():
@@ -628,6 +689,52 @@ def test_a_system_in_closed_score_gives_each_singer_their_line():
         [["A4"], ["B4"] * 4],
         [["E4"], ["G3"] * 4],
         [["C3"], ["G2"] * 4],
+    ]
+
+
+def test_a_section_divided_over_two_staves_shares_one_where_the_score_prints_one():
+    """The altos on two staves in the first system; on one in the second, two lines on it; and
+    singing in unison on it in the third, the sopranos resting. Each half takes its line, and
+    both the unison; the halves are named after the section's label."""
+    score = _score(
+        {
+            "P1": [
+                _bar(1, "C5", clef="G"),
+                _bar(2, "D5", new_system=True),
+                _bar(3, new_system=True),
+            ],
+            "P2": [_bar(1, "A4", clef="G"), _bar(2, new_system=True), _bar(3, new_system=True)],
+            "P3": [_bar(1, "F4", clef="G"), _bar(2, new_system=True), _bar(3, new_system=True)],
+            "P4": [
+                _bar(1, "C3", clef="F"),
+                _bar(2, "D3", new_system=True),
+                _bar(3, "E3", new_system=True),
+            ],
+            "P5": [
+                _bar(1),
+                _bar(2, "B4", "G4", new_system=True, clef="G", times=4),
+                _bar(3, "A4", new_system=True, times=4),
+            ],
+        },
+        {"P1": "S.", "P2": "", "P3": "", "P4": "B.", "P5": "A."},
+    )
+    systems = [
+        [G(1, 0, "G", "S."), G(2, 12), G(3, 24), G(4, 36, "F", "B.")],
+        [G(1, 0, "G", "S."), G(5, 12, "G", "A."), G(4, 24, "F", "B.")],
+        [G(5, 0, "G", "A."), G(4, 12, "F", "B.")],
+    ]
+    merged = merge_parts(score, with_lines(score, systems))
+    assert [sp.findtext("part-name") for sp in merged.iter("score-part")] == [
+        "S.",
+        "A. 1",
+        "A. 2",
+        "B.",
+    ]
+    assert [_sounding(p) for p in merged.findall("part")] == [
+        [["C5"], ["D5"], []],
+        [["A4"], ["B4"] * 4, ["A4"] * 4],
+        [["F4"], ["G4"] * 4, ["A4"] * 4],
+        [["C3"], ["D3"], ["E3"]],
     ]
 
 

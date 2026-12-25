@@ -39,6 +39,8 @@ class PhysicalPart:
     # sheets; None when unknown (a MusicXML layout has neither).
     offset: float | None = None
     clef: str | None = None
+    # That clef has an 8 under it: the tenors' treble. The engine misses the 8 at times.
+    octave_below: bool = False
     # Which of the systems Audiveris split this one into the part was read in, top-down; its
     # measures are that system's. 0 for a system it read whole.
     fragment: int = 0
@@ -138,8 +140,17 @@ def _system(
             raise CollationError("a part in the book has no logical part")
         lid = int(part.get("logical-id"))
         name = labels[k] if printed else part.get("name")
+        family, below = (clef[:1], clef[1:] == "8") if clef else (None, False)
         parts.append(
-            PhysicalPart(name, lid, counts.get(lid, 1), offset, clef, printed=bool(printed))
+            PhysicalPart(
+                name,
+                lid,
+                counts.get(lid, 1),
+                offset,
+                family,
+                printed=bool(printed),
+                octave_below=below,
+            )
         )
     return parts
 
@@ -157,7 +168,8 @@ class _Layout:
     """A system as the sheet draws it. Positions in pixels, unless said otherwise."""
 
     # Each part's first staff: its top line, in interlines below the page top, and its clef
-    # ("G", "F", "C" or "P" for percussion). Empty if a staff has no lines to measure.
+    # ("G", "F", "C" or "P" for percussion; "G8" for a treble clef with an 8 under it). Empty if
+    # a staff has no lines to measure.
     places: list[tuple[float, str | None]]
     staves: int
     measures: int
@@ -193,7 +205,7 @@ def _sheet_layout(
     for page in sheet.findall("page"):
         systems = []
         for system in page.findall("system"):
-            clefs: dict[str, tuple[float, str]] = {}  # staff id -> leftmost clef's (x, family)
+            clefs: dict[str, tuple[float, str]] = {}  # staff id -> leftmost clef's (x, kind)
             for clef in system.iter("clef"):
                 shape, staff = clef.get("shape") or "", clef.get("staff")
                 bounds = clef.find("bounds")
@@ -201,7 +213,7 @@ def _sheet_layout(
                     continue
                 x = float(bounds.get("x", 0))
                 if x < clefs.get(staff, (float("inf"), ""))[0]:
-                    clefs[staff] = (x, shape[:1])
+                    clefs[staff] = (x, "G8" if shape == "G_CLEF_8VB" else shape[:1])
             places: list[tuple[float, str | None]] = []
             for part in system.findall("part"):
                 points = part.findall("staff[1]/lines/line[1]/point")
@@ -300,16 +312,30 @@ def _label_like(name: str | None) -> bool:
     return len(letters) >= 2 or letters.upper() in ("S", "A", "T", "B")
 
 
+# OCR's readings of a section letter's number: the strokes of a roman numeral as l, |, ], [ or !
+# ("Sl" and "SI" are S I, "SI]" is S II), never a lowercase i, so that "Si" stays a word; and a 2
+# as Z ("SZ").
+_OCR_STROKES = re.compile(r"^([SATBsatb])\.?\s*([Il|!\[\]]{1,3})$")
+_OCR_TWO = re.compile(r"^([SATBsatb])\.?\s*[Zz]$")
+
+
 def _read_label(name: str | None) -> str:
-    """A label as compared: lower case letters and digits, with OCR's "81" read as "S1"."""
+    """A label as compared: lower case letters and digits, with OCR's "81", "Sl", "SI" and "SZ"
+    read as "S1", "S1", "S1" and "S2"."""
+    raw = (name or "").strip()
+    if found := _OCR_STROKES.match(raw):
+        return found.group(1).lower() + str(len(found.group(2)))
+    if found := _OCR_TWO.match(raw):
+        return found.group(1).lower() + "2"
     n = _norm(name)
     return "s" + n[1:] if re.fullmatch(r"8[1-4]", n) else n
 
 
 def names_match(a: str | None, b: str | None) -> bool:
-    """True when one name is plausibly the other or its abbreviation ("S." ~ "Soprano")."""
+    """True when one name is plausibly the other or its abbreviation ("S." ~ "Soprano"). A
+    soloist's is never a section's ("S." is not "Solo")."""
     na, nb = _read_label(a), _read_label(b)
-    if not na or not nb:
+    if not na or not nb or bool(_SOLO.search(a or "")) != bool(_SOLO.search(b or "")):
         return False
     if na == nb:
         return True
@@ -365,29 +391,75 @@ def collate_closed(
     they sit on the page (see _place), then by order among the remaining reference parts with
     the same staff count. A part that still has no place (say a piano left out of the longest
     system) becomes a canonical part of its own: a separate line is better than losing its
-    music.
+    music. It goes where the first system to have it puts it (see _in_place).
+
+    Where the reference's labels number a section's two staves, or some system's staff two
+    singers share takes two reference staves, the score divides that section over two staves:
+    a staff where the section sings in unison takes both too (see _place), in a second pass
+    where only the shared staves tell.
     """
     layouts = Counter(_signature(system) for system in systems)
     reference = list(_reference(systems, layouts))
+    base = len(reference)
+    known = _divided(_labelled(reference, systems))
+    first = _collated(systems, list(reference), layouts, known)
+    sections = known | frozenset(
+        j for shared in first[2] for j, (_, upper) in shared.items() if upper and j < base
+    )
+    reference, mapping, closed = (
+        _collated(systems, reference, layouts, sections) if sections != known else first
+    )
+    return _in_place(reference, base, mapping, closed)
+
+
+def _divided(reference: list[PhysicalPart]) -> frozenset[int]:
+    """The reference staves labelled as the first half of a section whose second half is the
+    staff under it ("S1" over "S2", OCR's "Al" over "All")."""
+    out = set()
+    for j in range(len(reference) - 1):
+        upper, lower = _read_label(reference[j].name), _read_label(reference[j + 1].name)
+        section = re.sub(r"\d", "", upper)
+        if (
+            section
+            and re.sub(r"\d", "", lower) == section
+            and (upper, lower)
+            == (
+                f"{section}1",
+                f"{section}2",
+            )
+        ):
+            out.add(j)
+    return frozenset(out)
+
+
+def _collated(
+    systems: list[list[PhysicalPart]],
+    reference: list[PhysicalPart],
+    layouts: Counter[tuple[int, ...]],
+    sections: frozenset[int],
+) -> tuple[list[PhysicalPart], list[list[int]], list[dict[int, tuple[int, bool]]]]:
+    """One pass of collate_closed against reference, which gains the parts of their own;
+    sections are the reference staves a section divides over with the one under each."""
     base = len(reference)  # parts appended later come from other systems: no common geometry
     ref_sig = [p.staff_count for p in reference]
     # Audiveris gives an unnamed staff the logical part of the staff in the same place on a
     # system it saw before, so a system made of exactly the logical parts of one that names
     # helped place (matching the reference's, or ruling one out) goes the same way, whatever its
     # spacing says.
-    named: dict[tuple[int, ...], list[int]] = {}
+    labelled = _labelled(reference, systems)
+    named: dict[tuple[int, ...], tuple[list[int | None], set[int]]] = {}
     for system in systems:
-        fixed = _matched_by_name(system, reference)
-        ruled_out = any(_numbers_differ(p.name, ref.name) for p in system for ref in reference)
+        fixed = _matched_by_name(system, labelled)
+        ruled_out = any(_numbers_differ(p.name, ref.name) for p in system for ref in labelled)
         if (fixed or ruled_out) and [p.staff_count for p in system] != ref_sig:
-            placed = _place(system, reference[:base], fixed)
+            placed = _placement(system, labelled, fixed, sections)
             if placed is not None:
                 named.setdefault(tuple(p.logical_id for p in system), placed)
     mapping = []
     closed: list[dict[int, tuple[int, bool]]] = []
     for system in systems:
         closed.append({})
-        if [p.staff_count for p in system] == ref_sig:
+        if [p.staff_count for p in system] == ref_sig and not _solo_moved(system, labelled):
             mapping.append(list(range(len(ref_sig))))
             continue
         at = _rejoined_at(system, reference[:base], layouts)
@@ -402,17 +474,30 @@ def collate_closed(
                     closed[-1][shared[i]] = (i, True)
                     closed[-1][shared[i] + 1] = (i, False)
             continue
-        fixed = _matched_by_name(system, reference)
-        same = named.get(tuple(p.logical_id for p in system))
-        if not fixed and same is not None:
-            mapping.append(list(same))
+        fixed = _matched_by_name(system, labelled + reference[base:])
+        placed = named.get(tuple(p.logical_id for p in system))
+        if fixed or placed is None:
+            placed = _placement(system, labelled, fixed, sections)
+        if placed is not None:
+            order = list(placed[0])
+            for i, j in enumerate(order):
+                if j is None:  # a part of its own: a soloist's of that name, or an earlier
+                    j = fixed.get(i)  # system's extra one
+                    solos = [k for k, ref in enumerate(reference) if _SOLO.search(ref.name or "")]
+                    if j is None or (j < base and j not in solos) or j in order:
+                        j = next((k for k in solos if k not in order), None)
+                    if j is None:
+                        reference.append(system[i])
+                        j = len(reference) - 1
+                    order[i] = j
+            mapping.append(order)  # type: ignore[arg-type]  # every part placed
+            two = placed[1]
+            for i in two:
+                closed[-1][order[i]] = (i, True)
+                closed[-1][order[i] + 1] = (i, False)
             continue
         assigned: list[int | None] = [fixed.get(i) for i in range(len(system))]
         used: set[int] = set(fixed.values())
-        placed = _place(system, reference[:base], fixed)
-        if placed is not None:
-            mapping.append(placed)
-            continue
         floor = -1
         for i, part in enumerate(system):
             if assigned[i] is not None:
@@ -441,6 +526,96 @@ def collate_closed(
                 used.add(j)
         mapping.append([a for a in assigned if a is not None])  # all assigned by now
     return reference, mapping, closed
+
+
+def _in_place(
+    reference: list[PhysicalPart],
+    base: int,
+    mapping: list[list[int]],
+    closed: list[dict[int, tuple[int, bool]]],
+) -> tuple[list[PhysicalPart], list[list[int]], list[dict[int, tuple[int, bool]]]]:
+    """reference, mapping and closed with the parts after the reference's own (base) moved to
+    where the first system to have each puts it: over the part below it there, or at the bottom
+    (parts missing from that system may sit between it and the part above)."""
+    order = list(range(base))
+    for c in range(base, len(reference)):
+        s = next(s for s, m in enumerate(mapping) if c in m)
+        below = [k for k in mapping[s][mapping[s].index(c) + 1 :] if k in order]
+        order.insert(order.index(below[0]) if below else len(order), c)
+    if order == list(range(len(reference))):
+        return reference, mapping, closed
+    new = {old: k for k, old in enumerate(order)}
+    return (
+        [reference[old] for old in order],
+        [[new[c] for c in m] for m in mapping],
+        [{new[c]: line for c, line in shared.items()} for shared in closed],
+    )
+
+
+# A label naming one section, as _norm leaves it ("A." is "a").
+_SECTION_LABEL = re.compile(
+    r"^(s|a|t|b|sop|soprano|sopran|mezzo|alt|alto|contralto|ten|tenor|tenore|bar|bari|baritone"
+    r"|bariton|bas|bass|basso)$"
+)
+# A staff labelled for a soloist ("Solo", "S. solo", "Soloist").
+_SOLO = re.compile(r"\bsolo", re.IGNORECASE)
+
+
+def _placement(
+    system: list[PhysicalPart],
+    reference: list[PhysicalPart],
+    fixed: dict[int, int],
+    sections: frozenset[int] = frozenset(),
+) -> tuple[list[int | None], set[int]] | None:
+    """_place, with the system's parts of their own left out (None): those its names tie to a
+    part after the reference's, and soloists' staves (the soprano solo over the sopranos, who
+    sing on, is not one of them; nor need it be where the reference has a soloist's)."""
+    keep = [
+        i
+        for i, part in enumerate(system)
+        if fixed.get(i, -1) < len(reference) and not _SOLO.search(part.name or "")
+    ]
+    order: list[int | None] = [None] * len(system)
+    if not keep:
+        return order, set()
+    placed = _place(
+        [system[i] for i in keep],
+        reference,
+        {k: fixed[i] for k, i in enumerate(keep) if i in fixed},
+        sections,
+    )
+    if placed is None:
+        return None
+    for k, i in enumerate(keep):
+        order[i] = placed[0][k]
+    return order, {keep[k] for k in placed[1]}
+
+
+def _labelled(
+    reference: list[PhysicalPart], systems: list[list[PhysicalPart]]
+) -> list[PhysicalPart]:
+    """The reference, its unlabelled parts named after the label a system of its layout gives
+    the staff in their place, for matching names: the engine may have read no labels on the
+    system it is, and the others of its layout map to it staff for staff."""
+    out = list(reference)
+    for system in systems:
+        if _signature(system) != _signature(reference):
+            continue
+        if _solo_moved(system, reference):
+            continue
+        for j, part in enumerate(system):
+            if not out[j].name and _label_like(part.name):
+                out[j] = replace(out[j], name=part.name)
+    return out
+
+
+def _solo_moved(system: list[PhysicalPart], reference: list[PhysicalPart]) -> bool:
+    """Whether system has a soloist's staff where the reference, of its layout, has another
+    part's: a layout of its own, whatever its staff counts."""
+    return any(
+        _SOLO.search(part.name or "") and not _SOLO.search(ref.name or "")
+        for part, ref in zip(system, reference, strict=False)
+    )
 
 
 # A label naming a keyboard, as a two-staff part's label on its upper staff may.
@@ -617,20 +792,46 @@ def _matched_by_name(system: list[PhysicalPart], reference: list[PhysicalPart]) 
 # usual. Costs are in log-ratio units past that allowance.
 GAP_TOLERANCE = math.log(1.35)
 CLEF_MISMATCH = 1.0  # outweighs a doubled gap (0.39): a bass staff is never a soprano's
+# A treble clef with an 8 under it where the other has none: tenors' and altos' staves, unless
+# the engine missed the 8. Decides only where the gaps do not.
+OCTAVE_MISMATCH = 0.1
+# A staff taking one of the two staves of a section the score divides: one half resting. Where
+# the score prints one staff for the section, both halves sing it.
+HALF_SECTION = 0.02
 TOP_DOWN = 1e-3  # when nothing else decides, keep parts as high up as they will go
 SKIPPED = 0.1  # without positions, prefer neighbours to stay neighbours
 
 
+def _clef_cost(part: PhysicalPart, ref: PhysicalPart) -> float:
+    """What part's clef says against its being ref (see CLEF_MISMATCH, OCTAVE_MISMATCH)."""
+    if not part.clef or not ref.clef:
+        return 0.0
+    if part.clef != ref.clef:
+        return CLEF_MISMATCH
+    return OCTAVE_MISMATCH if part.octave_below != ref.octave_below else 0.0
+
+
 def _place(
-    system: list[PhysicalPart], reference: list[PhysicalPart], fixed: dict[int, int]
-) -> list[int] | None:
-    """Map a system's parts onto reference parts by where they sit, or None if that is unknown.
+    system: list[PhysicalPart],
+    reference: list[PhysicalPart],
+    fixed: dict[int, int],
+    sections: frozenset[int] = frozenset(),
+) -> tuple[list[int], set[int]] | None:
+    """Map a system's parts onto reference parts by where they sit, or None if that is unknown;
+    with the parts that two reference parts share.
 
     A system lacking some parts, because they rest or because a staff went unrecognized,
     keeps the others' spacing: a missing staff leaves a gap twice the usual, and the staves
     keep their clefs. The best mapping keeps the parts in order, gives name matches (fixed)
     their part, and best agrees with the reference on gaps and clefs. Without names, order
     alone would put the parts at the top whatever was missing.
+
+    A staff two singers share (its lines) may take two neighbouring reference staves of one
+    line each: the altos on one staff where the reference divides them over two. It then sits
+    where the upper of them would, and the staff under it where the one under the lower would.
+    The shared staff maps to the upper; it is in the set returned. A staff of one line may take
+    two such staves only where the score is known to divide a section over them (sections: the
+    upper of each pair): the section sings in unison there.
 
     Movements have no positions, only clefs; then parts that are neighbours in the system
     stay neighbours unless the clefs say otherwise.
@@ -639,7 +840,9 @@ def _place(
     geometry = all(p.offset is not None for p in (*system, *reference))
     if not geometry and not any(p.clef for p in system):
         return None
-    taken = set(fixed.values())
+    # A soloist's part is placed by name alone (see _placement), and takes none of the others.
+    soloists = {j for j, ref in enumerate(reference) if _SOLO.search(ref.name or "")}
+    taken = set(fixed.values()) | soloists
 
     def own(i: int, j: int) -> float:  # inf when part i cannot be reference part j
         part, ref = system[i], reference[j]
@@ -647,38 +850,67 @@ def _place(
             return math.inf
         if _numbers_differ(part.name, ref.name):
             return math.inf
-        clash = part.clef and ref.clef and part.clef != ref.clef
-        return (CLEF_MISMATCH if clash else 0.0) + TOP_DOWN * j
+        half = HALF_SECTION if j in sections or j - 1 in sections else 0.0
+        return _clef_cost(part, ref) + TOP_DOWN * j + half
+
+    # A system that is only a piano's hands, read as two one-staff parts of chords, looks like
+    # shared staves: none where the reference has a part of more staves and the system none.
+    hands = any(r.staff_count > 1 for r in reference) and all(p.staff_count == 1 for p in system)
+
+    def shared(i: int, j: int) -> float:  # inf when part i cannot be reference parts j and j + 1
+        part = system[i]
+        if hands or j < 0 or j + 1 >= m or part.staff_count != 1:
+            return math.inf
+        if part.lines != 2 and j not in sections:
+            return math.inf
+        refs = reference[j], reference[j + 1]
+        if any(ref.staff_count != 1 or ref.lines != 1 for ref in refs) or j + 1 in taken:
+            return math.inf
+        if (fixed[i] != j) if i in fixed else j in taken:
+            return math.inf
+        if any(_numbers_differ(part.name, ref.name) for ref in refs):
+            return math.inf
+        return sum(_clef_cost(part, ref) for ref in refs) + TOP_DOWN * j
 
     def gap_cost(mine: float, theirs: float) -> float:
         if mine <= 0 or theirs <= 0:
             return math.inf
         return max(0.0, abs(math.log(mine / theirs)) - GAP_TOLERANCE)
 
-    cost = [[own(0, j) for j in range(m)]] + [[math.inf] * m for _ in range(n - 1)]
-    back = [[-1] * m for _ in range(n)]
-    for i in range(1, n):
-        gap = system[i].offset - system[i - 1].offset if geometry else 0.0
+    # cost[i][j]: the best mapping of parts 0..i with part i ending on reference part j; back
+    # holds the part before's end, and whether part i takes j - 1 and j together.
+    cost = [[math.inf] * m for _ in range(n)]
+    back = [[(-1, False)] * m for _ in range(n)]
+    for i in range(n):
+        gap = system[i].offset - system[i - 1].offset if geometry and i else 0.0
         for j in range(m):
-            here = own(i, j)
-            if here == math.inf:
-                continue
-            for k in range(j):
-                if cost[i - 1][k] < math.inf:
-                    c = cost[i - 1][k] + here
-                    if geometry:
-                        c += gap_cost(gap, reference[j].offset - reference[k].offset)
-                    else:  # clefs only (movements): parts left out between matches cost a little
-                        c += SKIPPED * (j - k - 1)
-                    if c < cost[i][j]:
-                        cost[i][j], back[i][j] = c, k
+            for top, here, two in ((j, own(i, j), False), (j - 1, shared(i, j - 1), True)):
+                if here == math.inf:
+                    continue
+                if i == 0:
+                    if here < cost[i][j]:
+                        cost[i][j], back[i][j] = here, (-1, two)
+                    continue
+                for k in range(top):
+                    if cost[i - 1][k] < math.inf:
+                        c = cost[i - 1][k] + here
+                        if geometry:
+                            c += gap_cost(gap, reference[top].offset - reference[k].offset)
+                        else:  # clefs only (movements): parts left out between matches cost
+                            c += SKIPPED * len(set(range(k + 1, top)) - soloists)
+                        if c < cost[i][j]:
+                            cost[i][j], back[i][j] = c, (k, two)
     j = min(range(m), key=lambda j: cost[n - 1][j], default=-1)
     if j < 0 or cost[n - 1][j] == math.inf:
         return None
-    out = [0] * n
+    out, two_of = [0] * n, set()
     for i in range(n - 1, -1, -1):
-        out[i], j = j, back[i][j]
-    return out
+        k, two = back[i][j]
+        out[i] = j - 1 if two else j
+        if two:
+            two_of.add(i)
+        j = k
+    return out, two_of
 
 
 def _measure_keys(measures: list[ET.Element]) -> list[tuple[str | None, int]]:
@@ -828,6 +1060,15 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
         for phys, c in zip(system, m, strict=True):
             if phys.name and c not in shared:  # a shared staff's label names neither singer
                 labels[c].add(_norm(phys.name))
+    # A section's label on a staff the two halves of a divided section share (the altos' "A.",
+    # where other systems give each half a staff): each half's name, where it has no label of
+    # its own. Two sections' label ("S.A.") names neither.
+    halves: dict[int, str] = {}
+    for system, shared in zip(systems, closed, strict=True):
+        for c, (i, upper) in shared.items():
+            label = system[i].name or ""
+            if c not in halves and _SECTION_LABEL.match(_norm(label)):
+                halves[c] = f"{label.strip()} {1 if upper else 2}"
     for c, ref in enumerate(reference):
         # The reference system may be one where Audiveris read no labels: then the part is
         # named after a staff that did have one, in whichever system mapped it here.
@@ -847,7 +1088,9 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
             # staff it gave that id, which may be another part's ("Alto" over "Tenor Bass" on a
             # first system of one choir staff): that name is not this part's.
             given = _norm(sp.findtext("part-name"))
-            if given and given not in labels[c] and any(given in other for other in labels):
+            if c in halves:
+                name = halves[c]
+            elif given and given not in labels[c] and any(given in other for other in labels):
                 name = "Voice"  # Audiveris's own name for a part it read no label for
         if name:
             for tag in ("part-name", "part-abbreviation"):
