@@ -1201,11 +1201,13 @@ def _closing_numbers(master: list[ET.Element], bounds: list[int], first: list[in
     return out
 
 
-def _layout(score: ET.Element) -> list[PhysicalPart]:
+def _layout(score: ET.Element, first_id: int = 0) -> list[PhysicalPart]:
     """A score's parts as one 'system', so movements can be collated like systems are.
 
     Audiveris exports a part it read no label for as "Voice", so that name says nothing about
-    which part it is: such parts are placed by clef, like unnamed staves in a system.
+    which part it is: such parts are placed by clef, like unnamed staves in a system. Their
+    logical ids count from first_id: within a book a logical part is the same part from system
+    to system, but a movement's part 2 is not another's.
     """
     names = {
         sp.get("id"): None
@@ -1220,7 +1222,7 @@ def _layout(score: ET.Element) -> list[PhysicalPart]:
         layout.append(
             PhysicalPart(
                 names.get(part.get("id")),
-                i,
+                first_id + i,
                 staves,
                 clef=_usual_clef(part),
                 lines=2 if two_lines(total, together) else 1,
@@ -1264,7 +1266,9 @@ def join_movements(scores: list[ET.Element]) -> tuple[ET.Element, list[list[int]
     """
     if len(scores) == 1:
         return scores[0], [list(range(len(scores[0].findall("part"))))]
-    layouts = [_layout(score) for score in scores]
+    layouts: list[list[PhysicalPart]] = []
+    for score in scores:
+        layouts.append(_layout(score, sum(len(layout) for layout in layouts)))
     reference, mapping, closed = collate_closed(layouts)
 
     out = ET.Element(scores[0].tag, scores[0].attrib)

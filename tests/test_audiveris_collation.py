@@ -281,6 +281,33 @@ def _movement(parts: dict[str, list[ET.Element]], staves: dict[str, int] | None 
     return score
 
 
+def test_movements_parts_are_not_the_same_parts_by_number():
+    """Within a book a logical part is one part from system to system, but each movement's parts
+    are its own: where a soloist's movement (Solo, Piano) goes says nothing about a men's
+    chorus movement's (T, B), though both are parts 1 and 2."""
+
+    def movement(parts: list[tuple[str, str, int]]) -> ET.Element:
+        ids = [f"P{i + 1}" for i in range(len(parts))]
+        score = _score(
+            {pid: [_measure(1, divisions=1, clef=clef, pitch="C")]
+             for pid, (_, clef, _) in zip(ids, parts, strict=True)},
+            {pid: name for pid, (name, _, _) in zip(ids, parts, strict=True)},
+        )  # fmt: skip
+        for part, (_, _, staves) in zip(score.findall("part"), parts, strict=True):
+            if staves > 1:
+                ET.SubElement(part.find("measure/attributes"), "staves").text = str(staves)
+        for note in score.iter("note"):
+            ET.SubElement(note, "duration").text = "4"
+        return score
+
+    choir = [("Voice", "G", 1), ("Voice", "G", 1), ("Voice", "G", 1), ("Voice", "F", 1)]
+    full = movement([*choir, ("Piano", "G", 2)])
+    solo = movement([("Solo", "G", 1), ("Piano", "G", 2)])
+    men = movement([("Voice", "G", 1), ("Voice", "F", 1)])
+    _, mapping = join_movements([full, solo, men])
+    assert mapping[2] == [2, 3]  # the tenors and basses, not a part of its own and the piano
+
+
 def test_join_movements_renumbers_and_matches_parts_by_layout():
     first = _movement(
         {
