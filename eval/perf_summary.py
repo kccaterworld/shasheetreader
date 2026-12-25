@@ -25,7 +25,7 @@ def main() -> None:
     for run in runs:
         for f in sorted(run.glob("audiveris/*/run.json")):
             r = json.loads(f.read_text())
-            rows.append((r["wall_s"], r["pages"], r["peak_mb"] or 0))
+            rows.append((r["wall_s"], r["pages"], r["peak_mb"]))  # None: not recorded
             settings.update(c for c in r.get("constants", []) if "Language" not in c)
             mxls, omr = movement_files(f.parent), next(f.parent.glob("*.omr"), None)
             if mxls and omr:
@@ -39,6 +39,7 @@ def main() -> None:
     if not rows:
         sys.exit("no run.json files found")
     per_page = [w / p for w, p, _ in rows]
+    peaks = [m for _, _, m in rows if m is not None]
     one_page = [w for w, p, _ in rows if p == 1]
     cells = [
         time.strftime("%Y-%m-%d"),
@@ -48,7 +49,7 @@ def main() -> None:
         f"{sum(w for w, _, _ in rows) / sum(p for _, p, _ in rows):.1f}",
         f"{min(per_page):.1f}–{max(per_page):.1f}",
         f"{statistics.median(one_page):.1f}" if one_page else "–",
-        f"{statistics.median(m for _, _, m in rows):.0f} / {max(m for _, _, m in rows)}",
+        f"{statistics.median(peaks):.0f} / {max(peaks)}" if peaks else "–",
         f"{statistics.median(post):.2f}" if post else "–",
     ]
     print("| " + " | ".join(cells) + " |")

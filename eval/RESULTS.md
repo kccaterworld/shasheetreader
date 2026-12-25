@@ -506,6 +506,144 @@ Looked at and found right, though the report flags them:
 - white-winter-hymnal's body-percussion staves are labelled "Body Perc. — Altos" and so on, and
   classified as singers, but their notes have no pitch, so they give no singer lines.
 
+## New choir scores (run `real-3`, 2026-12-24)
+
+Eighteen more of the choir's PDFs, 587 pages, from a 4-page anthem to Carmina Burana (129 pages)
+and the Mozart Requiem (83). Fifteen are images of their pages (scans and the like); three
+(dont-worry-be-happy, redeem-the-dream, us-satb) are typeset PDFs. Together they add what the
+first twenty lacked: long works read in batches, scores that divide a section over two
+staves only in places, soloists over the choir, closed (SA/TB) staves after open ones, and
+Italian labels.
+
+**Reading.** Five runs failed at first, and none needs to now:
+
+- *A sheet that crashes the engine.* Audiveris exports nothing from a book in which any sheet
+  failed. The book it saved holds every other sheet, read: a crashed sheet is now set aside (as
+  Audiveris sets aside a cover) and the rest exported, which takes seconds. A page it crashes
+  on is read again on its own at 300 DPI. lift-every-voice (page 10) and music-down-in-my-soul
+  (page 8) got their pages back so; ndikhokhele lost page 7, and time two of the three pages it
+  crashed on.
+- *A batch that fails* loses its own pages, with a warning for each, not the piece. The
+  Requiem's first run died in its third batch, on page 37; read again, that batch was read
+  around the page and the page itself at 300 DPI. Carmina's sixth batch was killed for memory
+  while three engine runs shared the machine; its pages and those after were read again
+  afterwards, in the same batches and settings.
+- *A relative work folder.* Audiveris runs inside the work folder and read a relative
+  `-output` from there, so the CLI given a relative folder put every book a level down and
+  reported each read as failed. The folder is now passed as an absolute path.
+- *Measures of no length.* Audiveris writes `<divisions>0</divisions>` on some measures; the
+  repair now takes the divisions in force.
+- *Repeats.* A repeat the engine misread could be unfolded without end, filling memory
+  (lift-every-voice's post-processing passed 6 GB); unfolding now stops after 8 passes.
+- *Time signatures across batches.* A score prints its time signature once, so batches after
+  the first started without one and their measures were read in 4/4; each batch now starts in
+  the time in force where the last one ended.
+
+**Collation.** The fixes, each checked on every eval output (exported-MIDI F1 unchanged on all
+five synthetic sets: dev-dpi400 0.908, dev-scan-medium 0.835, test-scan-medium 0.596,
+test-scan-noskew 0.618, test-scan-clean300 0.735):
+
+- *Closed staves after open ones.* this-land prints sopranos and altos on one staff, tenors and
+  basses on another, after an opening on four. Such a staff now gives each singer their line
+  (top or bottom note of each chord, or each voice), where it read two lines that start
+  together on a quarter or more of its notes (and on four or more); a staff of chords that is
+  the piano's right hand is not a pair of singers, since the system must have the piano too.
+- *A piano read as two parts.* Where the brace is faint the engine reads the piano's hands as
+  two one-staff parts in some systems; they are stacked back into the piano's two staves.
+- *A section divided over two staves in places.* The Stabat Mater gives the altos and tenors two
+  staves each on some systems and one on most. A staff of two lines may now take two
+  neighbouring staves of one line each; where the labels number a section's two staves ("S1"
+  and "S2", or OCR's "Sl" and "SI]") or some system shares them, a staff of one line there takes
+  both (the section in unison) rather than one half. The halves are named after the section's
+  label on the shared staff. A treble clef with an 8 under it (Audiveris read the 8 on every
+  tenor staff of the Stabat Mater) tells the tenors' staff from the altos' where spacing does
+  not. cant-sleep's undivided soprano and alto staves now give both halves their line (1,255 →
+  1,618 notes, same names).
+- *Soloists.* A staff labelled for a soloist ("(Solo)", over the sopranos who sing on as
+  "(others)") is a part of its own, matched by name, never a section's: "S" abbreviates "Solo"
+  as well as "Soprano", and us-satb's sopranos had gone to its solo line (Solo 2,259 notes at
+  median G4, Soprano 999 → Solo 721 at B3, Soprano 1,999). A part of its own goes where it
+  first appears, not at the bottom.
+- *Labels.* A name is matched first as the reference spells it ("S." is the reference's "S.",
+  not its "Solo"); OCR's "81", "Sl", "SI", "SI]" and "SZ" read as S1, S1, S1, S2 and S2; a staff
+  labelled for another number of its section ("Soprano 2" against "S1") is not that part; where
+  the reference system has no labels, those of another system of its layout are used; a
+  part of a joined piece is named from a movement that labels it.
+- *Movements and batches.* Movements, and the batches of a long PDF, are joined like systems
+  but without positions, and Carmina Burana's last pages (a double chorus, a children's choir
+  over the choir, soloists) sent each section's music to whichever choir's staff a label or the
+  piano pulled it to. A movement's parts were numbered 0, 1, 2 ... as if they were one book's
+  logical parts, so a soloist's movement (Solo, Piano) decided where a men's chorus movement
+  (T, B) went: the basses onto the piano. A children's choir's staff ("Ragazzi") is now a part
+  of its own, as a soloist's is; singers' staves left out between the singers and the piano no
+  longer count against a placement; and a label that cannot hold with the clefs in order ("S"
+  read on a tenors' staff) gives way to them.
+- *Tenors an octave low.* When Audiveris itself recognised a tenor's treble-8 clef, it writes
+  sounding pitches; lowering them again put such tenors an octave low. Medians before → after:
+  Silver Bells 45 → 57, I Want It That Way 48 → 57, So Easy 46 → 58, The Longest Time 53 → 62.
+
+**Everyone on one staff.** Where the whole choir sings one staff, the score prints only that
+staff, marked "All - unis." (this-land, after its solo) or "SATB unison" (redeem-the-dream,
+movement II), and the other sections' lines were silent there. Normalize now records the words
+over each staff and the measures where a part is not printed (Audiveris marks such a staff
+hidden at the system's start; a part the collation fills in now gets invisible rests). Where
+the marked staff is the only one printed, the other sections take its top line until another
+staff is printed: men an octave below a women's staff, women an octave above a men's. this-land's
+tenors and basses gain bars 11-19 (42 → 96 notes each), redeem's sopranos, altos and basses bars
+62-69. A "Tutti" or "All" over one staff among others printed, even with rests, is left to
+that section, and a soloist keeps their silence: the other markings in these scores (time's "ALL
+VOICES", us-satb's "All", stabat-mater's "Tutti") change nothing.
+
+**Naming.** An unlabelled staff below "X 1" is "X 2" (and above "X 2", "X 1"); one under SSA's
+sopranos is the altos'; two singers on "Soprano 2" are 2a and 2b; labels in capitals give names
+in title case; "Tenore.", "Basso-.", "Sopran", "Alt" and the plurals "Soprani", "Contralti",
+"Tenori", "Bassi" are spelt out (the plurals had been read as numbered: "Sopran I"); "(Solo)" is
+"Solo".
+
+Before (the code at the start of the day, on the same OMR) and after:
+
+| piece | pages | before | after |
+| --- | --- | --- | --- |
+| bohemian-rhapsody-ssaa | 14 | Soprano 2a, 2b, "Alto I] 1", "Alto I] 2" | Soprano 1, Soprano 2, Alto 1, Alto 2 |
+| dont-worry-be-happy | 6 | the solo's "S." staff read as the sopranos' | Solo (two lines), Soprano, Alto, Tenor, Bass, and the second sopranos and altos where they divide |
+| landslide | 10 | "Soprano l", Soprano 2, Alto 1, Alto 2 | Soprano 1, Soprano 2, Alto 1, Alto 2 |
+| redeem-the-dream | 74 | seven lines: two sopranos, three altos | Soprano, Alto, Tenor, Bass; all four sing the "SATB unison" |
+| rewrite-the-stars | 16 | "Soprano 1 1", "Soprano 1 2"; the altos' staff read as an instrument | Soprano 1, Soprano 2, Alto |
+| this-land-is-your-land | 8 | four alto lines | Soprano, Alto, Tenor, Bass; tenors and basses sing the "All - unis." melody |
+| tuttarana-ssaa | 7 | the altos sang the second sopranos' notes in 43 bars | descant (72 notes, where it sings), Soprano 1a/1b, 2a/2b, Alto 1 (494), Alto 2 (472) |
+| stabat-mater | 54 | twelve lines, three pairs of sopranos, tenors at median 46 (an octave low) | Soprano 1, 2, Solo, Alto 1, 2a, 2b, Tenor 1, 2 (median 56), Bass 1, 2 |
+| time | 20 | ten lines, four of them "Voice"; "Alto ll" | Soprano 1, 2a, 2b, Alto 1, Alto 2 (2 pages lost to engine crashes) |
+| us-satb | 118 | the sopranos' music in the solo | Solo, Soprano, Alto, Tenor, Bass |
+| carmina-burana | 129 | sixteen lines, eight of them "Voice"; tenors at median 53 (an octave low) | Soprano 1, 2, Alto 1, 2, Tenor 1, 2 (median 60), Bass 1, 2 through the whole work; the second choir, the children and the soloists on lines of their own (21 lines) |
+| mozart-requiem | 83 | twelve lines, eight of them "Voice", with "Soprano." and "Basso-." | Soprano 1, 2, Alto, Tenor 1, 2, Bass 1, 2 (and 8 notes of "BasSo Solo.") |
+| ndikhokhele-bawo | 9 | engine crash; "81", Alto 2 twice | Voice 1, 2 (the descant), Soprano 1, 2, Alto 1, 2 (page 7 lost) |
+| lift-every-voice-and-sing | 10 | engine crash; post-processing ran away | Soprano, Alto, Tenor, Bass |
+| music-down-in-my-soul | 10 | engine crash | Soprano, Alto, Tenor, Bass |
+| goldenhour, schoultz-lift-every-voice, schoultz-star-spangled-banner | 8, 7, 4 | right already | unchanged |
+
+Still open:
+
+- stabat-mater: where a whole section sings one staff in unison but the reference shows its two
+  halves, and the spacing says nothing, one half may rest. Its piano is called "puma" (OCR of
+  "PIANO").
+- carmina-burana: the second choir's lines are mostly called "Voice (n)"; the soprano's and the
+  baritone's solos share one "Solo" line; a movement led by an unlabelled baritone solo goes to
+  the second choir's lines.
+- mozart-requiem: the engine read no labels on the soloists' staves but 8 notes' worth of
+  "BasSo Solo.", so they are placed by clef with the choir's.
+- ndikhokhele's descant is called "Voice 1/2": no name for it is in the MusicXML.
+- music-down-in-my-soul is a scan of a hole-punched copy, the holes on the right ends of some
+  staves; what that costs was not measured.
+- The web app gives OMR 900 s; us-satb took 6,816 s and the Stabat Mater 3,810 s on this machine
+  (three engine runs at a time), so long works cannot finish there.
+
+Time and memory, with three engine runs at a time: 69.8 s per page overall, from 20.5 for
+redeem-the-dream (a typeset PDF) to 129 for music-down-in-my-soul (a scan); us-satb took
+6,816 s, the Requiem 9,380 s, Carmina 11,901 s in two goes, the Stabat Mater 3,810 s. Peak
+memory was 1,152 MB at the median and 1,737 MB at most. `real_report.py` passes 13 of the 18
+on their face; it flags the other five for lines with few notes (descants, soloists) or more
+lines than SSAATTBB (Carmina, the Stabat Mater).
+
 ## Training Audiveris's classifier (2026-10-18)
 
 Findings from building the training pipeline, since the spec assumed otherwise:
