@@ -24,7 +24,13 @@ from shasheetreader.omr.audiveris_collation import (
 
 @pytest.mark.parametrize(
     ("a", "b"),
-    [("S.", "Soprano"), ("Soprano", "SOPRANO"), ("T 1", "Tenor 1"), ("Bar.", "Baritone")],
+    [
+        ("S.", "Soprano"),
+        ("Soprano", "SOPRANO"),
+        ("T 1", "Tenor 1"),
+        ("Bar.", "Baritone"),
+        ("81", "Soprano 1"),  # OCR's "S1"
+    ],
 )
 def test_names_match(a, b):
     assert names_match(a, b)
@@ -51,13 +57,23 @@ def test_same_layout_maps_positionally_despite_abbreviations():
 
 
 def test_a_name_spelt_as_the_reference_spells_it_wins_over_an_abbreviation():
-    """"S." abbreviates "Solo" as well, but the reference has an "S." of its own."""
+    """ "S." abbreviates "Solo" as well, but the reference has an "S." of its own."""
     systems = [
         [P("Solo", 1), P("S.", 2), P("S2.", 3), P("A.", 4)],
         [P("W.", 5), P("S.", 2), P("A.", 4)],
         [P("S.", 2), P("A.", 4)],
     ]
     assert collate(systems)[1:] == [[0, 1, 3], [1, 3]]
+
+
+def test_a_staff_labelled_for_another_number_of_its_section_is_not_that_part():
+    """SSAA under a descant: OCR read "S1" as "81" on the full system and kept "Soprano 2" and
+    "Alto 2" on the first, which has no descant. Soprano 2 cannot be S1, so the first system's
+    staves are the four under the descant; an unlabelled system of the same staves follows."""
+    full = [G(1, 0), G(2, 13, name="81"), G(4, 27), G(5, 41), G(6, 55)]
+    first = [G(3, 0), G(4, 13, name="Soprano 2"), G(5, 26), G(6, 39, name="Alto 2")]
+    later = [G(3, 0), G(4, 13), G(5, 26), G(6, 39)]
+    assert collate([full, first, later]) == [[0, 1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4]]
 
 
 def test_dropped_part_maps_by_name_then_order():
@@ -442,6 +458,22 @@ def test_a_system_audiveris_split_is_read_back_as_one(tmp_path):
         [(2, 0, 0.0), (3, 0, 8.0)],
     ]
     assert split_fragments(movement, collate(movement)) == [[0], [1], [0, 1]]
+
+
+def test_a_part_the_engine_left_unlinked_is_a_collation_failure(tmp_path):
+    """A sheet the engine broke off reading leaves parts with no logical part: the book cannot
+    be collated (and the export is used as it is), rather than the reading failing."""
+    omr = _book(tmp_path, [[(2, 100, "G"), (3, 260, "F")]], joined=[])
+    with zipfile.ZipFile(omr) as z:
+        files = {name: z.read(name) for name in z.namelist()}
+    book = ET.fromstring(files["book.xml"])
+    del book.find(".//system/part").attrib["logical-id"]
+    files["book.xml"] = ET.tostring(book)
+    with zipfile.ZipFile(omr, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    with pytest.raises(CollationError):
+        read_book_movements(omr)
 
 
 def test_systems_not_joined_by_a_line_stay_apart(tmp_path):

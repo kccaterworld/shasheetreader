@@ -133,6 +133,9 @@ def _system(
         places = [(None, None)] * len(found)  # the sheet disagrees: go without
     printed = len(labels) == len(found) and any(labels)
     for k, (part, (offset, clef)) in enumerate(zip(found, places, strict=True)):
+        if not (part.get("logical-id") or "").isdigit():
+            # A sheet the engine broke off reading leaves its parts unlinked to the score's.
+            raise CollationError("a part in the book has no logical part")
         lid = int(part.get("logical-id"))
         name = labels[k] if printed else part.get("name")
         parts.append(
@@ -297,9 +300,15 @@ def _label_like(name: str | None) -> bool:
     return len(letters) >= 2 or letters.upper() in ("S", "A", "T", "B")
 
 
+def _read_label(name: str | None) -> str:
+    """A label as compared: lower case letters and digits, with OCR's "81" read as "S1"."""
+    n = _norm(name)
+    return "s" + n[1:] if re.fullmatch(r"8[1-4]", n) else n
+
+
 def names_match(a: str | None, b: str | None) -> bool:
     """True when one name is plausibly the other or its abbreviation ("S." ~ "Soprano")."""
-    na, nb = _norm(a), _norm(b)
+    na, nb = _read_label(a), _read_label(b)
     if not na or not nb:
         return False
     if na == nb:
@@ -308,6 +317,22 @@ def names_match(a: str | None, b: str | None) -> bool:
     letters_s, digits_s = re.sub(r"\d", "", short), re.sub(r"\D", "", short)
     letters_f, digits_f = re.sub(r"\d", "", full), re.sub(r"\D", "", full)
     return bool(letters_s) and letters_f.startswith(letters_s) and digits_s == digits_f
+
+
+def _numbers_differ(a: str | None, b: str | None) -> bool:
+    """Whether two labels name one section by different numbers ("Soprano 2" and "S1"): the
+    staves are not one part, whatever their places say."""
+    na, nb = _read_label(a), _read_label(b)
+    if not na or not nb:
+        return False
+    short, full = sorted((na, nb), key=len)
+    letters_s, digits_s = re.sub(r"\d", "", short), re.sub(r"\D", "", short)
+    letters_f, digits_f = re.sub(r"\d", "", full), re.sub(r"\D", "", full)
+    return (
+        bool(letters_s and digits_s and digits_f)
+        and letters_f.startswith(letters_s)
+        and (digits_s != digits_f)
+    )
 
 
 def collate(systems: list[list[PhysicalPart]]) -> list[list[int]]:
@@ -348,11 +373,13 @@ def collate_closed(
     ref_sig = [p.staff_count for p in reference]
     # Audiveris gives an unnamed staff the logical part of the staff in the same place on a
     # system it saw before, so a system made of exactly the logical parts of one that names
-    # helped place goes the same way, whatever its spacing says.
+    # helped place (matching the reference's, or ruling one out) goes the same way, whatever its
+    # spacing says.
     named: dict[tuple[int, ...], list[int]] = {}
     for system in systems:
         fixed = _matched_by_name(system, reference)
-        if fixed and [p.staff_count for p in system] != ref_sig:
+        ruled_out = any(_numbers_differ(p.name, ref.name) for p in system for ref in reference)
+        if (fixed or ruled_out) and [p.staff_count for p in system] != ref_sig:
             placed = _place(system, reference[:base], fixed)
             if placed is not None:
                 named.setdefault(tuple(p.logical_id for p in system), placed)
@@ -610,6 +637,8 @@ def _place(
     def own(i: int, j: int) -> float:  # inf when part i cannot be reference part j
         part, ref = system[i], reference[j]
         if (fixed[i] != j) if i in fixed else (j in taken or ref.staff_count != part.staff_count):
+            return math.inf
+        if _numbers_differ(part.name, ref.name):
             return math.inf
         clash = part.clef and ref.clef and part.clef != ref.clef
         return (CLEF_MISMATCH if clash else 0.0) + TOP_DOWN * j
