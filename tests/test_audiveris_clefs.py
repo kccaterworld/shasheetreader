@@ -122,3 +122,34 @@ def test_apply_lowers_only_target_staff_and_marks_clef():
     clefs = score.findall(".//clef")
     assert clefs[0].findtext("clef-octave-change") == "-1"
     assert clefs[1].find("clef-octave-change") is None
+
+
+def test_apply_leaves_a_tenor_line_under_a_bass_clef_as_written():
+    """In closed score the tenors' line comes from the tenors' and basses' bass-clef staff."""
+    score = ET.fromstring(
+        """<score-partwise><part id="P1">
+        <measure number="1"><attributes><clef><sign>G</sign></clef></attributes>
+          <note><pitch><step>E</step><octave>4</octave></pitch></note></measure>
+        <measure number="2"><attributes><clef><sign>F</sign></clef></attributes>
+          <note><pitch><step>G</step><octave>3</octave></pitch></note></measure>
+        <measure number="3"><attributes><clef><sign>G</sign></clef></attributes>
+          <note><pitch><step>E</step><octave>4</octave></pitch></note></measure>
+        </part></score-partwise>"""
+    )
+    assert apply_octave_clefs(score, {(0, 1)}) == 2
+    assert [o.text for o in score.iter("octave")] == ["3", "3", "3"]
+
+
+def test_apply_leaves_notes_the_engine_read_under_its_own_octave_clef():
+    """Where the engine saw the "8" it wrote the notes as they sound: a tenor's E4, not E5."""
+    score = ET.fromstring(
+        """<score-partwise><part id="P1">
+        <measure number="1"><attributes><clef><sign>G</sign>
+          <clef-octave-change>-1</clef-octave-change></clef></attributes>
+          <note><pitch><step>E</step><octave>4</octave></pitch></note></measure>
+        <measure number="2"><attributes><clef><sign>G</sign></clef></attributes>
+          <note><pitch><step>E</step><octave>5</octave></pitch></note></measure>
+        </part></score-partwise>"""
+    )
+    assert apply_octave_clefs(score, {(0, 1)}) == 1
+    assert [o.text for o in score.iter("octave")] == ["4", "4"]

@@ -172,23 +172,37 @@ def octave_staves(
 
 
 def apply_octave_clefs(score: ET.Element, staves: set[tuple[int, int]]) -> int:
-    """Lower notes on the given staves by an octave and mark their G clefs; return notes moved."""
+    """Lower notes on the given staves by an octave and mark their G clefs; return notes moved.
+
+    Only notes under a plain G clef: where a staff two singers share in closed score lends a
+    part its measures (a tenor's line from the tenors' and basses' bass clef), they sound as
+    written; and where the engine saw the "8" itself, it wrote them as they sound.
+    """
     moved = 0
     for c, part in enumerate(score.findall("part")):
         targets = {k for pc, k in staves if pc == c}
         if not targets:
             continue
-        for clef in part.iter("clef"):
-            if int(clef.get("number", "1")) in targets and clef.findtext("sign") == "G":
-                oc = clef.find("clef-octave-change")
-                if oc is None:
-                    oc = ET.SubElement(clef, "clef-octave-change")
-                oc.text = "-1"
-        for n in part.iter("note"):
-            if int(n.findtext("staff") or "1") not in targets:
-                continue
-            octave = n.find("pitch/octave")
-            if octave is not None:
-                octave.text = str(int(octave.text) - 1)
-                moved += 1
+        lower = dict.fromkeys(targets, True)  # the clef in force is a G clef read without its 8
+        for measure in part.findall("measure"):
+            for el in measure:
+                if el.tag == "attributes":
+                    for clef in el.findall("clef"):
+                        number = int(clef.get("number", "1"))
+                        if number not in targets:
+                            continue
+                        oc = clef.find("clef-octave-change")
+                        lower[number] = clef.findtext("sign") == "G" and (
+                            oc is None or (oc.text or "").strip() in ("", "0")
+                        )
+                        if clef.findtext("sign") == "G":
+                            if oc is None:
+                                oc = ET.SubElement(clef, "clef-octave-change")
+                            oc.text = "-1"
+                elif el.tag == "note":
+                    number = int(el.findtext("staff") or "1")
+                    octave = el.find("pitch/octave")
+                    if number in targets and lower[number] and octave is not None:
+                        octave.text = str(int(octave.text) - 1)
+                        moved += 1
     return moved
