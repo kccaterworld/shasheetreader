@@ -555,17 +555,26 @@ def with_lines(score: ET.Element, systems: list[list[PhysicalPart]]) -> list[lis
 
 
 def _matched_by_name(system: list[PhysicalPart], reference: list[PhysicalPart]) -> dict[int, int]:
-    """System part index -> reference index, for parts whose names match, top-down."""
+    """System part index -> reference index, for parts whose names match, top-down.
+
+    Names spelt as the reference spells them are matched first: "S." is the reference's "S.",
+    not the "Solo" above it that it could also abbreviate.
+    """
     fixed: dict[int, int] = {}
-    for i, part in enumerate(system):
-        for j, ref in enumerate(reference):
-            if (
-                j not in fixed.values()
-                and ref.staff_count == part.staff_count
-                and names_match(part.name, ref.name)
-            ):
-                fixed[i] = j
-                break
+    for same in (True, False):
+        for i, part in enumerate(system):
+            if i in fixed:
+                continue
+            for j, ref in enumerate(reference):
+                if j in fixed.values() or ref.staff_count != part.staff_count:
+                    continue
+                if (
+                    _norm(part.name) and _norm(part.name) == _norm(ref.name)
+                    if same
+                    else names_match(part.name, ref.name)
+                ):
+                    fixed[i] = j
+                    break
     return fixed
 
 

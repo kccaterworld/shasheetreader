@@ -50,6 +50,16 @@ def test_same_layout_maps_positionally_despite_abbreviations():
     assert collate(systems) == [[0, 1, 2], [0, 1, 2]]
 
 
+def test_a_name_spelt_as_the_reference_spells_it_wins_over_an_abbreviation():
+    """"S." abbreviates "Solo" as well, but the reference has an "S." of its own."""
+    systems = [
+        [P("Solo", 1), P("S.", 2), P("S2.", 3), P("A.", 4)],
+        [P("W.", 5), P("S.", 2), P("A.", 4)],
+        [P("S.", 2), P("A.", 4)],
+    ]
+    assert collate(systems)[1:] == [[0, 1, 3], [1, 3]]
+
+
 def test_dropped_part_maps_by_name_then_order():
     systems = [
         [P("Soprano", 1), P("Alto", 2), P("Tenor", 3), P("Bass", 4)],

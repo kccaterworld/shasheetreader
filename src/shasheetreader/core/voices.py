@@ -330,7 +330,8 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
                 # "Soprano I" over "Soprano II", read as one of them (see below).
                 names.append(f"{both.group(1)} {siblings.index(singer) + 1}")
             else:
-                names.append(f"{base} {siblings.index(singer) + 1}")
+                rank = siblings.index(singer) + 1  # "Soprano 2" has 2a and 2b, as a divisi does
+                names.append(f"{base}{chr(96 + rank)}" if base[-1:].isdigit() else f"{base} {rank}")
     closed = [] if generic and len(singers) == 4 else _closed_satb(singers, _clefs(score))
     in_closed = {part_id for pair in closed for part_id in pair}
     if generic and len(singers) != 4:

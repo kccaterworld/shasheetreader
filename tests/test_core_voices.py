@@ -216,6 +216,14 @@ def test_unlabelled_staves_beside_numbered_ones_take_the_numbers_between():
     assert names(score) == ["Soprano 1", "Soprano 2", "Alto 1", "Alto 2"]
 
 
+def test_two_singers_on_a_numbered_staff_get_letters():
+    """Two singers sharing the "Soprano 2" staff are 2a and 2b, as its divisi would be."""
+    score = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Soprano 2")])
+    score.events += _line("P1", 1, "C5") + _line("P2", 1, "A4") + _line("P2", 2, "F4")
+    assign_voices(score)
+    assert names(score) == ["Soprano 1", "Soprano 2a", "Soprano 2b"]
+
+
 def test_divided_sections_keep_their_names():
     """SSAA and TTBB on two staves are not closed SATB: their names or pitches say so."""
     ssaa = Score(parts=[_part("P1", "Soprano"), _part("P2", "Alto")])
