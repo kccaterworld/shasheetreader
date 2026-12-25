@@ -230,6 +230,14 @@ def test_an_unlabelled_staff_under_the_sopranos_of_ssa_is_the_altos():
     assert names(mixed)[1] != "Alto"
 
 
+def test_labels_in_capitals_name_lines_in_title_case():
+    score = Score(parts=[_part("P1", "SOPRANO"), _part("P2", "BASS 1"), _part("P3", "SATB")])
+    for part, pitch in zip(score.parts, ["C5", "C3", "E4"], strict=True):
+        score.events += _line(part.part_id, 1, pitch)
+    assign_voices(score)
+    assert names(score) == ["Soprano", "Bass 1", "SATB"]
+
+
 def test_two_singers_on_a_numbered_staff_get_letters():
     """Two singers sharing the "Soprano 2" staff are 2a and 2b, as its divisi would be."""
     score = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Soprano 2")])

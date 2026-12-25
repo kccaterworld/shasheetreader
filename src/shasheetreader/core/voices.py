@@ -342,6 +342,8 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
                 or part.abbreviation.strip()
                 or part.part_id
             )
+            if base.isupper() and _NAMED.search(base):
+                base = base.title()  # "SOPRANO 1", as some editions print it, is Soprano 1
             words = [w for w in re.split(r"[\s/,&+]+", base) if _NAMED.match(w)]
             both = _SECTION_NUMBER.fullmatch(base)
             if len(siblings) == 1:
