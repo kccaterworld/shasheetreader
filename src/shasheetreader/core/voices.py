@@ -274,9 +274,18 @@ def _from_neighbours(vocal: list[Part], lines: list[tuple[Part, _Line]]) -> dict
 
     A staff right below "X 1" is "X 2", one right above "X 2" is "X 1", when no staff has that
     name and the numbered staff holds one line (one with two holds both numbers).
+
+    Likewise in SSA, "Alto" lost under "Soprano I / Soprano II": a staff right below the
+    sopranos, singing lower, with no altos named and nothing but men or nobody below it, is the
+    altos'.
     """
     names = [p.name.strip() for p in vocal]
     on = Counter(part.part_id for part, _ in lines)
+    median = {
+        part.part_id: statistics.median(ln.median for p, ln in lines if p.part_id == part.part_id)
+        for part in vocal
+        if on[part.part_id]
+    }
     out: dict[str, str] = {}
     for i, part in enumerate(vocal):
         if names[i].lower() not in GENERIC_NAMES:
@@ -288,6 +297,19 @@ def _from_neighbours(vocal: list[Part], lines: list[tuple[Part, _Line]]) -> dict
                 if other not in names:
                     names[i] = out[part.part_id] = other
                     break
+        else:
+            above = vocal[i - 1] if i else None
+            below = names[i + 1] if i + 1 < len(names) else ""
+            if (
+                above is not None
+                and re.match(r"sopran", names[i - 1], re.IGNORECASE)
+                and not any(re.search(r"alt|contralto|mezzo", n, re.IGNORECASE) for n in names)
+                and (not below or _MEN.search(below))
+                and part.part_id in median
+                and above.part_id in median
+                and median[part.part_id] < median[above.part_id]
+            ):
+                names[i] = out[part.part_id] = "Alto"
     return out
 
 

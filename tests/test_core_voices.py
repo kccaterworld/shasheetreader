@@ -184,11 +184,11 @@ def test_a_staff_read_by_one_of_its_two_labels_names_both():
     assign_voices(divided)
     assert names(divided) == ["Soprano 1", "Soprano 2a", "Soprano 2b"]
 
-    # Read as two singers rather than one's divisi, the same.
+    # Read as two singers rather than one's divisi, the same (and the staff below is the altos').
     two = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Voice")])
     two.events += _line("P1", 1, "C5") + _line("P1", 2, "A4") + _line("P2", 1, "F4")
     assign_voices(two)
-    assert names(two) == ["Soprano 1", "Soprano 2", "Voice"]
+    assert names(two) == ["Soprano 1", "Soprano 2", "Alto"]
 
     # Soprano 2 is two singers of its own staff: Soprano 1's divisi is still 1a and 1b.
     beside = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Soprano 2")])
@@ -214,6 +214,20 @@ def test_unlabelled_staves_beside_numbered_ones_take_the_numbers_between():
         score.events += _line(pid, 1, pitch)
     assign_voices(score)
     assert names(score) == ["Soprano 1", "Soprano 2", "Alto 1", "Alto 2"]
+
+
+def test_an_unlabelled_staff_under_the_sopranos_of_ssa_is_the_altos():
+    """ "Soprano I / Soprano II" on one staff, "Alto" lost by OCR on the staff below."""
+    score = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Voice")])
+    score.events += _line("P1", 1, "D5") + _line("P1", 2, "B4") + _line("P2", 1, "G4")
+    assign_voices(score)
+    assert names(score) == ["Soprano 1", "Soprano 2", "Alto"]
+
+    # A staff of tenors' notes is not taken for the altos: with a bass below it, say.
+    mixed = Score(parts=[_part("P1", "Soprano"), _part("P2", "Voice"), _part("P3", "Voice")])
+    mixed.events += _line("P1", 1, "D5") + _line("P2", 1, "G4") + _line("P3", 1, "C3")
+    assign_voices(mixed)
+    assert names(mixed)[1] != "Alto"
 
 
 def test_two_singers_on_a_numbered_staff_get_letters():
