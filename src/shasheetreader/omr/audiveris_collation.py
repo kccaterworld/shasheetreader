@@ -333,9 +333,9 @@ def _read_label(name: str | None) -> str:
 
 def names_match(a: str | None, b: str | None) -> bool:
     """True when one name is plausibly the other or its abbreviation ("S." ~ "Soprano"). A
-    soloist's is never a section's ("S." is not "Solo")."""
+    soloist's is never a section's ("S." is not "Solo"), nor a children's choir's."""
     na, nb = _read_label(a), _read_label(b)
-    if not na or not nb or bool(_SOLO.search(a or "")) != bool(_SOLO.search(b or "")):
+    if not na or not nb or _own(a) != _own(b):
         return False
     if na == nb:
         return True
@@ -478,12 +478,22 @@ def _collated(
         placed = named.get(tuple(p.logical_id for p in system))
         if fixed or placed is None:
             placed = _placement(system, labelled, fixed, sections)
+        if placed is None and fixed and all(p.offset is None for p in (*system, *reference)):
+            # Movements: a label is the first the engine read for the part anywhere in its
+            # movement. Where it cannot hold with the clefs in order, it is likelier misread
+            # ("S" for "T") than the sections reordered, if clefs and order place them alone.
+            unnamed = _placement(system, labelled, {}, sections)
+            if unnamed is not None:
+                fixed, placed = {}, unnamed
         if placed is not None:
             order = list(placed[0])
             for i, j in enumerate(order):
                 if j is None:  # a part of its own: a soloist's of that name, or an earlier
                     j = fixed.get(i)  # system's extra one
-                    solos = [k for k, ref in enumerate(reference) if _SOLO.search(ref.name or "")]
+                    kind = _own(system[i].name)
+                    solos = [
+                        k for k, ref in enumerate(reference) if kind and _own(ref.name) == kind
+                    ]
                     if j is None or (j < base and j not in solos) or j in order:
                         j = next((k for k in solos if k not in order), None)
                     if j is None:
@@ -559,6 +569,18 @@ _SECTION_LABEL = re.compile(
 )
 # A staff labelled for a soloist ("Solo", "S. solo", "Soloist").
 _SOLO = re.compile(r"\bsolo", re.IGNORECASE)
+# A staff labelled for a children's choir ("Ragazzi", "Children's choir", "Kinderchor").
+_CHILDREN = re.compile(r"\b(ragazzi|children|kinder|voci bianche|boys)", re.IGNORECASE)
+
+
+def _own(name: str | None) -> str | None:
+    """What makes a staff a part of its own, never a section's: "solo" for a soloist's,
+    "children" for a children's choir's; None for others."""
+    if _SOLO.search(name or ""):
+        return "solo"
+    if _CHILDREN.search(name or ""):
+        return "children"
+    return None
 
 
 def _placement(
@@ -568,12 +590,13 @@ def _placement(
     sections: frozenset[int] = frozenset(),
 ) -> tuple[list[int | None], set[int]] | None:
     """_place, with the system's parts of their own left out (None): those its names tie to a
-    part after the reference's, and soloists' staves (the soprano solo over the sopranos, who
-    sing on, is not one of them; nor need it be where the reference has a soloist's)."""
+    part after the reference's, and soloists' and children's staves (the soprano solo over
+    the sopranos, who sing on, is not one of them; nor need it be where the reference has a
+    soloist's)."""
     keep = [
         i
         for i, part in enumerate(system)
-        if fixed.get(i, -1) < len(reference) and not _SOLO.search(part.name or "")
+        if fixed.get(i, -1) < len(reference) and not _own(part.name)
     ]
     order: list[int | None] = [None] * len(system)
     if not keep:
@@ -610,10 +633,10 @@ def _labelled(
 
 
 def _solo_moved(system: list[PhysicalPart], reference: list[PhysicalPart]) -> bool:
-    """Whether system has a soloist's staff where the reference, of its layout, has another
-    part's: a layout of its own, whatever its staff counts."""
+    """Whether system has a soloist's (or children's choir's) staff where the reference, of its
+    layout, has another part's: a layout of its own, whatever its staff counts."""
     return any(
-        _SOLO.search(part.name or "") and not _SOLO.search(ref.name or "")
+        _own(part.name) and _own(part.name) != _own(ref.name)
         for part, ref in zip(system, reference, strict=False)
     )
 
@@ -840,8 +863,9 @@ def _place(
     geometry = all(p.offset is not None for p in (*system, *reference))
     if not geometry and not any(p.clef for p in system):
         return None
-    # A soloist's part is placed by name alone (see _placement), and takes none of the others.
-    soloists = {j for j, ref in enumerate(reference) if _SOLO.search(ref.name or "")}
+    # A soloist's part is placed by name alone (see _placement), and takes none of the others;
+    # so is a children's choir's.
+    soloists = {j for j, ref in enumerate(reference) if _own(ref.name)}
     taken = set(fixed.values()) | soloists
 
     def own(i: int, j: int) -> float:  # inf when part i cannot be reference part j
@@ -896,7 +920,9 @@ def _place(
                         c = cost[i - 1][k] + here
                         if geometry:
                             c += gap_cost(gap, reference[top].offset - reference[k].offset)
-                        else:  # clefs only (movements): parts left out between matches cost
+                        elif system[i].staff_count == system[i - 1].staff_count:
+                            # Clefs only (movements): singers' staves left out between matches
+                            # cost. The piano's place says nothing of which choir sings above it.
                             c += SKIPPED * len(set(range(k + 1, top)) - soloists)
                         if c < cost[i][j]:
                             cost[i][j], back[i][j] = c, (k, two)

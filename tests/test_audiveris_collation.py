@@ -281,31 +281,58 @@ def _movement(parts: dict[str, list[ET.Element]], staves: dict[str, int] | None 
     return score
 
 
+def _staves_movement(parts: list[tuple[str, str, int]]) -> ET.Element:
+    """A movement of one measure per part, each part given as (name, clef, staves)."""
+    ids = [f"P{i + 1}" for i in range(len(parts))]
+    score = _score(
+        {pid: [_measure(1, divisions=1, clef=clef, pitch="C")]
+         for pid, (_, clef, _) in zip(ids, parts, strict=True)},
+        {pid: name for pid, (name, _, _) in zip(ids, parts, strict=True)},
+    )  # fmt: skip
+    for part, (_, _, staves) in zip(score.findall("part"), parts, strict=True):
+        if staves > 1:
+            ET.SubElement(part.find("measure/attributes"), "staves").text = str(staves)
+    for note in score.iter("note"):
+        ET.SubElement(note, "duration").text = "4"
+    return score
+
+
+SATB_STAVES = [("Voice", "G", 1), ("Voice", "G", 1), ("Voice", "G", 1), ("Voice", "F", 1)]
+PIANO = ("Piano", "G", 2)
+
+
 def test_movements_parts_are_not_the_same_parts_by_number():
     """Within a book a logical part is one part from system to system, but each movement's parts
     are its own: where a soloist's movement (Solo, Piano) goes says nothing about a men's
     chorus movement's (T, B), though both are parts 1 and 2."""
-
-    def movement(parts: list[tuple[str, str, int]]) -> ET.Element:
-        ids = [f"P{i + 1}" for i in range(len(parts))]
-        score = _score(
-            {pid: [_measure(1, divisions=1, clef=clef, pitch="C")]
-             for pid, (_, clef, _) in zip(ids, parts, strict=True)},
-            {pid: name for pid, (name, _, _) in zip(ids, parts, strict=True)},
-        )  # fmt: skip
-        for part, (_, _, staves) in zip(score.findall("part"), parts, strict=True):
-            if staves > 1:
-                ET.SubElement(part.find("measure/attributes"), "staves").text = str(staves)
-        for note in score.iter("note"):
-            ET.SubElement(note, "duration").text = "4"
-        return score
-
-    choir = [("Voice", "G", 1), ("Voice", "G", 1), ("Voice", "G", 1), ("Voice", "F", 1)]
-    full = movement([*choir, ("Piano", "G", 2)])
-    solo = movement([("Solo", "G", 1), ("Piano", "G", 2)])
-    men = movement([("Voice", "G", 1), ("Voice", "F", 1)])
+    full = _staves_movement([*SATB_STAVES, PIANO])
+    solo = _staves_movement([("Solo", "G", 1), PIANO])
+    men = _staves_movement([("Voice", "G", 1), ("Voice", "F", 1)])
     _, mapping = join_movements([full, solo, men])
     assert mapping[2] == [2, 3]  # the tenors and basses, not a part of its own and the piano
+
+
+def test_after_a_double_chorus_the_choir_is_the_first_and_the_children_their_own():
+    """Carmina Burana: a movement for two choirs, then one for a children's choir over the
+    choir. The choir is the first choir's, though the second's staves sit by the piano; the
+    children ("Ragazzi") are a part of their own, as a soloist's staff is."""
+    double = _staves_movement([*SATB_STAVES, *SATB_STAVES, PIANO])
+    children = _staves_movement([("Ragazzi", "G", 1), *SATB_STAVES, PIANO])
+    reference, mapping = join_movements([double, children])
+    names = [sp.findtext("part-name") for sp in reference.iter("score-part")]
+    assert names[0] == "Ragazzi"
+    assert mapping == [list(range(1, 10)), [0, 1, 2, 3, 4, 9]]
+
+
+def test_a_label_misread_in_a_joined_movement_gives_way_to_clefs_in_order():
+    """A movement whose only label, "S", sits on its third staff (OCR of "T"): the label
+    cannot hold with the clefs in order, so it is not the sopranos'."""
+    names = ("Soprani", "Contralti", "Tenori", "Bassi")
+    first_choir = [(name, clef, 1) for name, (_, clef, _) in zip(names, SATB_STAVES, strict=True)]
+    double = _staves_movement([*first_choir, *SATB_STAVES, PIANO])
+    misread = [("Voice", "G", 1), ("Voice", "G", 1), ("S", "G", 1), ("Voice", "F", 1), PIANO]
+    _, mapping = join_movements([double, _staves_movement(misread)])
+    assert mapping[1] == [0, 1, 2, 3, 8]
 
 
 def test_join_movements_renumbers_and_matches_parts_by_layout():
