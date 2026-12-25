@@ -238,6 +238,13 @@ def test_labels_in_capitals_name_lines_in_title_case():
     assert names(score) == ["Soprano", "Bass 1", "SATB"]
 
 
+def test_a_bracketed_label_names_its_line_without_the_brackets():
+    score = Score(parts=[_part("P1", "(Solo)"), _part("P2", "Soprano")])
+    score.events += _line("P1", 1, "E5") + _line("P2", 1, "C5")
+    assign_voices(score)
+    assert names(score) == ["Solo", "Soprano"]
+
+
 def test_two_singers_on_a_numbered_staff_get_letters():
     """Two singers sharing the "Soprano 2" staff are 2a and 2b, as its divisi would be."""
     score = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Soprano 2")])

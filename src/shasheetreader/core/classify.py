@@ -51,13 +51,17 @@ _SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)\.?$", re
 # "SI]" is S II. Only after a single section letter, and never a lowercase i, so that names such
 # as "Bill" or "Ali" stay names.
 _OCR_SECTION = re.compile(r"^([SATBsatb])\.?\s*([Il|!\[\]]{1,3})$")
+# OCR reads a 2 after a section letter as Z: "SZ" is S2.
+_OCR_TWO = re.compile(r"^([SATBsatb])\.?\s*[Zz]$")
 _SECTION_WORD = {"s": "Soprano", "a": "Alto", "t": "Tenor", "b": "Bass"}
 _INITIAL = re.compile(r"^([SATBsatb])\.?$")
 # A section's word as editions print it, Italian and German too, spelt as singers here read it.
 _SPELLED = {
-    "soprano": "Soprano", "sopran": "Soprano", "mezzo": "Mezzo", "alto": "Alto", "alt": "Alto",
-    "tenor": "Tenor", "tenore": "Tenor", "baritone": "Baritone", "bariton": "Baritone",
-    "baritono": "Baritone", "bass": "Bass", "basso": "Bass",
+    "soprano": "Soprano", "sopran": "Soprano", "soprani": "Soprano", "mezzo": "Mezzo",
+    "alto": "Alto", "alt": "Alto", "alti": "Alto", "contralto": "Alto", "contralti": "Alto",
+    "tenor": "Tenor", "tenore": "Tenor", "tenori": "Tenor", "baritone": "Baritone",
+    "bariton": "Baritone", "baritono": "Baritone", "baritoni": "Baritone", "bass": "Bass",
+    "basso": "Bass", "bassi": "Bass",
 }  # fmt: skip
 _WORDS = "|".join(sorted(_SPELLED, key=len, reverse=True))
 # "Soprano II", "Alto 1": a section's full word and its number, either way of writing it.
@@ -72,8 +76,11 @@ _OCR_NUMBERED = re.compile(
 
 
 def repaired_section(name: str) -> str | None:
-    """ "Soprano 2" for an OCR-garbled section label such as "SI]"; None for any other name."""
+    """ "Soprano 2" for an OCR-garbled section label such as "SI]" or "SZ"; None for any other
+    name."""
     cleaned = re.sub(r"\s+", " ", (name or "").strip())
+    if found := _OCR_TWO.match(cleaned):
+        return f"{_SECTION_WORD[found.group(1).lower()]} 2"
     found = _OCR_SECTION.match(cleaned)
     if not found or _SECTION.match(cleaned):
         return None  # not a section label, or one that already reads fine ("S II")
@@ -95,12 +102,12 @@ def section_name(name: str) -> str | None:
         return _SECTION_WORD[found.group(1).lower()]
     if (found := _OCR_NUMBERED.match(cleaned)) and not _NUMBERED_SECTION.match(cleaned):
         return f"{found.group(1).capitalize()} {len(found.group(2))}"
+    if found := _SECTION_WORD_ONLY.match(cleaned):  # first: "Soprani" is not "Sopran I"
+        return _SPELLED[found.group(1).lower()]
     if found := _SECTION.match(cleaned):
         word = _SECTION_WORD[found.group(1)[0].lower()]
     elif found := _NUMBERED_SECTION.match(cleaned):
         word = _SPELLED[found.group(1).lower()]
-    elif found := _SECTION_WORD_ONLY.match(cleaned):
-        return _SPELLED[found.group(1).lower()]
     else:
         return None
     index = found.group(2).lower()
