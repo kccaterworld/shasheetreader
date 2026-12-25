@@ -135,6 +135,27 @@ def test_lyrics_beside_named_singers_do_not_make_an_instrument_vocal():
     assert s.part("P3").kind is PartKind.ACCOMPANIMENT
 
 
+def test_a_staff_between_the_singers_and_the_piano_sings():
+    """SSA: OCR read the Alto label as "_", and the words, printed once between the staves, went
+    to the staff above. A staff between the choir and the piano is the lowest singers'."""
+    s = _score(
+        _part("P1", "Soprano", lyric="a"),
+        _part("P2", "_", lyric="b"),
+        _part("P3", "Piano", staves=2),
+    )
+    classify(s)
+    assert [p.kind for p in s.parts] == [PartKind.VOCAL, PartKind.VOCAL, PartKind.ACCOMPANIMENT]
+
+    # Below the piano, or above a single staff, it is still a stray lyric.
+    s = _score(
+        _part("P1", "Soprano", lyric="a"),
+        _part("P2", "Piano", staves=2),
+        _part("P3", "_", lyric="b"),
+    )
+    classify(s)
+    assert s.part("P3").kind is PartKind.ACCOMPANIMENT
+
+
 def test_unknown_parts_beside_singers_become_accompaniment():
     s = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "", staves=1))
     classify(s)

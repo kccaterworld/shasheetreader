@@ -129,6 +129,19 @@ def classify(score: Score) -> None:
                     # whose label OCR lost (a two-line "Soprano / Alto" read as "mm").
                     part.evidence.append("has lyrics between labelled singers")
                     continue
+                below = score.parts[i + 1] if i + 1 < len(score.parts) else None
+                if (
+                    i == named[-1] + 1
+                    and len(part.staff_ids) == 1
+                    and below is not None
+                    and _named_instrument(below)
+                    and len(below.staff_ids) >= 2
+                ):
+                    # Between the singers and the piano: the lowest singers, whose label OCR
+                    # lost, with few lyrics of their own when the words are printed once
+                    # between the staves (they go to the staff above).
+                    part.evidence.append("has lyrics between the singers and the piano")
+                    continue
                 # A lyric-only guess next to named singers is almost certainly a lyric that got
                 # attached to an accompaniment staff by mistake.
                 part.kind = PartKind.ACCOMPANIMENT
@@ -149,9 +162,9 @@ def classify(score: Score) -> None:
                 part.evidence.append("only the engine's default name and no lyrics, beside singers")
 
     for part in score.vocal_parts():
-        if re.fullmatch(r"[\W\d_]*\d[\W\d_]*", part.name.strip()):
-            # Digits and no letter ("81" for a smudged "S1") are OCR noise, not a label: the
-            # singer is named as Audiveris names a staff it read no label for.
+        if part.name.strip() and not re.search(r"[^\W\d_]", part.name):
+            # No letter ("81" for a smudged "S1", "_" for "Alto") is OCR noise, not a label:
+            # the singer is named as Audiveris names a staff it read no label for.
             part.evidence.append(f"name read as '{part.name}'")
             part.name = "Voice"
 

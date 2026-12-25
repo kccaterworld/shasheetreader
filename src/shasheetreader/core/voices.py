@@ -262,6 +262,35 @@ def _singers(lines: list[tuple[Part, _Line]]) -> list[list[tuple[Part, _Line]]]:
 _SECTION_NUMBER = re.compile(r"(Soprano|Mezzo|Alto|Tenor|Baritone|Bass) ([12])")
 
 
+def _other_number(found: re.Match[str], vocal: list[Part]) -> bool:
+    """Whether a part is named for the section's other number ("Soprano 2" for "Soprano 1")."""
+    other = f"{found.group(1)} {3 - int(found.group(2))}"
+    return any(p.name.strip() == other for p in vocal)
+
+
+def _from_neighbours(vocal: list[Part], lines: list[tuple[Part, _Line]]) -> dict[str, str]:
+    """Names for unlabelled staves beside numbered ones: in SSAA, OCR may keep "Soprano 1" and
+    "Alto 2" and lose the two labels between them, which are Soprano 2 and Alto 1.
+
+    A staff right below "X 1" is "X 2", one right above "X 2" is "X 1", when no staff has that
+    name and the numbered staff holds one line (one with two holds both numbers).
+    """
+    names = [p.name.strip() for p in vocal]
+    on = Counter(part.part_id for part, _ in lines)
+    out: dict[str, str] = {}
+    for i, part in enumerate(vocal):
+        if names[i].lower() not in GENERIC_NAMES:
+            continue
+        for j, number in ((i - 1, "1"), (i + 1, "2")):
+            found = _SECTION_NUMBER.fullmatch(names[j]) if 0 <= j < len(names) else None
+            other = found and f"{found.group(1)} {3 - int(number)}"
+            if found and found.group(2) == number and on[vocal[j].part_id] == 1:
+                if other not in names:
+                    names[i] = out[part.part_id] = other
+                    break
+    return out
+
+
 def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]) -> None:
     """Name every line, guaranteeing unique names (they become MIDI file names).
 
@@ -273,6 +302,7 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
     order = {p.part_id: i for i, p in enumerate(score.parts)}
     singers = sorted(_singers(lines), key=lambda g: (order[g[0][0].part_id], -g[0][1].median))
     generic = all(p.name.strip().lower() in GENERIC_NAMES for p in vocal)
+    inferred = {} if generic else _from_neighbours(vocal, lines)
 
     names: list[str] = []
     if generic and len(singers) == 4:
@@ -284,12 +314,21 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
         for singer in singers:
             part = singer[0][0]
             siblings = per_part[part.part_id]
-            base = part.name.strip() or part.abbreviation.strip() or part.part_id
+            base = (
+                inferred.get(part.part_id)
+                or part.name.strip()
+                or part.abbreviation.strip()
+                or part.part_id
+            )
             words = [w for w in re.split(r"[\s/,&+]+", base) if _NAMED.match(w)]
+            both = _SECTION_NUMBER.fullmatch(base)
             if len(siblings) == 1:
                 names.append(base)
             elif len(words) == len(siblings):
                 names.append(words[siblings.index(singer)])
+            elif len(siblings) == 2 and both and not _other_number(both, vocal):
+                # "Soprano I" over "Soprano II", read as one of them (see below).
+                names.append(f"{both.group(1)} {siblings.index(singer) + 1}")
             else:
                 names.append(f"{base} {siblings.index(singer) + 1}")
     closed = [] if generic and len(singers) == 4 else _closed_satb(singers, _clefs(score))
@@ -301,7 +340,7 @@ def _name_lines(score: Score, vocal: list[Part], lines: list[tuple[Part, _Line]]
         for n, i in enumerate(rest, 1):
             names[i] = "Voice" if len(rest) == 1 else f"Voice {n}"
 
-    taken = set(names) | {p.name.strip() for p in vocal}
+    taken = set(names) | {inferred.get(p.part_id, p.name.strip()) for p in vocal}
     for singer, name in zip(singers, _unique(names), strict=True):
         if len(singer) == 1:
             singer[0][1].voice.name = name

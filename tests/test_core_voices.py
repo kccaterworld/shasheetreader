@@ -184,6 +184,12 @@ def test_a_staff_read_by_one_of_its_two_labels_names_both():
     assign_voices(divided)
     assert names(divided) == ["Soprano 1", "Soprano 2a", "Soprano 2b"]
 
+    # Read as two singers rather than one's divisi, the same.
+    two = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Voice")])
+    two.events += _line("P1", 1, "C5") + _line("P1", 2, "A4") + _line("P2", 1, "F4")
+    assign_voices(two)
+    assert names(two) == ["Soprano 1", "Soprano 2", "Voice"]
+
     # Soprano 2 is two singers of its own staff: Soprano 1's divisi is still 1a and 1b.
     beside = Score(parts=[_part("P1", "Soprano 1"), _part("P2", "Soprano 2")])
     beside.events += _line("P1", 1, "C5", n=10) + [
@@ -192,6 +198,22 @@ def test_a_staff_read_by_one_of_its_two_labels_names_both():
     beside.events += _line("P2", 1, "G4") + _line("P2", 2, "E4")
     assign_voices(beside)
     assert names(beside)[:2] == ["Soprano 1a", "Soprano 1b"]
+
+
+def test_unlabelled_staves_beside_numbered_ones_take_the_numbers_between():
+    """SSAA with OCR keeping "Soprano 1" and "Alto 2" only: the staves between are Soprano 2
+    and Alto 1."""
+    parts = [
+        ("P1", "Soprano 1", "C5"),
+        ("P2", "Voice", "A4"),
+        ("P3", "", "F4"),
+        ("P4", "Alto 2", "D4"),
+    ]
+    score = Score(parts=[_part(pid, name) for pid, name, _ in parts])
+    for pid, _, pitch in parts:
+        score.events += _line(pid, 1, pitch)
+    assign_voices(score)
+    assert names(score) == ["Soprano 1", "Soprano 2", "Alto 1", "Alto 2"]
 
 
 def test_divided_sections_keep_their_names():
