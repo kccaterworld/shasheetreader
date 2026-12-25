@@ -381,6 +381,37 @@ def test_long_pdf_is_read_in_batches_and_joined(tmp_path):
     assert result.log.read_text().count("===== pages") == 3
 
 
+def test_a_batch_the_engine_cannot_read_loses_its_pages_not_the_piece(tmp_path):
+    doc = pymupdf.open()
+    for n in range(5):
+        doc.new_page().insert_text((72, 72), f"page {n + 1}")
+    pdf = tmp_path / "long.pdf"
+    doc.save(pdf)
+    # The engine fails outright on the batch that starts at page 3.
+    body = (
+        "import pymupdf\n"
+        "doc = pymupdf.open(sys.argv[-1])\n"
+        "if 'page 3' in doc[0].get_text():\n"
+        "    sys.exit(1)\n"
+        f"xml = {MUSICXML!r}\n"
+        "xml = xml.replace('<step>C</step>', '<step>' + 'XCDEF'[doc.page_count] + '</step>')\n"
+        "with zipfile.ZipFile(out / 'score.mxl', 'w') as z:\n"
+        "    z.writestr('score.xml', xml)\n"
+    )
+    backend = AudiverisBackend(executable=fake_audiveris(tmp_path, body), batch_pages=2)
+    result = backend.recognize(pdf, tmp_path / "work")
+
+    measures = ET.parse(result.musicxml).getroot().findall("part/measure")
+    assert [m.findtext("note/pitch/step") for m in measures] == ["D", "C"]  # pages 1-2, then 5
+    failed = [w.page for w in result.warnings if w.kind is WarningKind.PAGE_FAILED]
+    assert failed == [3, 4]
+    assert result.needs_report
+
+    nothing = AudiverisBackend(executable=fake_audiveris(tmp_path, "sys.exit(1)\n"), batch_pages=2)
+    with pytest.raises(OmrFailedError):
+        nothing.recognize(pdf, tmp_path / "none")
+
+
 # Audiveris exports nothing from a book in which any sheet failed, as a cover does, but the book
 # it saved exports. This fake fails each PDF's last page, then exports when given its book.
 LAST_PAGE_FAILS = (

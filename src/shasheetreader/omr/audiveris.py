@@ -340,9 +340,20 @@ class AudiverisBackend:
                 extract_pages(source, first, last, part)
                 left = self.timeout_s - (time.monotonic() - start)
                 pages = _Pages(progress, first - 1, info.pages)
-                batch = self._read(
-                    exe, part, folder, folder / out.name, left, pages, constants, time_in_force
-                )
+                try:
+                    batch = self._read(
+                        exe, part, folder, folder / out.name, left, pages, constants, time_in_force
+                    )
+                except (OmrFailedError, OmrOutOfMemoryError) as exc:
+                    # One batch the engine could not read loses its pages, not the piece.
+                    warnings += [
+                        OmrWarning(WarningKind.PAGE_FAILED, "the engine failed on it", page=p)
+                        for p in range(first, last + 1)
+                    ]
+                    if exc.log is not None and exc.log.exists():
+                        logs.append((first, last, exc.log))
+                    pages.report(last - first + 1)
+                    continue
                 time_in_force = last_time(ET.parse(batch.musicxml).getroot()) or time_in_force
                 warnings += [
                     replace(w, message=f"pages {first}-{last}: {w.message}") for w in batch.warnings
@@ -350,6 +361,8 @@ class AudiverisBackend:
                 raw += batch.raw_outputs
                 scores.append(batch.musicxml)
                 logs.append((first, last, batch.log))
+            if not scores:
+                raise OmrFailedError(f"Audiveris failed on every batch of {info.pages} pages")
             joined, _ = join_movements([ET.parse(s).getroot() for s in scores])
             ET.ElementTree(joined).write(out, encoding="utf-8", xml_declaration=True)
             log = workdir / "audiveris.log"
