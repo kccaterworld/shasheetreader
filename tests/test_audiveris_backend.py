@@ -150,6 +150,14 @@ def test_discarded_notes_are_reported_separately():
     assert [w.reportable for w in warnings] == [False, True]
 
 
+def test_a_work_folder_given_relative_is_read(pdf, tmp_path, monkeypatch):
+    """Audiveris runs inside the work folder: a relative -output would nest its book there."""
+    monkeypatch.chdir(tmp_path)
+    backend = AudiverisBackend(executable=fake_audiveris(tmp_path, WRITE_MXL))
+    result = backend.recognize(pdf, Path("work"))
+    assert result.musicxml.read_text().startswith("<?xml")
+
+
 def test_constants_and_prefix_are_passed(pdf, tmp_path):
     body = "Path(out / 'args.txt').write_text(' '.join(sys.argv[1:]))\n" + WRITE_MXL
     exe = fake_audiveris(tmp_path, body)

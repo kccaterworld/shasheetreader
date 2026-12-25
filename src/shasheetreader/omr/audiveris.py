@@ -417,7 +417,8 @@ class AudiverisBackend:
         cmd += ["-batch", "-transcribe", "-export"]
         for key, value in constants.items():
             cmd += ["-constant", f"{key}={value}"]
-        cmd += ["-output", str(workdir), "--", str(pdf.resolve())]
+        # Audiveris runs in workdir, and would read a relative -output from there.
+        cmd += ["-output", str(workdir.resolve()), "--", str(pdf.resolve())]
 
         proc = self._run(cmd, workdir, log, timeout_s, pages)
         text = log.read_text(errors="replace")
@@ -472,7 +473,7 @@ class AudiverisBackend:
         if left <= 0:
             raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
         cmd = [*self.command_prefix, *launch_command(exe, self.heap_mb)]
-        cmd += ["-batch", "-export", "-output", str(workdir), "--", str(omr.resolve())]
+        cmd += ["-batch", "-export", "-output", str(workdir.resolve()), "--", str(omr.resolve())]
         proc = self._run(cmd, workdir, workdir / "audiveris-export.log", left, pages)
         return proc, movement_files(workdir)
 
