@@ -25,6 +25,7 @@ import numpy as np
 from PIL import Image
 
 from shasheetreader.omr.printed_labels import PrintedText, Span, staff_labels
+from shasheetreader.omr.staff_lines import attacks, keep_line, stack, two_lines
 from shasheetreader.omr.system_joins import joined_at_left
 
 
@@ -43,6 +44,9 @@ class PhysicalPart:
     fragment: int = 0
     # The name was read from the PDF's own text, not by OCR (see printed_labels).
     printed: bool = False
+    # Singers' lines on a one-staff part: 2 where its pitches often start together, as two
+    # singers' do on a staff they share (see with_lines). 1 until the music is read.
+    lines: int = 1
 
 
 class CollationError(Exception):
@@ -314,16 +318,32 @@ def collate(systems: list[list[PhysicalPart]]) -> list[list[int]]:
 def collate_layout(
     systems: list[list[PhysicalPart]],
 ) -> tuple[list[PhysicalPart], list[list[int]]]:
+    """The canonical parts, and each system's physical parts mapped onto them (collate_closed)."""
+    reference, mapping, _ = collate_closed(systems)
+    return reference, mapping
+
+
+def collate_closed(
+    systems: list[list[PhysicalPart]],
+) -> tuple[list[PhysicalPart], list[list[int]], list[dict[int, tuple[int, bool]]]]:
     """The canonical parts, and each system's physical parts mapped onto them.
 
-    The reference layout is the first system with the most parts. A system with the same
-    staff-count signature maps positionally; otherwise parts are matched by name, then by where
+    Also, per system, the canonical parts that take one singer's line of a staff two share:
+    canonical index -> (system part index, whether it is the upper line). A system that prints
+    sopranos and altos on one staff, where the reference gives each a staff, maps that staff to
+    the soprano part (see _closed), and the altos take its lower line.
+
+    The reference layout is the first system with the most parts, unless that is the usual
+    layout with a two-staff part read as two parts (see _split_at). A system with the same
+    staff-count signature maps positionally, as does one with that part split: both its halves
+    map to it, and merge_parts stacks them again. Otherwise parts are matched by name, then by where
     they sit on the page (see _place), then by order among the remaining reference parts with
     the same staff count. A part that still has no place (say a piano left out of the longest
     system) becomes a canonical part of its own: a separate line is better than losing its
     music.
     """
-    reference = list(max(systems, key=len))
+    layouts = Counter(_signature(system) for system in systems)
+    reference = list(_reference(systems, layouts))
     base = len(reference)  # parts appended later come from other systems: no common geometry
     ref_sig = [p.staff_count for p in reference]
     # Audiveris gives an unnamed staff the logical part of the staff in the same place on a
@@ -337,9 +357,23 @@ def collate_layout(
             if placed is not None:
                 named.setdefault(tuple(p.logical_id for p in system), placed)
     mapping = []
+    closed: list[dict[int, tuple[int, bool]]] = []
     for system in systems:
+        closed.append({})
         if [p.staff_count for p in system] == ref_sig:
             mapping.append(list(range(len(ref_sig))))
+            continue
+        at = _rejoined_at(system, reference[:base], layouts)
+        if at is not None:
+            mapping.append(list(range(at + 1)) + list(range(at, len(ref_sig))))
+            continue
+        shared = _closed(system, reference[:base])
+        if shared is not None:
+            mapping.append(shared)
+            for i, part in enumerate(system):
+                if part.staff_count == 1:
+                    closed[-1][shared[i]] = (i, True)
+                    closed[-1][shared[i] + 1] = (i, False)
             continue
         fixed = _matched_by_name(system, reference)
         same = named.get(tuple(p.logical_id for p in system))
@@ -379,7 +413,145 @@ def collate_layout(
                 assigned[i] = j
                 used.add(j)
         mapping.append([a for a in assigned if a is not None])  # all assigned by now
-    return reference, mapping
+    return reference, mapping, closed
+
+
+def _signature(system: list[PhysicalPart]) -> tuple[int, ...]:
+    return tuple(p.staff_count for p in system)
+
+
+def _split_at(system: list[PhysicalPart], layout: list[PhysicalPart]) -> int | None:
+    """Where system has layout's two-staff part read as two parts of a staff each: the first of
+    them, when joining the two makes system's staff counts layout's.
+
+    The engine reads a piano's hands as two parts in some systems of a scan, where the brace
+    is faint or broken. The rest of the system must be there, part for part, to say so; and the
+    two must have no labels of their own (singers on staves of their own would).
+    """
+    sig, want = _signature(system), _signature(layout)
+    if len(sig) != len(want) + 1 or len(want) < 2:
+        return None
+    for i, count in enumerate(want):
+        if count == 2 and sig[i] == sig[i + 1] == 1 and sig[:i] == want[:i]:
+            if sig[i + 2 :] != want[i + 1 :] or system[i + 1].name:
+                return None
+            upper = system[i].name
+            return i if not upper or names_match(upper, layout[i].name) else None
+    return None
+
+
+def _rejoined_at(
+    system: list[PhysicalPart], layout: list[PhysicalPart], layouts: Counter[tuple[int, ...]]
+) -> int | None:
+    """Where system's two parts are to be stacked into layout's two-staff part (_split_at): when
+    one of them plays chords (a piano's hands do; a singer's staff rarely), or when layout is
+    the more usual of the two (counted in layouts)."""
+    at = _split_at(system, layout)
+    if at is None:
+        return None
+    chords = system[at].lines == 2 or system[at + 1].lines == 2
+    usual = layouts[_signature(layout)] >= layouts[_signature(system)]
+    return at if chords or usual else None
+
+
+def _reference(
+    systems: list[list[PhysicalPart]], layouts: Counter[tuple[int, ...]]
+) -> list[PhysicalPart]:
+    """The first system with the most parts; but where that one is the layout of others with a
+    two-staff part read as two (see _rejoined_at), the first of those."""
+    longest = max(systems, key=len)
+    return next(
+        (system for system in systems if _rejoined_at(longest, system, layouts) is not None),
+        longest,
+    )
+
+
+def _closed(system: list[PhysicalPart], reference: list[PhysicalPart]) -> list[int] | None:
+    """A system in closed score where the reference is open: its mapping, or None.
+
+    Its one-staff parts are half the reference's, each pair of neighbouring reference staves
+    has the clef of the staff in its place (SA and TB over S, A, T, B), and its staves carry two
+    singers' lines where most of the reference's carry one. One of them may sing in unison all
+    system long (the women, say): both singers then take its one line. Each shared staff maps
+    to the upper of its pair; other parts (the piano) to the reference's of their size, in order.
+    The reference's piano must be there whole: a system that is only the piano's two hands, read
+    as two one-staff parts full of chords, looks like SA and TB too.
+    """
+    singles = [j for j, ref in enumerate(reference) if ref.staff_count == 1]
+    shared = [i for i, part in enumerate(system) if part.staff_count == 1]
+    if not shared or len(singles) != 2 * len(shared):
+        return None
+    if all(system[i].lines == 1 for i in shared):
+        return None
+    if 2 * sum(reference[j].lines == 2 for j in singles) >= len(singles):
+        return None
+    out: list[int | None] = [None] * len(system)
+    for k, i in enumerate(shared):
+        upper, lower = singles[2 * k], singles[2 * k + 1]
+        clefs = {reference[upper].clef, reference[lower].clef} - {None}
+        if lower != upper + 1 or (system[i].clef and clefs and system[i].clef not in clefs):
+            return None
+        out[i] = upper
+    used = set(singles)
+    for i, part in enumerate(system):
+        if out[i] is None:
+            j = next(
+                (
+                    j
+                    for j, ref in enumerate(reference)
+                    if j not in used and ref.staff_count == part.staff_count
+                ),
+                None,
+            )
+            if j is None:
+                return None
+            out[i] = j
+            used.add(j)
+    if any(ref.staff_count > 1 and j not in used for j, ref in enumerate(reference)):
+        return None
+    return out  # type: ignore[return-value]  # every part placed
+
+
+def with_lines(score: ET.Element, systems: list[list[PhysicalPart]]) -> list[list[PhysicalPart]]:
+    """systems, with each one-staff part's lines read from the music (see PhysicalPart.lines).
+
+    Counted over every system laid out alike (the same parts, sizes and clefs), so a few bars in
+    unison on a shared staff do not make it one singer's.
+    """
+    parts = {p.get("id"): p for p in score.findall("part")}
+    master = max(parts.values(), key=lambda p: len(p.findall("measure"))).findall("measure")
+    numbers = _measure_keys(master)
+    bounds = _system_starts_of(master) + [len(master)]
+    if len(bounds) - 1 != sum(fragment_count(system) for system in systems):
+        return systems
+    first = [sum(fragment_count(system) for system in systems[:s]) for s in range(len(systems))]
+    counts: dict[tuple, list[int]] = {}
+    for s, system in enumerate(systems):
+        layout = tuple((p.logical_id, p.staff_count, p.clef) for p in system)
+        for i, phys in enumerate(system):
+            source = parts.get(f"P{phys.logical_id}")
+            if phys.staff_count != 1 or source is None:
+                continue
+            index = {key: n for n, key in enumerate(_measure_keys(source.findall("measure")))}
+            measures = source.findall("measure")
+            read = range(bounds[first[s] + phys.fragment], bounds[first[s] + phys.fragment + 1])
+            mine = [measures[index[numbers[k]]] for k in read if numbers[k] in index]
+            total, together = attacks(mine)
+            tally = counts.setdefault((layout, i), [0, 0])
+            tally[0] += total
+            tally[1] += together
+    out = []
+    for system in systems:
+        layout = tuple((p.logical_id, p.staff_count, p.clef) for p in system)
+        out.append(
+            [
+                replace(phys, lines=2)
+                if (tally := counts.get((layout, i))) and two_lines(*tally)
+                else phys
+                for i, phys in enumerate(system)
+            ]
+        )
+    return out
 
 
 def _matched_by_name(system: list[PhysicalPart], reference: list[PhysicalPart]) -> dict[int, int]:
@@ -566,6 +738,14 @@ def _rest_measure(master: list[ET.Element], idx: int) -> ET.Element:
     return m
 
 
+def _restate(measures: list[ET.Element], idx: int, m: ET.Element) -> None:
+    """Give m, a copy of measures[idx] placed after another source's, the attributes in force."""
+    carried = _carried_attributes(measures, idx)
+    if carried is not None:
+        _drop_restated(carried, m)
+        m.insert(1 if len(m) and m[0].tag == "print" else 0, carried)
+
+
 def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Element:
     """Return a new score-partwise tree with one part per canonical (reference) part.
 
@@ -578,7 +758,7 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
     are taken from the one it was read in, and laid beside the others', not after them. Later
     measures are renumbered to close the gap.
     """
-    reference, mapping = collate_layout(systems)
+    reference, mapping, closed = collate_closed(systems)
     # Audiveris exports logical part N as MusicXML part "PN".
     parts = {p.get("id"): p for p in score.findall("part")}
     master = max(parts.values(), key=lambda p: len(p.findall("measure"))).findall("measure")
@@ -599,16 +779,16 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
     part_list = ET.SubElement(out, "part-list")
     # The labels read on each canonical part's staves, in any system.
     labels: list[set[str]] = [set() for _ in reference]
-    for system, m in zip(systems, mapping, strict=True):
+    for system, m, shared in zip(systems, mapping, closed, strict=True):
         for phys, c in zip(system, m, strict=True):
-            if phys.name:
+            if phys.name and c not in shared:  # a shared staff's label names neither singer
                 labels[c].add(_norm(phys.name))
     for c, ref in enumerate(reference):
         # The reference system may be one where Audiveris read no labels: then the part is
         # named after a staff that did have one, in whichever system mapped it here.
         if not ref.name:
-            pairs = zip(systems, mapping, strict=True)
-            mapped = (system[m.index(c)] for system, m in pairs if c in m)
+            pairs = zip(systems, mapping, closed, strict=True)
+            mapped = (system[m.index(c)] for system, m, own in pairs if c in m and c not in own)
             ref = next((phys for phys in mapped if _label_like(phys.name)), ref)
         sp = copy.deepcopy(
             next(sp for sp in score.iter("score-part") if sp.get("id") == f"P{ref.logical_id}")
@@ -643,7 +823,11 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
         restate = False  # next copied measure must restate its source's attributes
         for s, system in enumerate(systems):
             fragment = 0
-            if c in mapping[s]:
+            line = closed[s].get(c)  # one singer's line of a staff two share
+            if line is not None:
+                phys = system[line[0]]
+                source_id, fragment = f"P{phys.logical_id}", phys.fragment
+            elif c in mapping[s]:
                 phys = system[mapping[s].index(c)]
                 source_id, fragment = f"P{phys.logical_id}", phys.fragment
             else:
@@ -655,23 +839,43 @@ def merge_parts(score: ET.Element, systems: list[list[PhysicalPart]]) -> ET.Elem
                     source_id = None
             measures = parts[source_id].findall("measure") if source_id else []
             index = {key: i for i, key in enumerate(_measure_keys(measures))}
+            read = range(bounds[first[s] + fragment], bounds[first[s] + fragment + 1])
+            # A two-staff part the engine read as two parts here (_split_at): its lower staff.
+            halves = [i for i, mapped in enumerate(mapping[s]) if mapped == c]
+            lower = system[halves[1]] if line is None and len(halves) == 2 else None
+            if lower is not None:
+                low_measures = parts[f"P{lower.logical_id}"].findall("measure")
+                low_index = {key: i for i, key in enumerate(_measure_keys(low_measures))}
+                low_read = range(
+                    bounds[first[s] + lower.fragment], bounds[first[s] + lower.fragment + 1]
+                )
             restate |= source_id != prev_source or fragment > 0
             slots = range(bounds[first[s]], bounds[first[s] + 1])
-            read = range(bounds[first[s] + fragment], bounds[first[s] + fragment + 1])
             for n, k in enumerate(slots):
                 i = index.get(numbers[read[n]]) if n < len(read) else None
-                if i is None:
+                j = None
+                if lower is not None and n < len(low_read):
+                    j = low_index.get(numbers[low_read[n]])
+                if i is None and j is None:
                     new_part.append(_rest_measure(master, k))
                     restate = True
                 else:
-                    m = copy.deepcopy(measures[i])
-                    if restate:
-                        carried = _carried_attributes(measures, i)
-                        if carried is not None:
-                            _drop_restated(carried, m)
-                            at = 1 if len(m) and m[0].tag == "print" else 0
-                            m.insert(at, carried)
-                        restate = False
+                    if i is None:
+                        m = _rest_measure(master, k)
+                    else:
+                        m = copy.deepcopy(measures[i])
+                        if line is not None:
+                            m = keep_line(m, upper=line[1])
+                        if restate:
+                            _restate(measures, i, m)
+                    if lower is not None:
+                        low = _rest_measure(master, k)
+                        if j is not None:
+                            low = copy.deepcopy(low_measures[j])
+                            if restate:
+                                _restate(low_measures, j, low)
+                        m = stack(m, low)
+                    restate = i is None
                     new_part.append(m)
                 if renumber:
                     new_part[-1].set("number", renumber[k])
@@ -719,15 +923,20 @@ def _layout(score: ET.Element) -> list[PhysicalPart]:
         else sp.findtext("part-name")
         for sp in score.iter("score-part")
     }
-    return [
-        PhysicalPart(
-            names.get(part.get("id")),
-            i,
-            _staff_count(part),
-            clef=_usual_clef(part),
+    layout = []
+    for i, part in enumerate(score.findall("part")):
+        staves = _staff_count(part)
+        total, together = attacks(part.findall("measure")) if staves == 1 else (0, 0)
+        layout.append(
+            PhysicalPart(
+                names.get(part.get("id")),
+                i,
+                staves,
+                clef=_usual_clef(part),
+                lines=2 if two_lines(total, together) else 1,
+            )
         )
-        for i, part in enumerate(score.findall("part"))
-    ]
+    return layout
 
 
 def _staff_count(part: ET.Element) -> int:
@@ -766,7 +975,7 @@ def join_movements(scores: list[ET.Element]) -> tuple[ET.Element, list[list[int]
     if len(scores) == 1:
         return scores[0], [list(range(len(scores[0].findall("part"))))]
     layouts = [_layout(score) for score in scores]
-    reference, mapping = collate_layout(layouts)
+    reference, mapping, closed = collate_closed(layouts)
 
     out = ET.Element(scores[0].tag, scores[0].attrib)
     for child in scores[0]:
@@ -774,8 +983,13 @@ def join_movements(scores: list[ET.Element]) -> tuple[ET.Element, list[list[int]
             out.append(copy.deepcopy(child))
     part_list = ET.SubElement(out, "part-list")
     for c in range(len(reference)):
-        s = next(s for s in range(len(scores)) if c in mapping[s])
-        source = scores[s].findall("part")[mapping[s].index(c)].get("id")
+        # Named from a movement that has the part to itself, not a staff it shares.
+        s = next(
+            (s for s in range(len(scores)) if c in mapping[s] and c not in closed[s]),
+            next(s for s in range(len(scores)) if c in mapping[s] or c in closed[s]),
+        )
+        k = mapping[s].index(c) if c in mapping[s] else closed[s][c][0]
+        source = scores[s].findall("part")[k].get("id")
         sp = copy.deepcopy(
             next(sp for sp in scores[s].iter("score-part") if sp.get("id") == source)
         )
@@ -791,9 +1005,23 @@ def join_movements(scores: list[ET.Element]) -> tuple[ET.Element, list[list[int]
         parts = score.findall("part")
         master = max(parts, key=lambda p: len(p.findall("measure"))).findall("measure")
         for c, new_part in enumerate(new_parts):
-            measures = parts[mapping[s].index(c)].findall("measure") if c in mapping[s] else []
+            line = closed[s].get(c)  # one singer's line of a part two share
+            halves = [i for i, mapped in enumerate(mapping[s]) if mapped == c]
+            lower: list[ET.Element] | None = None  # a two-staff part read as two (_split_at)
+            if line is not None:
+                measures = parts[line[0]].findall("measure")
+            elif halves:
+                measures = parts[halves[0]].findall("measure")
+                if len(halves) == 2:
+                    lower = parts[halves[1]].findall("measure")
+            else:
+                measures = []
             for k in range(len(master)):
                 m = copy.deepcopy(measures[k]) if k < len(measures) else _rest_measure(master, k)
+                if line is not None and k < len(measures):
+                    m = keep_line(m, upper=line[1])
+                if lower is not None:
+                    m = stack(m, lower[k] if k < len(lower) else _rest_measure(master, k))
                 m.set("number", str(number + k + 1))
                 new_part.append(m)
         number += len(master)

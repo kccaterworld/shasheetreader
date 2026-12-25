@@ -18,6 +18,7 @@ from shasheetreader.omr.audiveris_collation import (
     names_match,
     read_book_movements,
     split_fragments,
+    with_lines,
 )
 
 
@@ -69,6 +70,23 @@ def test_part_missing_from_the_reference_becomes_its_own_line():
 def test_extra_line_is_reused_when_audiveris_links_the_same_part_again():
     systems = [[P(None, 1), P(None, 2)], [P(None, 3, 2)], [P(None, 3, 2)]]
     assert collate(systems) == [[0, 1], [2], [2]]
+
+
+def test_a_piano_read_as_two_parts_in_one_system_is_still_one_part():
+    """The longest system has the piano's hands as two parts; the usual layout is the reference,
+    and both hands map to the piano."""
+    split = [P("S", 1), P("A", 2), P(None, 3), P(None, 4)]
+    systems = [
+        split,
+        [P(None, 1), P(None, 2), P("Piano", 5, 2)],
+        [P(None, 1), P(None, 2), P(None, 5, 2)],
+    ]
+    reference, mapping = collate_layout(systems)
+    assert [p.staff_count for p in reference] == [1, 1, 2]
+    assert mapping == [[0, 1, 2, 2], [0, 1, 2], [0, 1, 2]]
+    # Hands with labels of their own are singers' staves, as the piano's layout is not the usual.
+    singers = [P("S", 1), P("A", 2), P("T", 3), P("B", 4)]
+    assert collate_layout([singers, systems[1]])[1] == [[0, 1, 2, 3], [0, 1, 4]]
 
 
 def _measure(number, *, new_system=False, divisions=None, clef=None, pitch=None):
@@ -497,3 +515,205 @@ def test_a_part_absent_from_a_system_borrows_neither_notes_nor_name():
     # The clef in force before is not restated ahead of the part's own, as if it were the part's.
     assert [c.findtext("sign") for c in second.iter("clef")] == ["F"]
     assert second.findtext("note/pitch/step") == "D"
+
+
+def _bar(number, *pitches, new_system=False, clef=None, times=1):
+    """A bar of one whole note, a chord of several (pitches such as "C5"), or a rest; or of
+    that note or chord struck times over."""
+    m = ET.Element("measure", number=str(number))
+    if new_system:
+        ET.SubElement(m, "print", {"new-system": "yes"})
+    attrs = ET.SubElement(m, "attributes")
+    ET.SubElement(attrs, "divisions").text = "1"
+    if clef:
+        ET.SubElement(ET.SubElement(attrs, "clef"), "sign").text = clef
+    for _ in range(times):
+        for k, name in enumerate(pitches or [None]):
+            n = ET.SubElement(m, "note")
+            if k:
+                ET.SubElement(n, "chord")
+            if name:
+                pitch = ET.SubElement(n, "pitch")
+                ET.SubElement(pitch, "step").text = name[0]
+                ET.SubElement(pitch, "octave").text = name[1:]
+            else:
+                ET.SubElement(n, "rest")
+            ET.SubElement(n, "duration").text = str(4 // times)
+    return m
+
+
+def _sounding(part):
+    return [
+        [
+            n.findtext("pitch/step") + n.findtext("pitch/octave")
+            for n in m.iter("note")
+            if n.find("pitch") is not None
+        ]
+        for m in part.findall("measure")
+    ]
+
+
+def test_a_system_in_closed_score_gives_each_singer_their_line():
+    """Open score S, A, T, B, then a system of SA and TB staves sharing stems: the women's
+    staff's top notes are the sopranos', its bottom ones the altos', and so on."""
+    score = _score(
+        {
+            "P1": [_bar(1, "C5", clef="G"), _bar(2, new_system=True)],
+            "P2": [_bar(1, "A4", clef="G"), _bar(2, new_system=True)],
+            "P3": [_bar(1, "E4", clef="G"), _bar(2, new_system=True)],
+            "P4": [_bar(1, "C3", clef="F"), _bar(2, new_system=True)],
+            "P5": [_bar(1), _bar(2, "D5", "B4", new_system=True, clef="G", times=4)],
+            "P6": [_bar(1), _bar(2, "G3", "G2", new_system=True, clef="F", times=4)],
+        },
+        {"P1": "S.", "P2": "A.", "P3": "T.", "P4": "B.", "P5": "Voice", "P6": "Voice"},
+    )
+    systems = [
+        [G(1, 0, "G", "S."), G(2, 10, "G", "A."), G(3, 20, "G", "T."), G(4, 30, "F", "B.")],
+        [G(5, 0), G(6, 12, "F")],
+    ]
+    merged = merge_parts(score, with_lines(score, systems))
+    assert [sp.findtext("part-name") for sp in merged.iter("score-part")] == [
+        "S.",
+        "A.",
+        "T.",
+        "B.",
+    ]
+    assert [_sounding(p) for p in merged.findall("part")] == [
+        [["C5"], ["D5"] * 4],
+        [["A4"], ["B4"] * 4],
+        [["E4"], ["G3"] * 4],
+        [["C3"], ["G2"] * 4],
+    ]
+
+
+def test_two_staves_of_one_singer_each_are_not_closed_score():
+    """Tenors and basses resting, their staves hidden: the sopranos and altos keep their own."""
+    score = _score(
+        {
+            "P1": [_bar(1, "C5", clef="G"), _bar(2, "D5", new_system=True)],
+            "P2": [_bar(1, "A4", clef="G"), _bar(2, "B4", new_system=True)],
+            "P3": [_bar(1, "E4", clef="G"), _bar(2, new_system=True)],
+            "P4": [_bar(1, "C3", clef="F"), _bar(2, new_system=True)],
+        },
+        {"P1": "S.", "P2": "A.", "P3": "T.", "P4": "B."},
+    )
+    systems = [
+        [G(1, 0, "G", "S."), G(2, 10, "G", "A."), G(3, 20, "G", "T."), G(4, 30, "F", "B.")],
+        [G(1, 0), G(2, 10)],
+    ]
+    merged = merge_parts(score, with_lines(score, systems))
+    assert [_sounding(p) for p in merged.findall("part")][:2] == [
+        [["C5"], ["D5"]],
+        [["A4"], ["B4"]],
+    ]
+
+
+def test_a_piano_read_as_two_staves_of_chords_is_not_closed_score():
+    """A system the engine read as the piano's two hands alone: chords on both, no singers.
+    Its staves are not SA and TB, so no singer takes a note of a chord."""
+    score = _score(
+        {
+            "P1": [_bar(1, "C5", clef="G"), _bar(2, new_system=True)],
+            "P2": [_bar(1, "A4", clef="G"), _bar(2, new_system=True)],
+            "P3": [_bar(1, "E4", clef="G"), _bar(2, new_system=True)],
+            "P4": [_bar(1, "C3", clef="F"), _bar(2, new_system=True)],
+            "P5": [_bar(1, "C4", "E4", clef="G"), _bar(2, new_system=True)],
+            "P6": [_bar(1), _bar(2, "B4", "G4", new_system=True, clef="G", times=4)],
+            "P7": [_bar(1), _bar(2, "C6", "A5", new_system=True, times=4)],
+        },
+        {"P1": "S", "P2": "A", "P3": "T", "P4": "B", "P5": "Piano", "P6": "", "P7": ""},
+    )
+    piano = PhysicalPart(None, 5, 2, 40, "G")
+    systems = [
+        [G(1, 0, "G", "S"), G(2, 10, "G", "A"), G(3, 20, "G", "T"), G(4, 30, "F", "B"), piano],
+        [G(6, 0), G(7, 12, None)],
+    ]
+    merged = merge_parts(score, with_lines(score, systems))
+    second = [_sounding(p)[1] for p in merged.findall("part")]
+    assert all(len(notes) != 4 for notes in second), second
+
+
+def test_a_piano_read_as_two_parts_is_stacked_back_into_its_two_staves():
+    piano = ET.Element("measure", number="1")
+    attrs = ET.SubElement(piano, "attributes")
+    ET.SubElement(attrs, "divisions").text = "1"
+    ET.SubElement(attrs, "staves").text = "2"
+    for staff, sign in enumerate("GF", 1):
+        clef = ET.SubElement(attrs, "clef", number=str(staff))
+        ET.SubElement(clef, "sign").text = sign
+    for staff, pitch in enumerate(("E4", "C3"), 1):
+        if staff == 2:
+            ET.SubElement(ET.SubElement(piano, "backup"), "duration").text = "4"
+        n = ET.SubElement(piano, "note")
+        p = ET.SubElement(n, "pitch")
+        ET.SubElement(p, "step").text, ET.SubElement(p, "octave").text = pitch[0], pitch[1:]
+        ET.SubElement(n, "duration").text = "4"
+        ET.SubElement(n, "voice").text = str(4 * staff - 3)
+        ET.SubElement(n, "staff").text = str(staff)
+    score = _score(
+        {
+            "P1": [_bar(1, "C5", clef="G"), _bar(2, "D5", new_system=True)],
+            "P2": [_bar(1, "A4", clef="G"), _bar(2, "B4", new_system=True)],
+            "P3": [piano, _bar(2, new_system=True)],
+            "P4": [_bar(1), _bar(2, "G4", "B4", new_system=True, clef="G")],
+            "P5": [_bar(1), _bar(2, "G2", new_system=True, clef="F")],
+        },
+        {"P1": "S", "P2": "A", "P3": "Piano", "P4": "", "P5": ""},
+    )
+    systems = [
+        [G(1, 0, "G", "S"), G(2, 10, "G", "A"), PhysicalPart("Piano", 3, 2, 20, "G")],
+        [G(1, 0), G(2, 10), G(4, 20), G(5, 30, "F")],
+    ]
+    merged = merge_parts(score, with_lines(score, systems))
+    assert [sp.findtext("part-name") for sp in merged.iter("score-part")] == ["S", "A", "Piano"]
+    second = merged.findall("part")[2].findall("measure")[1]
+    staves = [(n.findtext("pitch/step") + n.findtext("pitch/octave"), n.findtext("staff"))
+              for n in second.iter("note")]  # fmt: skip
+    assert staves == [("G4", "1"), ("B4", "1"), ("G2", "2")]
+    assert [c.findtext("sign") for c in second.iter("clef") if c.get("number") == "2"] == ["F"]
+
+
+def test_a_movement_with_the_piano_read_as_two_parts_joins_it_as_one():
+    whole = _movement(
+        {"P1": [_bar(1, "C5")], "P2": [_bar(1, "A4")], "P3": [_bar(1, "E4", "C4")]},
+        staves={"P3": 2},
+    )
+    split = _movement(
+        {
+            "P1": [_bar(1, "D5")],
+            "P2": [_bar(1, "B4")],
+            "P3": [_bar(1, "G4", "B4")],
+            "P4": [_bar(1, "G2", clef="F")],
+        }
+    )
+    for sp in split.iter("score-part"):
+        if sp.get("id") in ("P3", "P4"):
+            sp.find(
+                "part-name"
+            ).text = "Voice"  # the engine's name for a staff it read no label for
+    joined, mapping = join_movements([whole, split])
+    assert mapping == [[0, 1, 2], [0, 1, 2, 2]]
+    piano = joined.findall("part")[2].findall("measure")[1]
+    assert [n.findtext("staff") for n in piano.iter("note")] == ["1", "1", "2"]
+
+
+def test_a_movement_in_closed_score_joins_an_open_one_line_by_line():
+    """Long PDFs are read in batches: one all in closed score joins one in open score."""
+    open_score = _movement(
+        {
+            "P1": [_bar(1, "C5")],
+            "P2": [_bar(1, "A4")],
+            "P3": [_bar(1, "E4")],
+            "P4": [_bar(1, "C3", clef="F")],
+        }  # fmt: skip
+    )
+    closed = _movement(
+        {"P1": [_bar(1, "D5", "B4", times=4)], "P2": [_bar(1, "G3", "G2", clef="F", times=4)]}
+    )
+    joined, _ = join_movements([open_score, closed])
+    assert [_sounding(p) for p in joined.findall("part")] == [
+        [["C5"], ["D5"] * 4],
+        [["A4"], ["B4"] * 4],
+        [["E4"], ["G3"] * 4],
+        [["C3"], ["G2"] * 4],
+    ]

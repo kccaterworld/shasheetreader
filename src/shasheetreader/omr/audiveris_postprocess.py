@@ -27,6 +27,7 @@ from shasheetreader.omr.audiveris_collation import (
     merge_parts,
     read_book_movements,
     split_fragments,
+    with_lines,
 )
 from shasheetreader.omr.measure_padding import pad_short_measures, trim_overfull_measures
 from shasheetreader.omr.rhythm_repair import repair_voice_rhythms
@@ -158,6 +159,7 @@ def postprocess(
     for k, (mxl, systems) in enumerate(zip(mxls, movements, strict=True)):
         score = read_mxl(mxl)
         raw_parts = max(raw_parts, len(score.findall("part")))
+        systems = with_lines(score, systems)  # a staff two singers share, in closed score
         try:
             merged_movements.append(merge_parts(score, systems))
             # Clefs are seen on Audiveris's own systems, split ones too.
