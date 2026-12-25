@@ -1002,14 +1002,16 @@ def _divisions_through(measures: list[ET.Element], idx: int) -> str | None:
 
 
 def _rest_measure(master: list[ET.Element], idx: int) -> ET.Element:
-    """A whole-measure rest shaped like the master part's measure idx (Audiveris omitted it)."""
+    """A whole-measure rest shaped like the master part's measure idx, where nothing of the part
+    was printed (Audiveris omitted it). It is invisible, so a reader can tell a staff the
+    system leaves out (as where everyone sings one staff) from a staff of rests."""
     src = master[idx]
     m = ET.Element("measure", src.attrib)
     divisions = _divisions_through(master, idx)
     if divisions:
         attrs = ET.SubElement(m, "attributes")
         ET.SubElement(attrs, "divisions").text = divisions
-    note = ET.SubElement(m, "note")
+    note = ET.SubElement(m, "note", {"print-object": "no"})
     ET.SubElement(note, "rest", measure="yes")
     ET.SubElement(note, "duration").text = str(measure_length(src))
     return m

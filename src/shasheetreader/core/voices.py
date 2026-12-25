@@ -88,6 +88,71 @@ def assign_voices(score: Score) -> None:
     score.events = sorted(kept, key=lambda e: (e.onset, e.part_id, e.voice_id))
     _name_lines(score, vocal, all_lines)
     score.voices = voices
+    _sing_in_unison(score)
+
+
+# Words over one staff that the whole choir sings: "All - unis.", "SATB unison", "Tutti".
+_EVERYONE = re.compile(r"\b(all|tutti|satb|everyone|full choir)\b", re.IGNORECASE)
+_SOLOIST = re.compile(r"\bsol(o|i|ist)", re.IGNORECASE)
+
+
+def _sing_in_unison(score: Score) -> None:
+    """Where the whole choir sings one staff, the score prints only that staff, marked "All -
+    unis." or "SATB unison", and leaves the others out of the system. The other sections take
+    its top line there, from the marking until another staff is printed: men an octave below a
+    women's staff, women an octave above a men's. Where another staff is printed, even one of
+    rests, the words are that section's ("Tutti" after its soloist), and nobody else's. A
+    soloist's line, and one not named for a section, keep their silence."""
+    vocal = score.vocal_parts()
+    copies: list[Event] = []
+    for direction in score.directions:
+        others = [p for p in vocal if p.part_id != direction.part_id]
+        own = [v for v in score.voices if v.part_id == direction.part_id]
+        if not (own and others and _EVERYONE.search(direction.text)):
+            continue
+        start = stop = direction.measure
+        while stop < len(score.measures) and all(stop in p.unprinted for p in others):
+            stop += 1
+        if stop == start:
+            continue
+        begin, end = score.measures[start].start, score.measures[stop - 1].end
+        source = own[0]  # the highest line on the staff: the tune
+        line = [e for e in score.events if e.voice_id == source.voice_id and e.is_sounding
+                and begin <= e.onset < end]  # fmt: skip
+        for voice in score.voices:
+            shift = _octaves(source.name, voice.name)
+            if voice.part_id == direction.part_id or _SOLOIST.search(voice.name) or shift is None:
+                continue
+            if any(c.voice_id == voice.voice_id and begin <= c.onset < end for c in copies):
+                continue  # already given this stretch by an earlier marking
+            copies += [
+                replace(e, voice_id=voice.voice_id, part_id=voice.part_id,
+                        staff_id=voice.staff_ids[0] if voice.staff_ids else e.staff_id,
+                        pitch=replace(e.pitch, octave=e.pitch.octave + shift))
+                for e in line if e.pitch
+            ]  # fmt: skip
+            first, last = score.measures[start].number, score.measures[stop - 1].number
+            octave = {-1: " an octave lower", 1: " an octave higher"}.get(shift, "")
+            voice.warnings.append(
+                f"sings the {source.name} line{octave} in measures {first}-{last}, where the"
+                f' score prints one staff for everyone ("{direction.text}")'
+            )
+    if copies:
+        score.events = sorted(score.events + copies, key=lambda e: (e.onset, e.part_id, e.voice_id))
+
+
+def _octaves(source: str, singer: str) -> int | None:
+    """Octaves between where a line is written for source and where singer sings it: men sing
+    a women's staff an octave down. None where either is not named for a section."""
+
+    def men(name: str) -> bool | None:
+        is_men, is_women = bool(_MEN.search(name)), bool(_WOMEN.search(name))
+        return is_men if is_men != is_women else None
+
+    a, b = men(source), men(singer)
+    if a is None or b is None:
+        return None
+    return int(a) - int(b)
 
 
 class _Line:

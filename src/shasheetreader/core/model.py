@@ -123,6 +123,18 @@ class Part:
     confidence: float | None = None
     evidence: list[str] = field(default_factory=list)
     staff_ids: list[str] = field(default_factory=list)
+    # Indexes of the measures where nothing of the part is printed: a system that leaves its
+    # staff out, as a score does where everyone sings one staff.
+    unprinted: set[int] = field(default_factory=set)
+
+
+@dataclass
+class Direction:
+    """Words printed at a part's staff: "All - unis.", "Tutti", "rit."."""
+
+    part_id: str
+    measure: int  # index into Score.measures
+    text: str
 
 
 @dataclass
@@ -150,6 +162,7 @@ class Score:
     measures: list[Measure] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     voices: list[Voice] = field(default_factory=list)
+    directions: list[Direction] = field(default_factory=list)
     tempo_bpm: float = 100.0  # spec §5: metronome mark, else Italian term, else 100
     tempo_source: str = "default"
     warnings: list[str] = field(default_factory=list)

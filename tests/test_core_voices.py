@@ -3,7 +3,17 @@
 from dataclasses import replace
 from fractions import Fraction
 
-from shasheetreader.core.model import Event, EventKind, Part, PartKind, Pitch, Score, Staff
+from shasheetreader.core.model import (
+    Direction,
+    Event,
+    EventKind,
+    Measure,
+    Part,
+    PartKind,
+    Pitch,
+    Score,
+    Staff,
+)
 from shasheetreader.core.voices import assign_voices
 
 
@@ -324,3 +334,46 @@ def test_names_stay_unique_after_divisi_lines_are_numbered():
     assign_voices(score)
     assert len(names(score)) == 5
     assert len(set(names(score))) == 5
+
+
+def _unison_score(printed_rests=False):
+    """Sopranos sing four bars; "All unis." over their staff in bar 2, the only staff printed in
+    bars 1-3. Tenors, basses and a soloist enter on staves of their own in bar 4."""
+    score = Score(
+        parts=[_part("P1", "Soprano"), _part("P2", "Solo"), _part("P3", "Tenor"),
+               _part("P4", "Bass")],
+        measures=[Measure(number=n + 1, start=Fraction(4 * n), length=Fraction(4))
+                  for n in range(4)],
+        directions=[Direction("P1", 1, "All unis.")],
+    )  # fmt: skip
+    score.events += _line("P1", 1, "C5", n=16)
+    for part, pitch in (("P2", "G4"), ("P3", "E3"), ("P4", "C3")):
+        score.events += _line(part, 1, pitch, n=4, start=12)
+        if not printed_rests:
+            score.part(part).unprinted = {0, 1, 2}
+    assign_voices(score)
+    return score
+
+
+def _onsets(score, name, octave):
+    voice = next(v for v in score.voices if v.name == name)
+    return sorted(int(e.onset) for e in score.events_of(voice.voice_id)
+                  if e.pitch and e.pitch.octave == octave)  # fmt: skip
+
+
+def test_where_everyone_sings_one_staff_the_others_sing_its_line():
+    """The men sing the sopranos' staff an octave down, from the marking until their own staves
+    are printed; the soloist keeps silent."""
+    score = _unison_score()
+    assert names(score) == ["Soprano", "Solo", "Tenor", "Bass"]
+    assert _onsets(score, "Tenor", 4) == list(range(4, 12))
+    assert _onsets(score, "Bass", 4) == list(range(4, 12))
+    assert _onsets(score, "Solo", 5) == []
+    tenor = next(v for v in score.voices if v.name == "Tenor")
+    assert any("octave lower in measures 2-3" in w for w in tenor.warnings)
+
+
+def test_all_over_one_staff_among_printed_rests_is_that_sections():
+    score = _unison_score(printed_rests=True)
+    assert _onsets(score, "Tenor", 4) == []
+    assert _onsets(score, "Bass", 4) == []

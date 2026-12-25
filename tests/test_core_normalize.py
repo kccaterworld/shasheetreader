@@ -293,6 +293,47 @@ def test_parts_agree_on_the_longest_voice(tmp_path):
     assert report.measure_mismatches == []
 
 
+def test_words_and_staves_left_out_are_recorded(tmp_path):
+    """A measure the collation filled for a staff the system leaves out has only an invisible
+    rest: nothing of the part was printed there. Audiveris marks such a staff hidden at the
+    system's start, until the next system."""
+    parts = HEAD.replace(
+        "</part-list>",
+        '<score-part id="P2"><part-name>Bass</part-name></score-part>'
+        '<score-part id="P3"><part-name>Tenor</part-name></score-part></part-list>',
+    )
+    hidden = '<note print-object="no"><rest measure="yes"/><duration>16</duration></note>'
+    shown = '<note><rest measure="yes"/><duration>16</duration></note>'
+    words = "<direction><direction-type><words>All  -  unis.</words></direction-type></direction>"
+    system = '<print new-system="yes"/>'
+    hide = '<attributes><staff-details print-object="no"/></attributes>'
+    path = _write(
+        tmp_path,
+        parts
+        + f"""
+<part id="P1">
+  <measure number="1">{_attributes()}{_note("C", 5, 16)}</measure>
+  <measure number="2">{words}{_note("D", 5, 16)}</measure>
+  <measure number="3">{_note("E", 5, 16)}</measure>
+</part>
+<part id="P2">
+  <measure number="1">{_attributes()}{hidden}</measure>
+  <measure number="2">{shown}</measure>
+  <measure number="3">{_note("E", 3, 16)}</measure>
+</part>
+<part id="P3">
+  <measure number="1">{_attributes()}{system}{hide}{shown}</measure>
+  <measure number="2">{shown}</measure>
+  <measure number="3">{system}{_note("G", 3, 16)}</measure>
+</part>""",
+    )
+    score, _ = normalize(path)
+    assert [(d.part_id, d.measure, d.text) for d in score.directions] == [("P1", 1, "All - unis.")]
+    assert score.part("P1").unprinted == set()
+    assert score.part("P2").unprinted == {0}
+    assert score.part("P3").unprinted == {0, 1}
+
+
 def test_italian_tempo(tmp_path):
     path = _write(
         tmp_path,

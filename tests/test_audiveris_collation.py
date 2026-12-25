@@ -255,6 +255,7 @@ def test_merge_fills_measure_audiveris_omitted_with_whole_rest():
     assert [m.get("number") for m in alto] == ["1", "2", "3"]
     filler = alto[1].find("note")
     assert filler.find("rest").get("measure") == "yes"
+    assert filler.get("print-object") == "no"  # nothing of the altos was printed there
     assert filler.findtext("duration") == "8"
     assert alto[1].findtext("attributes/divisions") == "2"
     assert alto[2].findtext("note/pitch/step") == "B"
@@ -308,6 +309,7 @@ def test_join_movements_renumbers_and_matches_parts_by_layout():
     assert parts[2].findall("measure")[2].findtext("note/pitch/step") == "C"
     rest = parts[1].findall("measure")[2].find("note")
     assert rest.find("rest").get("measure") == "yes"
+    assert rest.get("print-object") == "no"
     assert rest.findtext("duration") == "4"
 
 

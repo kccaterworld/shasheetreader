@@ -16,6 +16,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from shasheetreader.core.model import (
+    Direction,
     Event,
     EventKind,
     Measure,
@@ -239,6 +240,10 @@ def _normalize_part(
     # Open ties, keyed by (staff, voice, midi, step, octave): the next matching note starts tied.
     open_ties: dict[tuple[str, str, int, str, int], bool] = {}
     staves_seen: set[str] = set()
+    # Staves the current system leaves out, by number ("*": all of them), as Audiveris marks
+    # them with <staff-details print-object="no"> at the system's start.
+    left_out: dict[str, bool] = {}
+    part = score.part(part_id)
 
     for index, measure_el in enumerate(part_el.findall("measure")):
         if index >= len(score.measures):
@@ -249,9 +254,15 @@ def _normalize_part(
         # may hold several `<attributes>` (one restated, one its own): each counts from there.
         bar_cursor = Fraction(0)
         last_onset = Fraction(0)  # where the most recent non-chord note began
+        printed = False
         for child in measure_el:
-            if child.tag == "attributes":
+            if child.tag == "print" and "yes" in (child.get("new-system"), child.get("new-page")):
+                left_out.clear()
+            elif child.tag == "attributes":
                 divisions = int(child.findtext("divisions") or divisions)
+                for details in child.findall("staff-details"):
+                    if shown := details.get("print-object"):
+                        left_out[details.get("number", "*")] = shown == "no"
                 for clef in child.findall("clef"):
                     staff_id = f"{part_id}#{clef.get('number', '1')}"
                     if staff_id in staves_seen:
@@ -262,7 +273,6 @@ def _normalize_part(
                               clef_sign=clef.findtext("sign") or "G",
                               clef_octave_change=int(clef.findtext("clef-octave-change") or 0))
                     )  # fmt: skip
-                    part = score.part(part_id)
                     if part and staff_id not in part.staff_ids:
                         part.staff_ids.append(staff_id)
             elif child.tag == "backup":
@@ -270,6 +280,7 @@ def _normalize_part(
             elif child.tag == "forward":
                 bar_cursor += _duration_quarters(child, divisions)
             elif child.tag == "note":
+                printed = printed or child.get("print-object") != "no"
                 is_chord = child.find("chord") is not None
                 # A chord member starts with the note before it and adds no time of its own.
                 beat = last_onset if is_chord else bar_cursor
@@ -280,6 +291,9 @@ def _normalize_part(
                     last_onset = bar_cursor
                     bar_cursor += event.duration
             elif child.tag == "direction":
+                for words in child.findall("direction-type/words"):
+                    if text := " ".join((words.text or "").split()):
+                        score.directions.append(Direction(part_id, index, text))
                 tempo = _find_tempo(child)
                 if tempo and score.tempo_source == "default":
                     score.tempo_bpm, score.tempo_source = tempo
@@ -289,6 +303,10 @@ def _normalize_part(
                         f"unexpanded_jump: '{jump}' in measure {measure.number} is not followed;"
                         " that part plays in written order"
                     )
+        staves = max(1, len(part.staff_ids)) if part else 1
+        hidden = left_out.get("*", False) or sum(left_out.values()) >= staves
+        if part and (hidden or not printed):
+            part.unprinted.add(index)
 
     report.unresolved_ties += sum(1 for still_open in open_ties.values() if still_open)
 
