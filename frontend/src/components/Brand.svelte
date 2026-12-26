@@ -11,5 +11,6 @@
     <ellipse cx="12" cy="19" rx="5.6" ry="4.2" transform="rotate(-20 12 19)" fill="var(--mark-ink)" />
     <rect x="16.4" y="3" width="2.2" height="16" rx="1" fill="var(--mark-ink)" />
   </svg>
-  <span class="wordmark">shasheetreader</span>
+  <span class="wordmark">ShaSheetReader</span>
+  <span class="tagline">Choir Rehearsal, Simplified</span>
 </a>

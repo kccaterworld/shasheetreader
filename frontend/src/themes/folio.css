@@ -42,7 +42,8 @@
   .brand { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; text-decoration: none; padding-bottom: 14px;
     border-bottom: 1px solid var(--rule); margin-bottom: 26px; }
   .brand .mark { width: 22px; height: 22px; }
-  .wordmark { font: 500 13px/1 var(--mono); letter-spacing: .04em; }
+  .wordmark { font: 500 13px/1 var(--mono); letter-spacing: .04em; position: relative; bottom: 5px; }
+  .tagline { font: 400 12px/1 var(--mono); letter-spacing: .04em; color: var(--muted); position: relative; left: -127px; top: 12px; }
   .eyebrow { font: 500 12px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin-bottom: 14px; }
   .piece h1 { font: 800 clamp(40px, 6.4vw, 92px)/.94 var(--display); letter-spacing: -.035em; font-variation-settings: "opsz" 144;
     max-width: 14ch; }

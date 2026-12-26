@@ -188,6 +188,8 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .foot a { color: var(--muted); }
 .foot table { margin: 0 auto; border-collapse: collapse; }
 .foot td { padding: 1px 10px; vertical-align: top; }
+.foot td.left_col { text-align: right; }
+.foot td.right_col { text-align: left; }
 @media (max-width: 640px) { /* one line under another on a phone, not two squeezed columns */
   .foot table, .foot tbody, .foot tr, .foot td { display: block; }
   .foot td { padding: 2px 0; }

@@ -71,18 +71,18 @@
     <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap"><Upload onstarted={started} {message} /></div>
     <div class="foot">
-      <table>
+      <table aria-label="Credits and acknowledgements">
         <tbody>
           <tr>
             <td colspan="2">Free and automatic · no accounts · no tracking</td>
           </tr>
           <tr>
-            <td>Scores are read with <a href="https://audiveris.github.io/audiveris/" rel="noopener">Audiveris</a> and drawn with <a href="https://www.verovio.org" rel="noopener">Verovio</a></td>
-            <td>For questions, feedback, or bug reports, please <a href="mailto:kemalcater09@gmail.com">email me</a>.</td>
+            <td class="left_col">Scores are read with <a href="https://github.com/Audiveris/audiveris" rel="noopener">Audiveris</a> and drawn with <a href="https://github.com/rism-digital/verovio" rel="noopener">Verovio</a></td>
+            <td class="right_col">For questions, feedback, or bug reports, please <a href="mailto:kemalcater09@gmail.com">email me</a>.</td>
           </tr>
           <tr>
-            <td>Thank you to Troye Kim for <a href="https://github.com/crawerty/crawerty.github.io" target="_blank" rel="noopener">OnSight Music</a>, the practice suite</td>
-            <td>Created by <a href="https://github.com/kccaterworld" target="_blank" rel="noopener">Kemal Cater</a> for the Stuyvesant High School Choirs</td>
+            <td class="left_col">Thank you to Troye Kim for <a href="https://github.com/crawerty/crawerty.github.io" target="_blank" rel="noopener">OnSight Music</a>, the practice suite</td>
+            <td class="right_col">Created by <a href="https://github.com/kccaterworld" target="_blank" rel="noopener">Kemal Cater</a> for the Stuyvesant High School Choirs</td>
           </tr>
         </tbody>
       </table>
