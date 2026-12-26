@@ -342,6 +342,40 @@ def test_musicxml_that_cannot_be_read_is_refused_at_upload(make, data, message):
     assert refused.status_code == 400 and refused.json()["detail"] == message
 
 
+def _midi_bytes() -> bytes:
+    """Two named tracks, a bar of quarters each: soprano over alto."""
+    midi = mido.MidiFile(ticks_per_beat=480)
+    for name, pitches in [("Soprano", [72, 74, 76, 77]), ("Alto", [65, 65, 67, 69])]:
+        track = mido.MidiTrack([mido.MetaMessage("track_name", name=name)])
+        for pitch in pitches:
+            track.append(mido.Message("note_on", note=pitch, velocity=80, time=0))
+            track.append(mido.Message("note_off", note=pitch, velocity=0, time=480))
+        midi.tracks.append(track)
+    out = io.BytesIO()
+    midi.save(file=out)
+    return out.getvalue()
+
+
+def test_midi_is_written_out_as_a_score_and_played_without_the_engine(make):
+    backend = FakeBackend(fail=OmrTimeoutError("the engine must not run"))
+    client, http = make(backend)
+    created = client.post("/api/jobs", files={"file": ("Hymn.mid", _midi_bytes(), "audio/midi")})
+    assert created.status_code == 201 and created.json()["source"] == "midi"
+    status = wait(client, created.json()["id"])
+    assert status["state"] == "done" and not backend.started.is_set() and http.posts == []
+    assert "<score-partwise" in client.get(f"/api/jobs/{status['id']}/score.musicxml").text
+    player = client.get(f"/api/jobs/{status['id']}/player").json()
+    assert player["title"] == "Hymn"
+    assert [v["name"] for v in player["voices"]] == ["Soprano", "Alto"]
+
+
+def test_a_file_named_midi_that_is_not_is_refused_at_upload(make):
+    client, _ = make()
+    refused = client.post("/api/jobs", files={"file": ("notes.mid", b"not midi", "audio/midi")})
+    assert refused.status_code == 400
+    assert refused.json()["detail"] == "This file is not a MIDI file that can be read."
+
+
 def test_queue_runs_one_job_at_a_time_and_shows_position(make):
     backend = FakeBackend(hold=True)
     client, _ = make(backend)

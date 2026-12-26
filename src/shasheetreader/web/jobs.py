@@ -105,7 +105,7 @@ class Job:
     video: Path | None = None  # the upload, when it is a video; its pages become `pdf`
     watched: tuple[float, float] | None = None  # (seconds, of seconds) of the video looked at
     sharpened: tuple[int, int] | None = None  # (pages, of pages) of the video's enlarged
-    musicxml: Path | None = None  # the upload, when it is MusicXML: read as written, no OMR
+    musicxml: Path | None = None  # the upload as MusicXML (it may have come as MIDI): no OMR
     error: str | None = None
     omr: OmrResult | None = None
     analysis: Analysis | None = None
@@ -125,8 +125,10 @@ class Job:
 
     @property
     def source(self) -> str:
-        """What was uploaded: "pdf", "video" or "musicxml"."""
-        return "musicxml" if self.musicxml else "video" if self.video else "pdf"
+        """What was uploaded: "pdf", "video", "musicxml" or "midi"."""
+        if self.musicxml:
+            return "midi" if Path(self.filename).suffix.lower() in (".mid", ".midi") else "musicxml"
+        return "video" if self.video else "pdf"
 
     def seconds_per_page(self, now: float) -> float | None:
         """How long a page has taken so far, once one is read: scans take several times as

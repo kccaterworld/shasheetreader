@@ -5,7 +5,8 @@
   let { onstarted, message = '' }: { onstarted: (status: JobStatus) => void; message?: string } = $props();
 
   // What the user brings. A file of another kind dropped here is still read, as what it is.
-  // The suffixes match the server's (web/app.py MUSICXML_SUFFIXES, video/frames.py VIDEO_SUFFIXES).
+  // The suffixes match the server's (web/app.py MUSICXML_SUFFIXES and MIDI_SUFFIXES, video/frames.py
+  // VIDEO_SUFFIXES). Scans first, then files that already hold the notes.
   const KINDS: { id: Source; name: string; what: string; drop: string; accept: string; pattern: RegExp }[] = [
     {
       id: 'pdf',
@@ -16,6 +17,14 @@
       pattern: /\.pdf$/i,
     },
     {
+      id: 'video',
+      name: 'Scan a video',
+      what: 'A video that shows the score page by page',
+      drop: 'Drop a score video here',
+      accept: 'video/*,.mp4,.m4v,.mov,.webm,.mkv,.avi',
+      pattern: /\.(mp4|m4v|mov|webm|mkv|avi)$/i,
+    },
+    {
       id: 'musicxml',
       name: 'Open MusicXML',
       what: 'Notes already written out, from notation software',
@@ -24,12 +33,12 @@
       pattern: /\.(musicxml|xml|mxl)$/i,
     },
     {
-      id: 'video',
-      name: 'Scan a video',
-      what: 'A video that shows the score page by page',
-      drop: 'Drop a score video here',
-      accept: 'video/*,.mp4,.m4v,.mov,.webm,.mkv,.avi',
-      pattern: /\.(mp4|m4v|mov|webm|mkv|avi)$/i,
+      id: 'midi',
+      name: 'Open MIDI',
+      what: 'A MIDI file of the parts, to practise from',
+      drop: 'Drop a MIDI file here',
+      accept: '.mid,.midi,audio/midi,audio/x-midi',
+      pattern: /\.(mid|midi)$/i,
     },
   ];
 
@@ -43,6 +52,11 @@
       'Export it from MuseScore, Sibelius, Dorico or Finale as .musicxml, .xml or compressed .mxl.',
       'There is nothing to recognise, so there are no reading mistakes: the tracks are ready in seconds.',
       'Piano accompaniment is left out and voices sharing a staff are separated, as with a PDF.',
+    ],
+    midi: [
+      'Each track becomes a part: name tracks Soprano, Alto, Tenor and Bass to get voices with those names.',
+      'Bars, key and clefs come from the file (or are worked out when it has none); notes are rounded to the nearest 32nd or triplet.',
+      'There is nothing to recognise, so the player is ready in seconds — then loop bars and check your pitch.',
     ],
     video: [
       "A video that shows the score page by page works, like a publisher's preview; pages shown twice are read once.",
@@ -60,6 +74,7 @@
 
   function kindOf(file: File): Source | null {
     if (file.type === 'application/pdf') return 'pdf';
+    if (file.type === 'audio/midi' || file.type === 'audio/x-midi') return 'midi';
     return KINDS.find((k) => k.pattern.test(file.name))?.id ?? null;
   }
 
@@ -68,7 +83,7 @@
     error = '';
     const found = kindOf(file);
     if (!found) {
-      error = 'Please choose a PDF, a MusicXML file or a video of the score.';
+      error = 'Please choose a PDF, a video of the score, or a MusicXML or MIDI file.';
       return;
     }
     kind = found;
@@ -97,7 +112,7 @@
       <h1>Upload a choir score.<br /><span>Hear every voice.</span></h1>
       <p>
         Choral sheet music becomes a practice track for each part — soprano, alto, tenor, bass, divisi — with the
-        score to follow along and MIDI files to take home.
+        score to follow along, a pitch check of your own singing, and MIDI files to take home.
       </p>
     </div>
 
@@ -124,6 +139,14 @@
                   ry="1.5"
                   transform="rotate(-20 11.4 15.2)"
                 /><path d="M13.2 6.5c1 .9 2.2 1.2 2.8 2.4" /></svg
+              >
+            {:else if k.id === 'midi'}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true"
+                ><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7.5 12.5V19M12 12.5V19M16.5 5v14" /><path
+                  d="M6.4 5.5h2.2v7H6.4zM10.9 5.5h2.2v7h-2.2z"
+                  fill="currentColor"
+                /></svg
               >
             {:else}
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"

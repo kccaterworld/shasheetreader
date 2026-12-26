@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from shasheetreader.core.midi import Channel, Mix, file_names, write_isolated, write_predominant
+from shasheetreader.core.midi_import import MidiError, midi_to_musicxml
 from shasheetreader.core.normalize import MusicXmlError, musicxml_bytes, parse_musicxml
 from shasheetreader.omr.audiveris import AudiverisBackend, find_audiveris
 from shasheetreader.omr.base import InvalidPdfError, OmrBackend
@@ -86,6 +87,21 @@ def check_musicxml(upload: Path, dest: Path) -> Path:
     if parse_musicxml(data).find("part/measure") is None:
         raise MusicXmlError("This MusicXML file has no music in it.")
     dest.write_bytes(data)
+    upload.unlink()
+    return dest
+
+
+MIDI_SUFFIXES = (".mid", ".midi")
+
+
+def is_midi(path: Path) -> bool:
+    return path.suffix.lower() in MIDI_SUFFIXES
+
+
+def check_midi(upload: Path, dest: Path) -> Path:
+    """Upload-time reading of MIDI: written out as MusicXML, which the job then reads like
+    any MusicXML upload."""
+    dest.write_bytes(midi_to_musicxml(upload.read_bytes()))
     upload.unlink()
     return dest
 
@@ -197,7 +213,7 @@ def create_app(
         suffix, target = Path(name).suffix.lower(), job.pdf
         if is_video(Path(name)):
             job.video = target = job.workdir / f"video{suffix}"
-        elif is_musicxml(Path(name)):
+        elif is_musicxml(Path(name)) or is_midi(Path(name)):
             target = job.workdir / f"upload{suffix}"
         try:
             size = 0
@@ -212,10 +228,11 @@ def create_app(
             if job.video:
                 check_video(job.video, cfg.max_video_minutes)
             elif target != job.pdf:
-                job.musicxml = check_musicxml(target, job.workdir / "score.musicxml")
+                check = check_midi if is_midi(target) else check_musicxml
+                job.musicxml = check(target, job.workdir / "score.musicxml")
             else:
                 job.pages_total = check_pdf(job.pdf)
-        except (InvalidPdfError, VideoError, MusicXmlError) as exc:
+        except (InvalidPdfError, VideoError, MusicXmlError, MidiError) as exc:
             queue.discard(job)
             raise HTTPException(400, exc.user_message) from exc
         except BaseException:

@@ -197,7 +197,7 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .muted { color: var(--muted); }
 
 /* What the user brings: a PDF, MusicXML or a video. Radio buttons, so the arrow keys move along. */
-.kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .kind { position: relative; display: block; cursor: pointer; }
 .kind input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 .kind-body { display: grid; gap: 6px; align-content: start; height: 100%; padding: 14px 14px 13px;

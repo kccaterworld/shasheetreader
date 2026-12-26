@@ -3,7 +3,7 @@
 export type JobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 export type Stage = 'finding_pages' | 'rendering' | 'recognizing' | 'analyzing' | 'exporting';
 export type Order = 'performed' | 'written';
-export type Source = 'pdf' | 'video' | 'musicxml'; // what was uploaded
+export type Source = 'pdf' | 'video' | 'musicxml' | 'midi'; // what was uploaded
 
 export interface JobStatus {
   id: string;
