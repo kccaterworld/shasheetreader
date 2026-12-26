@@ -1,7 +1,17 @@
 // node --test src/lib/*.test.ts (Node runs TypeScript directly by stripping the types)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BACKGROUND_VOLUME, buildTimeline, countIn, defaultMix, locate, translate } from './timeline.ts';
+import {
+  BACKGROUND_VOLUME,
+  beatName,
+  buildTimeline,
+  countIn,
+  defaultMix,
+  locate,
+  span,
+  translate,
+  whereIs,
+} from './timeline.ts';
 import type { Measure, Note, Player } from './types.ts';
 
 const bar = (index: number, start: number, length = 4, beats = 4, beat_type = 4, pickup = false): Measure => ({
@@ -90,4 +100,23 @@ test('the default mix is the server default', () => {
   const mix = defaultMix(4, 1);
   assert.deepEqual(mix.map((c) => c.volume), [BACKGROUND_VOLUME, 1, BACKGROUND_VOLUME, BACKGROUND_VOLUME]);
   assert.deepEqual(mix.map((c) => c.pan), [-0.5, 0, 0.5, -0.5]);
+});
+
+test('a range of bars across a repeat plays the repeat out', () => {
+  const performed = buildTimeline(REPEAT, 'performed');
+  assert.deepEqual(span(performed, 0, 1), { from: 0, to: 8 });
+  assert.deepEqual(span(performed, 1, 2), { from: 4, to: 20 });
+  assert.deepEqual(span(buildTimeline(REPEAT, 'written'), 1, 2), { from: 4, to: 12 });
+  assert.equal(span(performed, 2, 0), null); // bar 1 is never played after bar 3
+});
+
+test('notes are placed by bar and beat, a pickup counting from the end of its bar', () => {
+  const p = player([bar(0, 0, 1, 4, 4, true), bar(1, 1)], [note(0, 0, 0), note(0, 2.5, 1)]);
+  p.measures[0].number = 0; // a pickup is bar 0, the first full bar is bar 1
+  p.measures[1].number = 1;
+  assert.deepEqual(whereIs(p, p.notes[0]), { bar: 0, beat: 4 });
+  assert.deepEqual(whereIs(p, p.notes[1]), { bar: 1, beat: 2.5 });
+  const compound = player([bar(0, 0, 3, 6, 8)], [note(0, 1.5, 0)]);
+  assert.deepEqual(whereIs(compound, compound.notes[0]), { bar: 1, beat: 2 }); // 6/8 counts in two
+  assert.deepEqual(['2', '2½', '3¼', '1.3'], [2, 2.5, 3.25, 1.3].map(beatName));
 });

@@ -94,3 +94,18 @@ export interface Channel {
   mute: boolean;
   solo: boolean;
 }
+
+// Practice, in the player (components/Practice.svelte).
+
+/** Bars to loop, by index into Player.measures. */
+export interface Loop {
+  first: number;
+  last: number;
+  on: boolean;
+}
+
+/** What a singer hears during a take: everyone, the other voices, or the click alone. */
+export type TakeMode = 'all' | 'others' | 'click';
+
+/** A pitch-check mark on a note of the score. */
+export type PitchMark = 'good' | 'sharp' | 'flat' | 'missed';

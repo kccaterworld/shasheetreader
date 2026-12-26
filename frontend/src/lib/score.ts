@@ -44,6 +44,10 @@ export class ScoreView {
   private player: Player;
   /** Verovio note id -> our voice index; filled after the first render. */
   noteVoice = new Map<string, number>();
+  /** Our note (index into Player.notes) -> its Verovio note id. */
+  noteId = new Map<number, string>();
+  /** Pitch-check marks by our note index, painted on every render. */
+  marks = new Map<number, string>();
   matched = 0;
   unmatched = 0;
   private width = 0;
@@ -93,12 +97,12 @@ export class ScoreView {
     const { measures, notes } = this.player;
     // Our notes by (measure, staff, onset in measure, pitch); several voices share a unison.
     const ours = new Map<string, number[]>();
-    for (const n of notes) {
+    notes.forEach((n, i) => {
       const key = `${n.measure}|${n.staff}|${(n.onset - measures[n.measure].start).toFixed(3)}|${n.pitch}`;
       const list = ours.get(key) ?? [];
-      list.push(n.voice);
+      list.push(i);
       ours.set(key, list);
-    }
+    });
     const onsets = new Map<string, number>();
     const measureStarts = new Map<string, number>();
     for (const entry of this.tk.renderToTimemap({ includeMeasures: true, useFractions: true })) {
@@ -124,14 +128,16 @@ export class ScoreView {
           if (start === undefined) return;
           const pitch = this.tk.getMIDIValuesForElement(noteEl.id)?.pitch;
           const key = `${index}|${staff}|${(onset - start).toFixed(3)}|${pitch}`;
-          const voices = ours.get(key);
-          if (!voices) {
+          const ids = ours.get(key);
+          if (!ids) {
             this.unmatched++;
             return;
           }
           const k = taken.get(key) ?? 0;
           taken.set(key, k + 1);
-          this.noteVoice.set(noteEl.id, voices[Math.min(k, voices.length - 1)]);
+          const ourNote = ids[Math.min(k, ids.length - 1)];
+          this.noteVoice.set(noteEl.id, notes[ourNote].voice);
+          if (!this.noteId.has(ourNote)) this.noteId.set(ourNote, noteEl.id);
           this.matched++;
         });
       });
@@ -162,6 +168,17 @@ export class ScoreView {
         if (v !== undefined) n.dataset.v = String(v);
       });
     });
+    this.paintMarks(root);
+  }
+
+  /** Show the pitch check on the notes it judged (and clear what it no longer says). */
+  paintMarks(root: HTMLElement) {
+    root.querySelectorAll<SVGGElement>('g.note[data-pitch]').forEach((n) => delete n.dataset.pitch);
+    for (const [index, mark] of this.marks) {
+      const id = this.noteId.get(index);
+      const el = id ? root.querySelector<SVGGElement>(`g.note[id="${CSS.escape(id)}"]`) : null;
+      if (el) el.dataset.pitch = mark;
+    }
   }
 
   /** Measure boxes in `inner`'s coordinates, by measure index. */

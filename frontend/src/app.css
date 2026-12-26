@@ -238,3 +238,43 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .scrub { position: relative; }
 .btn:disabled { opacity: .5; cursor: default; }
 .empty { padding: 4px 0 12px; font-size: 13px; color: var(--muted); }
+
+/* Practice: loop, record, and the pitch check marked on the score (components/Practice.svelte).
+   Themes may set --practice-pad (inside the panel) and --pitch-* (the marks' colours). */
+:root { --pitch-good: #1fae6b; --pitch-sharp: #ec4a5c; --pitch-flat: #3b82f6; --pitch-missed: #959ba5; }
+.practice-body { display: grid; gap: 12px; padding: var(--practice-pad, 0); font-size: 13px; }
+.loop-row, .take-row, .take-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bar-no input { width: 4.6em; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-in, 8px);
+  background: var(--field, var(--surface-2)); font-variant-numeric: tabular-nums; }
+.bar-no input:disabled, .seg button:disabled { opacity: .5; cursor: default; }
+.take-label { color: var(--muted); }
+.take-buttons .btn { flex: 1 1 auto; justify-content: center; }
+.note-name { opacity: .7; font-variant-numeric: tabular-nums; }
+.rec::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; margin-right: 8px; flex: none; }
+.rec.on::before { border-radius: 2px; animation: blink .8s steps(2, jump-none) infinite alternate; }
+.practice .practice-body p.fine { margin: 0; padding: 0; } /* not the downloads' fine print */
+.take-result { display: grid; gap: 10px; }
+.tally { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; list-style: none; }
+.tally li, .issues li { display: flex; align-items: baseline; gap: 7px; }
+.tally li::before, .issues li::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--mark);
+  flex: none; transform: translateY(-1px); }
+.tally strong { font-variant-numeric: tabular-nums; }
+.issues { display: grid; gap: 6px; max-height: 240px; overflow: auto; margin: 0; padding: 0 4px 0 0; list-style: none;
+  overscroll-behavior: contain; }
+.issues .link { padding: 0; white-space: nowrap; }
+.take-result audio { width: 100%; height: 36px; }
+.take-result > .link { justify-self: start; }
+.tips-list { display: grid; gap: 10px; margin: 0 0 18px; padding-left: 1.2em; font-size: 14px; line-height: 1.5; }
+
+/* The loop on the score: a quiet band in the accent. */
+.loop-bands { position: absolute; inset: 0; pointer-events: none; }
+.loop-band { position: absolute; border-radius: 6px; outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
+.loop-band::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--accent); opacity: .07; }
+
+/* After a take the score shows the check: judged notes in its colours, the rest in ink and faded. */
+.score.checked [data-v] { color: var(--score-ink); fill: var(--score-ink); }
+.score.checked g.note:not([data-pitch]) { opacity: .45; }
+.score g.note[data-pitch="good"] { color: var(--pitch-good); fill: var(--pitch-good); }
+.score g.note[data-pitch="sharp"] { color: var(--pitch-sharp); fill: var(--pitch-sharp); }
+.score g.note[data-pitch="flat"] { color: var(--pitch-flat); fill: var(--pitch-flat); }
+.score g.note[data-pitch="missed"] { color: var(--pitch-missed); fill: var(--pitch-missed); opacity: .8; }

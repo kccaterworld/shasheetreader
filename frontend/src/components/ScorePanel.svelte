@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { loadVerovio, ScoreView, type MeasureBox } from '../lib/score';
   import { locate, startOfMeasure, type Timeline } from '../lib/timeline';
-  import type { Order, Player } from '../lib/types';
+  import type { Order, PitchMark, Player } from '../lib/types';
 
   let {
     player,
@@ -14,6 +14,9 @@
     flagged,
     focus,
     count,
+    marks,
+    loopBars,
+    goto,
     order = $bindable(),
     colour = $bindable(true),
     onseek,
@@ -27,6 +30,9 @@
     flagged: number[];
     focus: { measure: number; n: number } | null;
     count: number;
+    marks: Map<number, PitchMark>; // pitch-check marks by note index
+    loopBars: { first: number; last: number } | null; // measure indices
+    goto: { measure: number; n: number } | null; // scroll to a measure (n: each request)
     order: Order;
     colour?: boolean;
     onseek: (q: number) => void;
@@ -108,10 +114,27 @@
     scroller.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
 
-  // Flags: neighbouring warned measures on one system share a box (a split bar is one bar).
-  const flags = $derived.by(() => {
+  // The pitch check's marks go on the notes, and stay on through every re-layout.
+  $effect(() => {
+    const m = marks;
+    if (phase !== 'ready' || !view) return;
+    view.marks = new Map(m);
+    view.paintMarks(host);
+  });
+
+  // A bar asked for (a pitch-check result): bring it into view.
+  $effect(() => {
+    if (!goto) return;
+    const box = boxes[goto.measure];
+    if (!box) return;
+    scroller.scrollTo({ top: Math.max(0, box.y - 40), behavior: 'smooth' });
+    scroller.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+
+  /** Boxes over these measures: neighbours on one system share a box (a split bar is one bar). */
+  function bands(measures: number[]) {
     const groups: { x: number; y: number; w: number; h: number; last: number; system: Element | null }[] = [];
-    for (const i of [...new Set(flagged)].sort((a, b) => a - b)) {
+    for (const i of [...new Set(measures)].sort((a, b) => a - b)) {
       const b = boxes[i];
       if (!b) continue;
       const g = groups.at(-1);
@@ -123,7 +146,12 @@
       } else groups.push({ x: b.left - 4, y: b.y, w: b.x + b.w - b.left + 4, h: b.h, last: i, system: b.system });
     }
     return groups;
-  });
+  }
+
+  const flags = $derived(bands(flagged));
+  const loopBands = $derived(
+    loopBars ? bands(Array.from({ length: loopBars.last - loopBars.first + 1 }, (_, k) => loopBars.first + k)) : [],
+  );
 
   function seek(e: MouseEvent) {
     const measure = (e.target as Element).closest('g.measure');
@@ -147,7 +175,7 @@
     </div>
     <label class="switch"><input type="checkbox" bind:checked={colour} /><span>Colour voices</span></label>
   </div>
-  <div class={['score', { mono: !colour }]} data-off={silent.join(' ')} bind:this={scroller}>
+  <div class={['score', { mono: !colour, checked: marks.size > 0 }]} data-off={silent.join(' ')} bind:this={scroller}>
     <div class="score-inner" bind:this={inner}>
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div bind:this={host} onclick={seek} title="Click a measure to play from there"></div>
@@ -158,6 +186,11 @@
           The score could not be drawn in this browser, but playback and downloads still work.
         </p>
       {/if}
+      <div class="loop-bands" aria-hidden="true">
+        {#each loopBands as b}
+          <div class="loop-band" style="left:{b.x - 3}px; top:{b.y - 4}px; width:{b.w + 6}px; height:{b.h + 8}px"></div>
+        {/each}
+      </div>
       {#key focus?.n}
         <div class="flags" aria-hidden="true">
           {#each flags as f}

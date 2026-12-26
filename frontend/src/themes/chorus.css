@@ -39,11 +39,12 @@
     grid-template-areas:
       "top top"
       "score mixer"
+      "score practice"
       "score warn"
       "score dl";
     align-items: start;
   }
-  .topbar, .score-panel, .mixer, .warnings, .downloads {
+  .topbar, .score-panel, .mixer, .practice, .warnings, .downloads {
     background: var(--surface); border-radius: 28px; box-shadow: 0 1px 0 rgba(255,255,255,.8) inset, 0 18px 40px -22px rgba(60, 30, 120, .28);
   }
   .topbar { grid-area: top; display: grid; grid-template-columns: auto 1fr auto; gap: 6px 20px; align-items: center; padding: 18px 22px; }
@@ -102,6 +103,7 @@
   .voice input[type=range]::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: -7px; background: #fff; border: 3px solid var(--vc);
     box-shadow: 0 2px 8px rgba(60, 30, 120, .2); }
 
+  .practice { grid-area: practice; padding: 20px; }
   .warnings { grid-area: warn; padding: 20px; }
   .badge { font-size: 13px; font-weight: 700; color: #fff; background: var(--v4); border-radius: 99px; padding: 3px 10px; }
   .warnings ul { display: grid; gap: 10px; margin-bottom: 12px; }
@@ -152,7 +154,7 @@
   .sent { color: var(--v3); font-weight: 600; }
 
   @media (max-width: 1000px) {
-    .app { grid-template-columns: 1fr; grid-template-areas: "top" "score" "mixer" "warn" "dl"; padding: 16px 16px 190px; gap: 14px; }
+    .app { grid-template-columns: 1fr; grid-template-areas: "top" "score" "mixer" "practice" "warn" "dl"; padding: 16px 16px 190px; gap: 14px; }
     .topbar { grid-template-columns: auto 1fr; padding: 14px; border-radius: 22px; }
     .brand { grid-row: 1; }
     .meta, .actions { grid-column: 1 / -1; grid-row: auto; }

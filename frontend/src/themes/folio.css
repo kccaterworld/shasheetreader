@@ -34,6 +34,7 @@
       "top top top"
       "transport transport transport"
       "score score score"
+      "practice practice practice"
       "mixer warn dl";
   }
   .topbar { grid-area: top; display: grid; grid-template-columns: 1fr auto; gap: 0 24px; padding: 22px 0 26px;
@@ -102,6 +103,10 @@
     font: 500 10px/1 var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
   .ctl input { --track: var(--line); }
 
+  .practice { grid-area: practice; padding: 0 0 26px; border-bottom: 3px double var(--rule); }
+  .practice .panel-head { margin-bottom: 14px; }
+  .practice-body { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; gap: 14px 40px; }
+  .take-status, .practice-body > .error, .take-result { grid-column: 1 / -1; }
   .warnings { grid-area: warn; padding-top: 24px; }
   .badge { font: 600 13px/1 var(--mono); color: var(--accent); }
   .warnings ul { display: grid; gap: 0; margin-bottom: 14px; }
@@ -135,7 +140,7 @@
   .sent { font: italic 400 16px/1.4 var(--display); color: var(--v3); }
 
   @media (max-width: 1000px) {
-    .app { grid-template-columns: 1fr; padding: 0 16px 48px; grid-template-areas: "top" "transport" "score" "mixer" "warn" "dl"; }
+    .app { grid-template-columns: 1fr; padding: 0 16px 48px; grid-template-areas: "top" "transport" "score" "practice" "mixer" "warn" "dl"; }
     .topbar { grid-template-columns: 1fr; }
     .actions { grid-column: 1; grid-row: auto; flex-direction: row; margin-top: 22px; }
     .actions .btn { flex: 1; }

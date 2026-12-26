@@ -3,6 +3,10 @@
 // Notes are scheduled a little ahead of the audio clock, so timing is sample-accurate even
 // when the page is busy. Position is quarter notes on the timeline; it is negative during
 // the count-in. Each voice has its own channel (gain, pan, level meter), like the MIDI files.
+//
+// Playback can keep to a range: looping it, or stopping at its end (a recorded take). The
+// clock is a list of anchors (audio time -> position), so a loop's jump, scheduled ahead,
+// moves the position only when it is heard.
 
 import type { Timeline } from './timeline';
 
@@ -12,6 +16,18 @@ const TICK_MS = 25;
 export interface VoiceLevel {
   gain: number; // already includes mute/solo
   pan: number;
+}
+
+/** A stretch of the timeline to keep to, in quarter notes. */
+export interface Range {
+  from: number;
+  to: number;
+  loop: boolean; // else playback stops at `to`
+}
+
+interface Anchor {
+  time: number; // audio clock
+  q: number; // position heard at that time
 }
 
 interface Strip {
@@ -27,13 +43,14 @@ export class Engine {
   private strips: Strip[] = [];
   private mix: VoiceLevel[] = []; // kept until the audio context exists (after a user gesture)
   private clickBus!: GainNode;
+  private trackBus!: GainNode; // every voice, so a take can be sung to the click alone
   private sources = new Set<AudioScheduledSourceNode>();
   private timer: number | null = null;
 
   private timeline: Timeline | null = null;
+  private range: Range | null = null;
   private bpm = 100;
-  private anchorTime = 0; // audio clock at anchorQ
-  private anchorQ = 0;
+  private anchors: Anchor[] = []; // oldest first; the last one schedules
   private nextNote = 0; // index into timeline.notes
   private nextClick = 0;
   private countInClicks: number[] = []; // still to schedule
@@ -62,6 +79,8 @@ export class Engine {
     this.clickBus = ctx.createGain();
     this.clickBus.gain.value = 0.5;
     this.clickBus.connect(this.master);
+    this.trackBus = ctx.createGain();
+    this.trackBus.connect(this.master);
     for (let i = 0; i < this.voices; i++) {
       const gain = ctx.createGain();
       const pan = ctx.createStereoPanner();
@@ -69,7 +88,7 @@ export class Engine {
       meter.fftSize = 512;
       gain.gain.value = this.mix[i]?.gain ?? 1;
       pan.pan.value = this.mix[i]?.pan ?? 0;
-      gain.connect(pan).connect(this.master);
+      gain.connect(pan).connect(this.trackBus);
       gain.connect(meter);
       this.strips.push({ gain, pan, meter, buffer: new Float32Array(meter.fftSize) });
     }
@@ -85,6 +104,44 @@ export class Engine {
     if (wasPlaying) this.play(false);
   }
 
+  /** The audio context, made on first use (it must follow a user gesture to sound). */
+  context(): AudioContext {
+    return this.ensure();
+  }
+
+  /** Keep to a range (null: the whole timeline). Takes effect at once, even while playing. */
+  setRange(range: Range | null) {
+    const valid = range && range.to - range.from > 1e-6 ? range : null;
+    if (!this.playing) {
+      this.range = valid;
+      return;
+    }
+    const q = this.position();
+    this.halt();
+    this.range = valid;
+    this.parkedQ = Math.max(0, q);
+    this.play(false);
+  }
+
+  /** The voices' level as a whole: 0 for a take sung to the click alone. */
+  setTrackLevel(level: number) {
+    this.ensure();
+    this.trackBus.gain.setTargetAtTime(level, this.ctx!.currentTime, 0.02);
+  }
+
+  /** Audio clock time at which position `q` is (or was) heard, by the current anchor. */
+  timeOf(q: number): number {
+    const a = this.anchors.at(-1) ?? { time: 0, q: 0 };
+    return a.time + ((q - a.q) * 60) / this.bpm;
+  }
+
+  /** A note on its own, outside playback: a singer's starting pitch. */
+  preview(pitch: number, seconds = 1.6) {
+    const ctx = this.ensure();
+    void ctx.resume();
+    this.voice(this.master, pitch, ctx.currentTime + 0.03, seconds);
+  }
+
   setVoice(i: number, level: VoiceLevel) {
     this.mix[i] = level;
     const strip = this.strips[i];
@@ -97,9 +154,17 @@ export class Engine {
   /** Change tempo without a jump: re-anchor the clock at the current position. */
   setTempo(bpm: number) {
     if (this.playing && this.ctx) {
+      const now = this.ctx.currentTime;
       const q = this.position();
-      this.anchorQ = q;
-      this.anchorTime = this.ctx.currentTime;
+      if (this.anchors.some((a) => a.time > now)) {
+        // A loop's jump is already scheduled at the old tempo: start again from here.
+        this.halt();
+        this.bpm = bpm;
+        this.parkedQ = Math.max(0, q);
+        this.play(false);
+        return;
+      }
+      this.anchors = [{ time: now, q }];
     }
     this.bpm = bpm;
   }
@@ -107,7 +172,10 @@ export class Engine {
   /** Quarter notes; negative during the count-in. */
   position(): number {
     if (!this.playing || !this.ctx) return this.parkedQ;
-    return this.anchorQ + ((this.ctx.currentTime - this.anchorTime) * this.bpm) / 60;
+    const now = this.ctx.currentTime;
+    while (this.anchors.length > 1 && this.anchors[1].time <= now) this.anchors.shift();
+    const a = this.anchors[0];
+    return a.q + ((now - a.time) * this.bpm) / 60;
   }
 
   seek(q: number) {
@@ -128,10 +196,11 @@ export class Engine {
     void ctx.resume();
     const t = this.timeline;
     if (!t) return;
+    const r = this.range;
+    if (r && (this.parkedQ < r.from - 1e-6 || this.parkedQ >= r.to - 1e-6)) this.parkedQ = r.from;
     if (this.parkedQ >= t.total - 1e-6) this.parkedQ = 0;
     const lead = countIn ? count * beat : 0;
-    this.anchorQ = this.parkedQ - lead;
-    this.anchorTime = ctx.currentTime + 0.06;
+    this.anchors = [{ time: ctx.currentTime + 0.06, q: this.parkedQ - lead }];
     this.countInClicks = countIn ? Array.from({ length: count }, (_, k) => this.parkedQ - lead + k * beat) : [];
     this.countFrom = countIn ? this.parkedQ - lead : null;
     this.nextNote = firstAtOrAfter(t.notes, this.parkedQ, (n) => n.start);
@@ -162,7 +231,8 @@ export class Engine {
   /** Beats heard so far in the count-in, for the on-screen count (0 when not counting). */
   countNumber(beat: number, count: number): number {
     const q = this.position();
-    if (!this.playing || this.countFrom === null || q >= this.parkedQ) return 0;
+    if (q >= this.parkedQ) this.countFrom = null; // counted in; a loop going round is not
+    if (!this.playing || this.countFrom === null) return 0;
     return Math.max(1, Math.min(count, Math.floor((q - this.countFrom) / beat) + 1));
   }
 
@@ -186,41 +256,50 @@ export class Engine {
     this.sources.clear();
   }
 
-  private timeOf(q: number): number {
-    return this.anchorTime + ((q - this.anchorQ) * 60) / this.bpm;
-  }
-
   private schedule() {
     const ctx = this.ctx;
     const t = this.timeline;
     if (!ctx || !t || !this.playing) return;
     const horizon = ctx.currentTime + LOOKAHEAD_S;
     const secondsPerQ = 60 / this.bpm;
+    const r = this.range;
+    const end = r ? Math.min(r.to, t.total) : t.total;
 
     while (this.countInClicks.length && this.timeOf(this.countInClicks[0]) < horizon) {
       const at = this.countInClicks.shift()!;
-      this.click(this.timeOf(at), at === this.anchorQ);
+      this.click(this.timeOf(at), at === this.anchors[0].q);
     }
-    while (this.nextNote < t.notes.length && this.timeOf(t.notes[this.nextNote].start) < horizon) {
-      const n = t.notes[this.nextNote++];
-      this.voice(n.voice, n.pitch, this.timeOf(n.start), Math.max(0.05, n.length * secondsPerQ));
+    for (;;) {
+      while (this.nextNote < t.notes.length && t.notes[this.nextNote].start < end - 1e-9) {
+        const n = t.notes[this.nextNote];
+        if (this.timeOf(n.start) >= horizon) break;
+        this.nextNote++;
+        const strip = this.strips[n.voice];
+        const length = Math.min(n.length, end - n.start); // a loop does not ring past its end
+        if (strip) this.voice(strip.gain, n.pitch, this.timeOf(n.start), Math.max(0.05, length * secondsPerQ));
+      }
+      while (this.nextClick < t.clicks.length && t.clicks[this.nextClick].at < end - 1e-9) {
+        const c = t.clicks[this.nextClick];
+        if (this.timeOf(c.at) >= horizon) break;
+        this.nextClick++;
+        if (this.metronome) this.click(this.timeOf(c.at), c.accent);
+      }
+      // A loop goes round when its end is within the lookahead: from then on, schedule its start.
+      if (!r?.loop || this.timeOf(end) >= horizon || end - r.from <= 1e-6) break;
+      this.anchors.push({ time: this.timeOf(end), q: r.from });
+      this.nextNote = firstAtOrAfter(t.notes, r.from, (n) => n.start);
+      this.nextClick = firstAtOrAfter(t.clicks, r.from, (c) => c.at);
     }
-    while (this.nextClick < t.clicks.length && this.timeOf(t.clicks[this.nextClick].at) < horizon) {
-      const c = t.clicks[this.nextClick++];
-      if (this.metronome) this.click(this.timeOf(c.at), c.accent);
-    }
-    if (this.position() >= t.total) {
+    if (!r?.loop && this.position() >= end) {
       this.halt();
-      this.parkedQ = t.total;
+      this.parkedQ = end;
       this.onEnd?.();
     }
   }
 
   /** A soft, piano-like tone: a bright attack that settles, two partials through a filter. */
-  private voice(channel: number, pitch: number, when: number, seconds: number) {
+  private voice(out: AudioNode, pitch: number, when: number, seconds: number) {
     const ctx = this.ctx!;
-    const strip = this.strips[channel];
-    if (!strip) return;
     const freq = 440 * 2 ** ((pitch - 69) / 12);
     const start = Math.max(when, ctx.currentTime);
     const end = start + seconds;
@@ -258,7 +337,7 @@ export class Engine {
 
     body.connect(filter);
     shimmer.connect(shimmerGain).connect(filter);
-    filter.connect(env).connect(strip.gain);
+    filter.connect(env).connect(out);
     for (const osc of [body, shimmer]) {
       osc.start(start);
       osc.stop(end + release * 4);

@@ -11,10 +11,11 @@
     translate,
     type Timeline,
   } from '../lib/timeline';
-  import type { Channel, JobStatus, Order, Player } from '../lib/types';
+  import type { Channel, JobStatus, Loop, Order, PitchMark, Player, TakeMode } from '../lib/types';
   import Brand from './Brand.svelte';
   import ThemePicker from './ThemePicker.svelte';
   import ReportDialog from './ReportDialog.svelte';
+  import Practice from './Practice.svelte';
   import ScorePanel from './ScorePanel.svelte';
 
   let { jobId, status, onleave }: { jobId: string; status: JobStatus; onleave: () => void } = $props();
@@ -36,6 +37,10 @@
   let count = $state(0);
   let reportOpen = $state(false);
   let focus = $state<{ measure: number; n: number } | null>(null);
+  let goto = $state<{ measure: number; n: number } | null>(null);
+  let loop = $state<Loop>({ first: 0, last: 0, on: false });
+  let marks = $state.raw<Map<number, PitchMark>>(new Map());
+  let taking = $state<TakeMode | null>(null);
 
   let engine = $state.raw<Engine | null>(null); // reactive, so effects wait for it
   let shown: Timeline | null = null;
@@ -64,12 +69,13 @@
         engine = new Engine(p.voices.length);
         engine.onEnd = () => (playing = false);
         xml = text;
+        loop = { first: 0, last: Math.max(0, p.measures.length - 1), on: false };
         player = p;
       } catch (e) {
         error = e instanceof api.ApiError ? e.message : 'The player could not be loaded.';
       }
     })();
-    const loop = () => {
+    const animate = () => {
       if (engine) {
         playing = engine.playing;
         if (playing) {
@@ -78,9 +84,9 @@
         } else count = 0;
         if (++tick % 3 === 0) levels = engine.levels();
       }
-      frame = requestAnimationFrame(loop);
+      frame = requestAnimationFrame(animate);
     };
-    frame = requestAnimationFrame(loop);
+    frame = requestAnimationFrame(animate);
     const keys = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (e.code !== 'Space' || t.closest('input, textarea, select, button, dialog, a')) return;
@@ -115,7 +121,9 @@
     if (engine) engine.metronome = on;
   });
   $effect(() => {
-    const levels = channels.map((c, i) => ({ gain: audible(channels, i) ? c.volume ** 2 : 0, pan: c.pan }));
+    // A take sung against the others leaves the singer's own part out.
+    const own = taking === 'others' ? featured : -1;
+    const levels = channels.map((c, i) => ({ gain: audible(channels, i) && i !== own ? c.volume ** 2 : 0, pan: c.pan }));
     levels.forEach((level, i) => engine?.setVoice(i, level));
   });
 
@@ -198,6 +206,9 @@
       {flagged}
       {focus}
       {count}
+      {marks}
+      {goto}
+      loopBars={loop.on ? loop : null}
       bind:order
       bind:colour
       onseek={seek}
@@ -251,6 +262,20 @@
     </aside>
 
     <div class="side">
+      <Practice
+        {player}
+        {timeline}
+        {engine}
+        {featured}
+        {bpm}
+        {counting}
+        {playing}
+        {position}
+        bind:loop
+        bind:marks
+        bind:taking
+        onshow={(measure) => (goto = { measure, n: (goto?.n ?? 0) + 1 })}
+      />
       <section class="warnings" aria-label="Warnings">
         <div class="panel-head">
           <h2>Worth a listen</h2>
@@ -334,7 +359,7 @@
       </div>
       <div class="tempo">
         <label for="tempo">Tempo <output>{bpm}</output> <span>BPM</span></label>
-        <input id="tempo" type="range" min="30" max="240" bind:value={bpm} />
+        <input id="tempo" type="range" min="30" max="240" bind:value={bpm} disabled={taking !== null} />
       </div>
       <div class="toggles">
         <label class="switch"><input type="checkbox" bind:checked={metronome} /><span>Click</span></label>

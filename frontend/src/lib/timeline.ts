@@ -4,9 +4,10 @@
 // when). Performed order is built here the way the MIDI export builds it: measure by measure,
 // every note whose onset falls in the measure, shifted to where that measure is performed.
 
-import type { Channel, Measure, Order, Player } from './types.ts';
+import type { Channel, Measure, Note, Order, Player } from './types.ts';
 
 export interface PlayNote {
+  index: number; // into Player.notes: the written note this plays
   voice: number;
   start: number; // quarter notes on this order's timeline
   length: number; // sounding length in quarter notes
@@ -45,21 +46,22 @@ export function buildTimeline(player: Player, order: Order): Timeline {
       ? player.performed.map((p) => ({ start: p.start, length: measures[p.measure].length, measure: p.measure }))
       : measures.map((m) => ({ start: m.start, length: m.length, measure: m.index }));
 
-  const byMeasure = new Map<number, typeof player.notes>();
-  for (const note of player.notes) {
-    if (note.sound <= 0) continue; // tie continuations and grace notes do not attack
+  const byMeasure = new Map<number, number[]>();
+  player.notes.forEach((note, i) => {
+    if (note.sound <= 0) return; // tie continuations and grace notes do not attack
     const list = byMeasure.get(note.measure) ?? [];
-    list.push(note);
+    list.push(i);
     byMeasure.set(note.measure, list);
-  }
+  });
 
   const notes: PlayNote[] = [];
   const clicks: Click[] = [];
   for (const seg of segments) {
     const m = measures[seg.measure];
     const shift = seg.start - m.start;
-    for (const n of byMeasure.get(seg.measure) ?? []) {
-      notes.push({ voice: n.voice, start: n.onset + shift, length: n.sound, pitch: n.pitch });
+    for (const i of byMeasure.get(seg.measure) ?? []) {
+      const n = player.notes[i];
+      notes.push({ index: i, voice: n.voice, start: n.onset + shift, length: n.sound, pitch: n.pitch });
     }
     // Clicks fall on the bar's beats. A short bar (pickup, or half a bar beside a repeat) is
     // the end of a bar when it opens the piece and the start of one anywhere else.
@@ -96,6 +98,35 @@ export function startOfMeasure(t: Timeline, measure: number, from = 0): number |
   const hits = t.segments.filter((s) => s.measure === measure);
   if (!hits.length) return null;
   return (hits.find((s) => s.start >= from - 1e-9) ?? hits[0]).start;
+}
+
+/**
+ * Written measures `first` to `last` as one stretch of this timeline: from `first`'s first
+ * pass to the end of `last`'s first pass after it (so a range across a repeat plays it out).
+ */
+export function span(t: Timeline, first: number, last: number): { from: number; to: number } | null {
+  const from = startOfMeasure(t, first, 0);
+  if (from === null) return null;
+  const end = t.segments.find((s) => s.measure === last && s.start >= from - 1e-9);
+  return end ? { from, to: end.start + end.length } : null;
+}
+
+/** Where a written note is, as a singer counts it: bar number and beat, from 1. */
+export function whereIs(player: Player, note: Note): { bar: number; beat: number } {
+  const m = player.measures[note.measure];
+  const full = (4 * m.beats) / m.beat_type;
+  // A pickup is the end of a bar: its first note is on a late beat.
+  const into = note.onset - m.start + (m.pickup && m.length < full ? full - m.length : 0);
+  return { bar: m.number, beat: Math.round((into / beatLength(m) + 1) * 100) / 100 };
+}
+
+/** A beat as singers say it: 2, 2½, 2¼ (else to one decimal). */
+export function beatName(beat: number): string {
+  const whole = Math.floor(beat + 0.005);
+  const part = beat - whole;
+  if (part < 0.01) return String(whole);
+  const named = ([[0.25, '¼'], [0.5, '½'], [0.75, '¾']] as const).find(([f]) => Math.abs(part - f) < 0.01);
+  return named ? `${whole}${named[1]}` : beat.toFixed(1);
 }
 
 /** The count-in: one bar of the opening time signature, in counted beats. */

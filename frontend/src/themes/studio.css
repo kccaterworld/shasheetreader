@@ -34,7 +34,7 @@
       "transport transport transport"
       "mixer score side";
   }
-  .app > *, .warnings, .downloads { background: var(--surface); }
+  .app > *, .practice, .warnings, .downloads { background: var(--surface); }
   .topbar { grid-area: top; display: flex; align-items: center; gap: 22px; padding: 12px 18px; flex-wrap: wrap; }
   .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; padding-right: 22px; border-right: 1px solid var(--line); }
   .brand .mark { width: 24px; height: 24px; }
@@ -126,6 +126,7 @@
   .feature input:checked { background: var(--vc); box-shadow: 0 0 8px var(--vc); }
   .voice.featured .feature { color: var(--text); border-color: color-mix(in srgb, var(--vc) 60%, transparent); }
 
+  .practice { grid-area: practice; --practice-pad: 14px 16px 16px; }
   .warnings { grid-area: warn; }
   .badge { font: 700 11px/1 var(--mono); color: #1a1205; background: var(--v4); padding: 3px 7px; border-radius: 3px; }
   .warnings ul { display: grid; }
@@ -159,7 +160,7 @@
 
   @media (max-width: 1100px) {
     .app { grid-template-columns: 1fr; grid-template-rows: none;
-      grid-template-areas: "top" "transport" "score" "mixer" "warn" "dl"; }
+      grid-template-areas: "top" "transport" "score" "mixer" "practice" "warn" "dl"; }
     .side { display: contents; }
     .transport { position: sticky; top: 0; z-index: 4; grid-template-columns: auto 1fr; gap: 10px 14px; padding: 10px 16px; }
     .tempo, .toggles { grid-column: 1 / -1; }
@@ -238,7 +239,7 @@
     .app { height: 100vh; height: 100dvh; min-height: 600px; grid-template-rows: auto auto minmax(0, 1fr); }
     .mixer, .side { min-height: 0; overflow: auto; overscroll-behavior: contain; }
     .side { grid-area: side; display: flex; flex-direction: column; }
-    .side .downloads { border-top: 1px solid var(--line); }
+    .side .warnings, .side .downloads { border-top: 1px solid var(--line); }
     .score { flex: 1; min-height: 0; max-height: none; }
   }
   @media (max-width: 520px) { .voices { grid-template-columns: repeat(2, minmax(0, 1fr)); } .panel-body { padding: 20px; } }
