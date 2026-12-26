@@ -10,6 +10,7 @@ checks the page finder: every piece should come back with as many pages as it ha
 Usage:
   uv run --group eval python eval/make_videos.py make --profile i4 [--split dev]
   uv run --group eval python eval/make_videos.py pages --profile i4 [--target 20] [--split dev]
+      [--plain | --model eval/runs/sr/enlarger-c32b8-v1.onnx] [--whole-page] [--tag name]
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import numpy as np
 import pymupdf
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+from shasheetreader.video import convert, enlarger
 from shasheetreader.video.convert import TARGET_INTERLINE, video_to_pdf
 from shasheetreader.video.pages import find_staves
 
@@ -218,6 +220,13 @@ def pages(args: argparse.Namespace) -> None:
     out_root = videos.with_name(videos.name + target + plain + tag + "-pdf")
     out_root.mkdir(parents=True, exist_ok=True)
     shutil.copy2(videos / "split.json", out_root / "split.json")
+    if args.model:  # another trained enlarger than the app's
+        enlarger.MODEL = args.model.resolve()
+    if args.whole_page:  # the enlarger's page everywhere, not only around the staves
+        app_enlarge = convert.enlarge
+        convert.enlarge = lambda page, interline, target, model, boxes=(): app_enlarge(
+            page, interline, target, model
+        )
     wrong = 0
     for video in _pieces_videos(videos, args.split):
         dest = out_root / video.parent.name
@@ -255,6 +264,9 @@ def main() -> None:
                     help="pixels between staff lines after enlarging")  # fmt: skip
     ap.add_argument("--plain", action="store_true",
                     help="enlarge by interpolation only, without the trained enlarger")  # fmt: skip
+    ap.add_argument("--model", type=Path, help="an enlarger .onnx to use instead of the app's")
+    ap.add_argument("--whole-page", action="store_true",
+                    help="use the enlarger over the whole page, not just the staves")  # fmt: skip
     ap.add_argument("--tag", help="added to the PDFs' folder name, to tell experiments apart")
     args = ap.parse_args()
     (make if args.step == "make" else pages)(args)

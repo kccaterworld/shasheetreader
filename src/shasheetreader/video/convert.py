@@ -26,8 +26,8 @@ from shasheetreader.video import enlarger
 from shasheetreader.video.frames import VideoError, VideoInfo, probe
 from shasheetreader.video.pages import Page, find_pages
 
-# Pixels between staff lines after enlarging: about what a 300 DPI scan has. To be measured
-# on Mutopia pieces made into videos (eval/make_videos.py).
+# Pixels between staff lines after enlarging: about what a 300 DPI scan has. Of 14, 20 and 28,
+# 20 read Mutopia pieces made into videos best (eval/RESULTS.md, "Score videos").
 TARGET_INTERLINE = 20.0
 MAX_FACTOR = 8.0
 SMALL_INTERLINE = 6.0  # under this, the user is told to expect mistakes

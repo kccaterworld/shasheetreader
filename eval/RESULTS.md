@@ -672,6 +672,91 @@ plays at 76 with nothing to report; river still reports two sung notes shortened
 cant-help a time signature the engine missed, both real. The player's text for shortened
 notes now says they were shortened, not left out.
 
+## Score videos (runs `video-i4-*`, 2026-12-26)
+
+A score video shows each page small: at 720p a choir page has staff lines 3.3-4.2 pixels
+apart, blurred by scaling and by H.264, where Audiveris wants about 11 or more and reads best
+near 25. The app finds the pages in the video, enlarges each, and reads them as an image PDF
+(`video/`). To measure it, `eval/make_videos.py` turns the 23 Mutopia dev pieces into videos
+the way publishers' previews look, each page held 3 seconds with fades, at x264 quality 28
+(about what YouTube's 720p looks like):
+
+- **i4**: one page a view, staff lines 4.0 pixels apart, on grey;
+- **i4-marked**: two pages side by side on black, under a grey "PREVIEW" watermark that darkens
+  the paper but leaves the notes black (as real previews print it), with a blue playhead
+  sweeping each view.
+
+The page finder got every piece's page count right in both. Scores are the exported MIDI's
+onset+pitch F1, on the 21 pieces every run finished. Read from their own PDFs (run
+`dev-dpi400`), the same 21 pieces score 0.908.
+
+**How large.** Enlarging by interpolation alone, to 14, 20 and 28 pixels between staff lines,
+scored 0.284, 0.289 and 0.221: the engine needs the size, but more size of the same blur does
+not help. 20 is kept.
+
+**The enlarger.** Interpolation makes the page larger but no sharper. A small network
+(`eval/train_sr.py`: 32 channels, 8 residual blocks, 165,000 weights, five times larger, a few
+seconds a page on a CPU) was trained on 328 pages made as videos show them, small and
+H.264-compressed, 40% under a watermark, against the same page printed sharp
+(`eval/make_sr_data.py`). Its sources are Bach chorales engraved by Verovio in five music fonts
+and Mutopia songs for voice, none of them eval pieces. It brings noteheads, stems and flags back,
+and more than doubles the score: 0.29 to about 0.6-0.7. But it garbles text, and part names
+decide who sings what, so the app uses it only around the staves (2.5 interlines above, 2 below,
+half an interline at the sides) and keeps the interpolated page for titles, lyrics and labels.
+
+Two versions were trained, differing only in how the training watermark was drawn: v1's greyed
+everything under it, notes included; v2's darkens only the paper, as real ones do, and shipped.
+
+| enlarger | i4 | i4-marked |
+| --- | --- | --- |
+| none (interpolation) | 0.289 | 0.236 |
+| v1, whole page | **0.676** | 0.635 |
+| v1, around the staves | 0.605 | **0.646** |
+| v2, whole page | 0.658 | – |
+| v2, around the staves (shipped) | 0.545 | 0.613 |
+
+**Why the scores jump about.** One piece can go from 0.74 to 0.18 between two settings, and
+the means move with it. Most of those collapses are not misread notes. In 1702, 638 and 733 the
+blended v1 page put every note half a beat late: in each, one part's pickup note was read as a
+quarter, not an eighth, so the first bar grew an eighth and everything after moved with it. A
+singer would barely notice; the metric counts every later note wrong. The pixels around those
+notes are the same blended or not (the blend changes only what lies outside the staves), so this
+is the engine's page-wide measurements tipping one way or the other, not the blend itself.
+Scored allowing each piece one constant shift, so that such a slip costs only the notes it got
+wrong:
+
+| enlarger | i4 | i4-marked |
+| --- | --- | --- |
+| v1, whole page | 0.709 | **0.720** |
+| v1, around the staves | 0.697 | 0.703 |
+| v2, whole page | **0.724** | – |
+| v2, around the staves (shipped) | 0.666 | 0.688 |
+
+**Six real videos.** The choir's six YouTube score videos (720p, staff lines 3.2-4.0 pixels
+apart) were read with v2 and v1 around the staves and v1 over the whole page; there is no ground
+truth for them, so what is compared is the parts found. Over the whole page, part names fell
+apart: Time's Soprano, Alto and Bass labels came out as "Septimo", "Alle" and "Bam", so only its
+Tenor was sung; Bella Ciao's as "Puﬂl", "I‘m-l!" and "PnﬂJ"; White Winter Hymnal's as "Tmnr"
+and "Salo". Around the staves, labels are read from the interpolated page, as well as it allows
+(Bella Ciao's "Part l", "rm 2" and "Part 3"; Time's Soprano as "Soprmo" and left out, with
+either version). On these six v2 did a little better. It read Test Drive's "Soprano 1" and
+"Soprano 2", where v1 had "Voice" and "Soon-no l", and gave White Winter Hymnal and Another Day
+of Sun four voices named by their place on two staves, where v1 left White Winter Hymnal a lone
+"Solo" and Another Day of Sun two parts named "H". v1 did better only on Once Upon a December,
+naming its four voices where v2 numbered them.
+
+**Decision.** The enlarger stays around the staves only: over the whole page it scores a little
+higher, but a garbled part name sends that voice's notes to the wrong singer or to nobody. v2
+stays: v1's lead on the eval (0.03 on i4 and 0.015 on i4-marked, allowing a shift) is no larger
+than the engine's swings, the real videos did not bear it out, and v2's training watermark is
+drawn as real ones are, from data the committed `make_sr_data.py` makes. Pages are still
+enlarged to 20 pixels between staff lines.
+
+Open: the engine's swings are as large as the differences measured here, so a larger eval
+should come before more training. Parts that disagree on the length of a pickup might be
+settled by the shortest, since blur loses flags far more often than it adds them; not tried.
+`make_videos.py pages` takes `--model` and `--whole-page` to repeat these comparisons.
+
 ## Training Audiveris's classifier (2026-10-18)
 
 Findings from building the training pipeline, since the spec assumed otherwise:
