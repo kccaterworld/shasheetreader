@@ -32,3 +32,5 @@ eval/corpus/real/
 real-videos/
 eval/corpus/mutopia-video-*/
 out/
+eval/corpus/sr-sources/
+eval/corpus/sr-pairs/

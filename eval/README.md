@@ -88,6 +88,19 @@ uv run --group eval python eval/diagnose.py eval/runs/<id>/audiveris/<piece>    
 - `corpus/user/`: the owner's own choir PDFs (gitignored). Engine metrics only, unless a
   `<stem>.musicxml` ground truth sits next to the PDF.
 - `corpus/scans/`: scanned or photocopied scores, kept apart because scan support is a later milestone.
+- `corpus/mutopia-video-<profile>/`: Mutopia pieces made into score videos (`make_videos.py make`),
+  page by page or as spreads, at a set staff size in pixels, with fades, a title card and, in
+  `i4-marked`, a watermark and a playhead. `make_videos.py pages` finds the pages in them with the
+  app's own code and writes `corpus/mutopia-video-<profile>[-t<target>][-plain]-pdf/`, which
+  `run_engines.py` reads like any corpus; it also checks that every piece comes back with all its
+  pages. `--plain` enlarges by interpolation only, without the trained enlarger. Regenerable, so
+  not committed.
+- `corpus/sr-sources/`, `corpus/sr-pairs/`: training data for the app's enlarger
+  (`src/shasheetreader/video/enlarger.onnx`). `make_sr_data.py sources` engraves Bach chorales
+  with Verovio and fetches Mutopia vocal pieces, none of them eval pieces; `make_sr_data.py pairs`
+  makes each page small, H.264-compressed and sometimes watermarked, beside the same page sharp
+  at five times the size. `train_sr.py` trains on them (`uv run --group eval --group sr`, a GPU
+  helps) and exports the ONNX model the app runs on the CPU. Regenerable, so not committed.
 
 ## Metrics (see `mxl_notes.py`)
 
