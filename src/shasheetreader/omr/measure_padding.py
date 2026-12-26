@@ -98,11 +98,13 @@ def pad_short_measures(score: ET.Element) -> int:
 
 
 def trim_overfull_measures(score: ET.Element) -> int:
-    """Shorten a voice's last note where the voice runs past the bar line; return notes trimmed.
+    """Shorten a voice's last note where the voice runs past the bar line; return how many
+    pitched notes were shortened.
 
     The counterpart of padding: an extra flag or dot misread earlier in the measure would
     otherwise push every later measure late. Only the last note is shortened, and only when it
-    is longer than the excess, so no note is dropped.
+    is longer than the excess, so no note is dropped. Rests and drums are shortened too but not
+    counted: nobody sings them, and the count is a sign of misreading worth a report.
     """
     from shasheetreader.omr.rhythm_repair import scan_notes
 
@@ -135,5 +137,5 @@ def trim_overfull_measures(score: ET.Element) -> int:
                 backup = next((el for el in list(m)[n.index + 1 :] if el.tag == "backup"), None)
                 if backup is not None:
                     backup.find("duration").text = str(int(backup.findtext("duration")) - excess)
-                trimmed += 1
+                trimmed += n.el.find("pitch") is not None
     return trimmed

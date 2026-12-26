@@ -212,10 +212,12 @@ repository (gitignored), one `NAME = value` a line.
 | `REPORT_DEDUPE_HOURS` | 24 | same signature is sent once per window; user reports are exempt |
 | `REPORT_MAX_ATTACHMENT_MB` | 8 | over this, the report is sent without attachments |
 
-What triggers a report is deliberately narrow: notes discarded from an overfull measure, a failed
-part collation, a missing clef, a repaired time signature, an engine export error, or a crash —
-plus anything a user reports. Padded measures only warn; see spec §11.2 for the measurements
-behind that.
+What triggers a report is deliberately narrow: sung notes shortened where a measure ran over, a
+failed part collation, a missing clef, a repaired time signature, an engine export error (but not
+a tempo mark it could not export, which only loses the mark), or a crash — plus anything a user
+reports. Padded measures only warn; see spec §11.2 for the measurements behind that. A typeset
+PDF's opening tempo mark is read from its text when the engine exports none (`eval/RESULTS.md`,
+"Tempo marks from the PDF's text").
 
 ### Shared links
 

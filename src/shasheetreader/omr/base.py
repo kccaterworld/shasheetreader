@@ -16,7 +16,8 @@ class WarningKind(StrEnum):
     MISSING_CLEF = "missing_clef"  # engine found no clef at a staff start
     TIME_SIGNATURE_REPAIRED = "time_signature_repaired"
     MEASURE_DURATION_REPAIRED = "measure_duration_repaired"  # padded or rhythm-fixed
-    NOTES_DISCARDED = "notes_discarded"  # an overfull measure was trimmed: notes were thrown away
+    # A sung note ran past its bar line and was shortened to end there (the name is older).
+    NOTES_DISCARDED = "notes_discarded"
     OCTAVE_CLEF_APPLIED = "octave_clef_applied"
     COLLATION_FAILED = "collation_failed"  # parts could not be re-linked across systems
     ENGINE_EXPORT_ERROR = "engine_export_error"

@@ -177,7 +177,7 @@ _OMR_TEXT = {
     WarningKind.NOTES_DISCARDED: (
         "Notes",
         "warn",
-        "Some notes did not fit their measure and were left out.",
+        "Some notes ran past the end of their measure and were shortened to fit.",
     ),
     WarningKind.COLLATION_FAILED: (
         "Voices",

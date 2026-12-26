@@ -100,6 +100,18 @@ def test_overfull_inner_measure_trims_last_note_to_the_bar_line():
     assert [_total(m) for m in score.findall("part/measure")] == [3, 3, 3]
 
 
+def test_an_overfull_drum_measure_is_trimmed_but_not_counted():
+    """Nobody sings a drum: trimming one says nothing about the sung notes."""
+    from shasheetreader.omr.measure_padding import trim_overfull_measures
+
+    score = _part([[3], [2, 2], [3]])
+    last = score.findall("part/measure")[1].findall("note")[-1]
+    last.remove(last.find("pitch"))
+    last.insert(0, ET.Element("unpitched"))
+    assert trim_overfull_measures(score) == 0
+    assert [_total(m) for m in score.findall("part/measure")] == [3, 3, 3]
+
+
 def test_missing_time_signature_is_inferred_from_measures():
     score = _part([[4]] * 6)
     attrs = score.find(".//attributes")

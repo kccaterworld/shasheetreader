@@ -38,6 +38,7 @@ from shasheetreader.omr.base import (
     WarningKind,
 )
 from shasheetreader.omr.dewarp import render_gray, straighten_page
+from shasheetreader.omr.printed_tempo import restore_tempo
 
 # Measured on the Mutopia corpus: 400 DPI is needed to see small dots and clef parts.
 PDF_RESOLUTION = "org.audiveris.omr.image.ImageLoading.pdfResolution"
@@ -249,6 +250,11 @@ def _log_warnings(log_text: str) -> list[OmrWarning]:
         level, message = match.groups()
         if "no recognized header clef" in message:
             kind = WarningKind.MISSING_CLEF
+        elif message.startswith("Error visiting MetronomeInter"):
+            # Audiveris crashes exporting a tempo mark whose note it could not read. Only the
+            # mark is lost (the crash is caught around that one direction), and a typeset PDF's
+            # text gives it back (printed_tempo): not worth a report.
+            kind = WarningKind.ENGINE_WARNING
         elif message.startswith("Error visiting") or level == "ERROR":
             kind = WarningKind.ENGINE_EXPORT_ERROR
         else:
@@ -289,7 +295,7 @@ def _repair_warnings(r: PostprocessReport) -> list[OmrWarning]:
         out.append(
             OmrWarning(
                 WarningKind.NOTES_DISCARDED,
-                f"{r.notes_trimmed} notes dropped from overfull measures",
+                f"{r.notes_trimmed} notes shortened to end at the bar line",
             )
         )
     return out
@@ -391,6 +397,15 @@ class AudiverisBackend:
             OmrWarning(WarningKind.SCANNED_PAGES, "page looks scanned", page=p)
             for p in info.scanned_pages
         ]
+        tempo = restore_tempo(pdf, out)
+        if tempo:
+            warnings.append(
+                OmrWarning(
+                    WarningKind.ENGINE_WARNING,
+                    f"tempo {tempo.text} read from the PDF's text: the engine exported none",
+                    page=tempo.page,
+                )
+            )
         return OmrResult(
             musicxml=out,
             raw_outputs=raw,

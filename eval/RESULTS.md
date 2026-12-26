@@ -648,6 +648,30 @@ floor), and the progress page gives the time left at the score's own pace, measu
 first page, says up front how long reading will take, and asks the user to keep the page open
 when that is over ten minutes.
 
+## Tempo marks from the PDF's text (2026-12-26)
+
+An error report from my-way (27 pages, typeset) showed two things wrong, and one of them was
+not in the report. The engine read the opening "♩ = 76" without its note, then crashed
+exporting it (`Error visiting MetronomeInter`), so the score had no tempo and played at the
+default 100 BPM. The report itself was a false alarm: that crash loses only the mark, and the
+one "discarded" note was a drum note in a measure that ran over, shortened, not dropped.
+
+Notation programs write a metronome mark's note as a character of a music text font (SMuFL's
+metronome glyphs in MuseScore's Leland Text and Bravura Text; a letter in Finale's Helsinki),
+so a typeset PDF's text has the mark exactly. Of the 38 choir PDFs, 8 have one there; the
+engine had lost 3 of them (my-way 76, river 93, cant-help-falling-in-love ♩. = 80), all three
+playing at 100. When the engine exports no tempo, the mark above the first staff of the first
+page of music is now read from the text and written into the score (`omr/printed_tempo.py`).
+On the 38 PDFs it finds all 8 marks, each the printed value, and nothing on the other 30 (a
+tempo change further down a page is not taken). Scans and videos have no text, so nothing
+changes for them.
+
+Two warnings no longer send a report: the metronome export crash, and drums or rests shortened
+at a bar line (only sung notes count). Replayed on November's engine output, my-way now
+plays at 76 with nothing to report; river still reports two sung notes shortened, and
+cant-help a time signature the engine missed, both real. The player's text for shortened
+notes now says they were shortened, not left out.
+
 ## Training Audiveris's classifier (2026-10-18)
 
 Findings from building the training pipeline, since the spec assumed otherwise:

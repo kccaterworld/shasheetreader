@@ -530,3 +530,32 @@ def test_a_page_the_engine_crashes_on_is_read_again_or_left_out(tmp_path, monkey
     assert by_kind[WarningKind.PAGE_FAILED] == ([] if passes else [2])
     again = [w for w in result.warnings if "read again at 300 DPI" in w.message]
     assert [w.page for w in again] == ([2] if passes else [])
+
+
+def test_a_tempo_mark_the_engine_could_not_export_is_not_reported():
+    """Audiveris crashes on a metronome mark whose note it could not read; only the mark is
+    lost, and the PDF's text gives it back."""
+    log = (
+        "WARN  [score]           PartwiseBuilder 1614 | Error visiting "
+        "MetronomeInter#2822{<invalid-internals>} in {Page#1.1}\n"
+        "WARN  [score]           PartwiseBuilder 1614 | Error visiting "
+        "SlurInter#12{} in {Page#3.1}\n"
+    )
+    warnings = audiveris._log_warnings(log)
+    assert [(w.kind, w.reportable) for w in warnings] == [
+        (WarningKind.ENGINE_WARNING, False),
+        (WarningKind.ENGINE_EXPORT_ERROR, True),
+    ]
+
+
+def test_the_printed_tempo_is_restored_when_the_engine_exports_none(tmp_path):
+    from test_printed_tempo import _pdf
+
+    pdf = _pdf(tmp_path / "score.pdf", [[("\x01 = 76", 60, 110)]], [130])
+    result = AudiverisBackend(executable=fake_audiveris(tmp_path, WRITE_MXL)).recognize(
+        pdf, tmp_path / "work"
+    )
+    root = ET.parse(result.musicxml).getroot()
+    assert root.findtext(".//metronome/per-minute") == "76"
+    restored = [w for w in result.warnings if "read from the PDF's text" in w.message]
+    assert len(restored) == 1 and not restored[0].reportable and restored[0].page == 1
