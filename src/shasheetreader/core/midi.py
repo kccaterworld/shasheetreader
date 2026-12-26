@@ -104,6 +104,18 @@ def ticks(quarters: Fraction) -> int:
     return round(quarters * TICKS_PER_QUARTER)
 
 
+# MIDI text is Latin-1. Typographic punctuation, common in part names read off a page, becomes
+# its plain form; any other character Latin-1 lacks is dropped.
+_PLAIN = str.maketrans({"\u201a": ",", "\u2018": "'", "\u2019": "'", "\u201c": '"',
+                        "\u201d": '"', "\u201e": '"', "\u2013": "-", "\u2014": "-",
+                        "\u2026": "..."})  # fmt: skip
+
+
+def midi_text(text: str) -> str:
+    """Text a MIDI file can hold."""
+    return text.translate(_PLAIN).encode("latin-1", "ignore").decode("latin-1")
+
+
 def sanitize(name: str) -> str:
     """A filesystem-safe fragment: letters, digits, dash, underscore. "schönes" -> "schones"."""
     ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
@@ -218,7 +230,7 @@ def _voice_track(
     voice: Voice, events: list[Event], channel: Channel, midi_channel: int
 ) -> mido.MidiTrack:
     track = mido.MidiTrack()
-    track.append(mido.MetaMessage("track_name", name=voice.name, time=0))
+    track.append(mido.MetaMessage("track_name", name=midi_text(voice.name), time=0))
     track.append(mido.Message("program_change", program=PIANO_PROGRAM, time=0,
                               channel=midi_channel))  # fmt: skip
     track.append(mido.Message("control_change", control=10, value=channel.pan_value, time=0,

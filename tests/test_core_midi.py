@@ -270,3 +270,12 @@ def test_time_signature_changes_are_placed_by_delta(tmp_path):
         if message.type == "time_signature":
             changes.append((at, message.numerator))
     assert changes == [(0, 4), (4 * 960, 3), (7 * 960, 4)]
+
+
+def test_a_part_name_beyond_latin_1_does_not_stop_the_export(tmp_path):
+    """A name misread off a page can hold any character; MIDI text holds Latin-1 only."""
+    score = _score([("v1", "S\u201aopr\u2019o \u2013 \u0100lto")])
+    [sop] = export(score, [_event("v1", "C5", 0)], score.measures, tmp_path)
+    tracks = mido.MidiFile(sop.isolated).tracks
+    names = [m.name for track in tracks for m in track if m.type == "track_name"]
+    assert names == ["S,opr'o - lto"]
