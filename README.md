@@ -4,11 +4,7 @@ Turns choral sheet-music PDFs into per-voice rehearsal tracks (isolated and part
 MIDI, plus in-browser playback). See [the spec](choral_pdf_to_midi_agent_spec.md) for the full
 design and [eval/README.md](eval/README.md) for the OMR evaluation setup.
 
-**Status:** Milestones 1-3 done: OMR (Audiveris, with post-processing repairs), error reporting
-and diagnostics, and the musical core that turns recognized MusicXML into named rehearsal MIDI.
-Milestone 4 (web app) is built: the FastAPI backend, the player frontend (Studio style), the
-Docker image for the Hugging Face Space and the CI/deploy workflow; the Space itself is not set
-up yet (see [Deployment](#deployment)).
+To run:
 
 ```bash
 uv run shasheetreader score.pdf --out out/          # PDF -> one MIDI pair per voice + a zip
@@ -16,6 +12,12 @@ uv run shasheetreader score.pdf --out out/ --written --tempo 84
 uv run shasheetreader score.musicxml --out out/     # skip OMR
 uv run shasheetreader-web                           # the web API on http://127.0.0.1:8000
 ```
+
+**Status:** Milestones 1-3 done: OMR (Audiveris, with post-processing repairs), error reporting
+and diagnostics, and the musical core that turns recognized MusicXML into named rehearsal MIDI.
+Milestone 4 (web app) is built: the FastAPI backend, the player frontend (Studio style), the
+Docker image for the Hugging Face Space and the CI/deploy workflow; the Space itself is not set
+up yet (see [Deployment](#deployment)).
 
 ## Accuracy
 
