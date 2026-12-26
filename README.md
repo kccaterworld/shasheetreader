@@ -202,6 +202,11 @@ and pushes; the Space then builds the image. Setup, once:
    and any limit you want to change (see the table above). The sender must be one Brevo has
    verified.
 
+Each deploy replaces the frontend's files, whose names carry a hash of their content. The server
+lets browsers keep those for good but has them check `index.html` every time, and a page left
+open across a deploy, which would ask for a lazily loaded file that is gone (Verovio, when its
+player opens), loads itself again once to pick up the new version.
+
 A public Space shows its files, so the deployed source (`src/`, `frontend/`) is public even though
 this repository is private; nothing else is copied.
 

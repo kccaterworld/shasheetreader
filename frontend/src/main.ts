@@ -31,4 +31,20 @@ import './themes/chorus.css';
 import './edit.css';
 import App from './App.svelte';
 
+// A new version went live while this page was open, and the files it loads only when needed
+// (Verovio, when a player opens) went with the old one. Load the page again, once, to pick up
+// the new version: the score lives on in the address. A second failure within a minute is a
+// real one, and the page says so.
+window.addEventListener('vite:preloadError', (event) => {
+  try {
+    const last = Number(sessionStorage.getItem('reloaded-for-update') ?? 0);
+    if (Date.now() - last < 60_000) return;
+    sessionStorage.setItem('reloaded-for-update', String(Date.now()));
+  } catch {
+    return; // no session storage: no way to tell a loop from a fix
+  }
+  event.preventDefault();
+  location.reload();
+});
+
 export default mount(App, { target: document.getElementById('app')! });

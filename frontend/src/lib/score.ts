@@ -34,6 +34,7 @@ export function loadVerovio(): Promise<Toolkit> {
     const module = await createVerovioModule();
     return new VerovioToolkit(module);
   })();
+  toolkitPromise.catch(() => (toolkitPromise = null)); // a later player may try again
   return toolkitPromise;
 }
 

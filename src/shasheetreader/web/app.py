@@ -11,6 +11,7 @@ query string (spec §8.1 "the download uses the current mix").
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import tempfile
 import threading
@@ -35,6 +36,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Scope
 
 from shasheetreader.core.midi import Channel, Mix, file_names, write_isolated, write_predominant
 from shasheetreader.core.midi_import import MidiError, midi_to_musicxml
@@ -511,9 +513,28 @@ def create_app(
         return Response(status_code=204)
 
     if cfg.static_dir and cfg.static_dir.is_dir():
-        app.mount("/", StaticFiles(directory=cfg.static_dir, html=True), name="frontend")
+        app.mount("/", Frontend(cfg.static_dir), name="frontend")
 
     return app
+
+
+class Frontend(StaticFiles):
+    """The built frontend. Files in assets/ carry a hash of their content in their names, so a
+    browser may keep them for good. Everything else (index.html) it checks each time, so after a
+    new version is deployed no page starts from an index that names assets no longer here."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory=directory, html=True)
+        self.assets = (directory / "assets").resolve()
+
+    def file_response(self, full_path: os.PathLike[str] | str, stat_result: os.stat_result,
+                      scope: Scope, status_code: int = 200) -> Response:  # fmt: skip
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        hashed = Path(full_path).resolve().is_relative_to(self.assets)
+        response.headers["cache-control"] = (
+            "public, max-age=31536000, immutable" if hashed else "no-cache"
+        )
+        return response
 
 
 def _floats(raw: str | None, count: int, low: float, high: float, name: str) -> list[float]:

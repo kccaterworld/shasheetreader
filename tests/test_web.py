@@ -797,6 +797,22 @@ def test_static_frontend_is_served(make, tmp_path):
     assert client.get("/api/health").json()["ok"]
 
 
+def test_a_new_frontend_is_seen_at_once_and_its_assets_are_kept(make, tmp_path):
+    """After a deploy, a page must not start from a cached index naming assets now gone."""
+    site = tmp_path / "site"
+    (site / "assets").mkdir(parents=True)
+    (site / "index.html").write_text("<!doctype html><title>player</title>")
+    (site / "assets" / "verovio-module-B1SODt6C.js").write_text("export {}")
+    client, _ = make(static_dir=site)
+    index = client.get("/")
+    assert index.headers["cache-control"] == "no-cache"
+    again = client.get("/", headers={"if-none-match": index.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+    asset = client.get("/assets/verovio-module-B1SODt6C.js")
+    assert "immutable" in asset.headers["cache-control"]
+    assert client.get("/assets/verovio-module-gone.js").status_code == 404
+
+
 def test_report_files_name_what_the_diagnostics_cli_reads(queue):
     job = _job(queue)
     queue.run(job)
