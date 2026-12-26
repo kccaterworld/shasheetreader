@@ -16,7 +16,7 @@ uv run shasheetreader-web                           # the web API on http://127.
 
 **Status:** Milestones 1-3 done: OMR (Audiveris, with post-processing repairs), error reporting
 and diagnostics, and the musical core that turns recognized MusicXML into named rehearsal MIDI.
-Milestone 4 (web app) is built: the FastAPI backend, the player frontend (Studio style), the
+Milestone 4 (web app) is built: the FastAPI backend, the player frontend (four looks), the
 Docker image for the Hugging Face Space and the CI/deploy workflow; the Space itself is not set
 up yet (see [Deployment](#deployment)).
 
@@ -137,9 +137,9 @@ only when email reporting is configured, since otherwise the PDF goes nowhere.
 
 `frontend/` is **Svelte 5 + Vite + TypeScript**, chosen for the player: Svelte compiles to small
 plain-DOM code, which leaves the page's budget to Verovio (score engraving, a 9.5 MB WebAssembly
-chunk loaded only when a player opens) and to the Web Audio scheduler. The style is the Studio
-mockup (`design/mockups/studio.html`); fonts are self-hosted, so the site makes no third-party
-requests.
+chunk loaded only when a player opens) and to the Web Audio scheduler. It has four looks, from the
+mockups in `design/mockups/` (Nocturne first; Studio, Folio and Chorus), switched in place and
+remembered in the browser; fonts are self-hosted, so the site makes no third-party requests.
 
 ```bash
 cd frontend && npm install

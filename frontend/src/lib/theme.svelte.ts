@@ -14,7 +14,7 @@ const KEY = 'theme';
 const known = (id: string | undefined): id is ThemeId => THEMES.some((t) => t.id === id);
 const start = document.documentElement.dataset.theme;
 
-export const theme = $state<{ id: ThemeId }>({ id: known(start) ? start : 'studio' });
+export const theme = $state<{ id: ThemeId }>({ id: known(start) ? start : 'nocturne' });
 
 export function setTheme(id: ThemeId) {
   theme.id = id;
