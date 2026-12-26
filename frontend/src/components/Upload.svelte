@@ -1,25 +1,77 @@
 <script lang="ts">
   import { ApiError, upload } from '../lib/api';
-  import type { JobStatus } from '../lib/types';
+  import type { JobStatus, Source } from '../lib/types';
 
   let { onstarted, message = '' }: { onstarted: (status: JobStatus) => void; message?: string } = $props();
 
-  // The video files the server reads (src/shasheetreader/video/frames.py VIDEO_SUFFIXES).
-  const VIDEO = /\.(mp4|m4v|mov|webm|mkv|avi)$/i;
+  // What the user brings. A file of another kind dropped here is still read, as what it is.
+  // The suffixes match the server's (web/app.py MUSICXML_SUFFIXES, video/frames.py VIDEO_SUFFIXES).
+  const KINDS: { id: Source; name: string; what: string; drop: string; accept: string; pattern: RegExp }[] = [
+    {
+      id: 'pdf',
+      name: 'Scan a PDF',
+      what: 'Printed or scanned sheet music',
+      drop: 'Drop a PDF here',
+      accept: 'application/pdf,.pdf',
+      pattern: /\.pdf$/i,
+    },
+    {
+      id: 'musicxml',
+      name: 'Open MusicXML',
+      what: 'Notes already written out, from notation software',
+      drop: 'Drop a MusicXML file here',
+      accept: '.musicxml,.xml,.mxl,application/vnd.recordare.musicxml+xml,application/vnd.recordare.musicxml',
+      pattern: /\.(musicxml|xml|mxl)$/i,
+    },
+    {
+      id: 'video',
+      name: 'Scan a video',
+      what: 'A video that shows the score page by page',
+      drop: 'Drop a score video here',
+      accept: 'video/*,.mp4,.m4v,.mov,.webm,.mkv,.avi',
+      pattern: /\.(mp4|m4v|mov|webm|mkv|avi)$/i,
+    },
+  ];
 
+  const FACTS: Record<Source, string[]> = {
+    pdf: [
+      'Typeset PDFs (Sibelius, MuseScore, Dorico, publishers) read best. Scanning? Use 400 DPI or more.',
+      'Piano accompaniment is left out automatically; voices sharing a staff are separated.',
+      'Reading takes about 20 seconds a page, one score at a time.',
+    ],
+    musicxml: [
+      'Export it from MuseScore, Sibelius, Dorico or Finale as .musicxml, .xml or compressed .mxl.',
+      'There is nothing to recognise, so there are no reading mistakes: the tracks are ready in seconds.',
+      'Piano accompaniment is left out and voices sharing a staff are separated, as with a PDF.',
+    ],
+    video: [
+      "A video that shows the score page by page works, like a publisher's preview; pages shown twice are read once.",
+      'The music in a video is small, so expect more mistakes than from a PDF. The highest resolution you can get reads best.',
+      'Watching the video takes a while, then each page is read like a PDF page.',
+    ],
+  };
+
+  let kind = $state<Source>('pdf');
+  const chosen = $derived(KINDS.find((k) => k.id === kind)!);
   let over = $state(false);
   let sending = $state(false);
   let sent = $state(0);
   let error = $state('');
 
+  function kindOf(file: File): Source | null {
+    if (file.type === 'application/pdf') return 'pdf';
+    return KINDS.find((k) => k.pattern.test(file.name))?.id ?? null;
+  }
+
   async function send(file: File | undefined) {
     if (!file || sending) return;
     error = '';
-    const pdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
-    if (!pdf && !VIDEO.test(file.name)) {
-      error = 'Please choose a PDF, or a video of the score.';
+    const found = kindOf(file);
+    if (!found) {
+      error = 'Please choose a PDF, a MusicXML file or a video of the score.';
       return;
     }
+    kind = found;
     sending = true;
     sent = 0;
     try {
@@ -44,17 +96,49 @@
     <div class="lede">
       <h1>Upload a choir score.<br /><span>Hear every voice.</span></h1>
       <p>
-        A PDF of printed choral music, or a video of one, becomes a practice track for each part — soprano,
-        alto, tenor, bass, divisi — with the score to follow along and MIDI files to take home.
+        Choral sheet music becomes a practice track for each part — soprano, alto, tenor, bass, divisi — with the
+        score to follow along and MIDI files to take home.
       </p>
     </div>
 
     {#if message}<p class="error" role="status">{message}</p>{/if}
 
+    <fieldset class="kinds">
+      <legend class="sr-only">What do you have?</legend>
+      {#each KINDS as k (k.id)}
+        <label class="kind">
+          <input type="radio" name="kind" value={k.id} bind:group={kind} disabled={sending} />
+          <span class="kind-body">
+            {#if k.id === 'pdf'}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true"
+                ><path d="M6 2.8h8.2L19 7.6v13.6H6z" /><path d="M14 2.8v5h5" /><path d="M8.6 12h7.8M8.6 15h7.8M8.6 18h5" /></svg
+              >
+            {:else if k.id === 'musicxml'}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true"
+                ><path d="M7.5 7 3 12l4.5 5M16.5 7 21 12l-4.5 5" /><path d="M13.2 6.5v8.2" /><ellipse
+                  cx="11.4"
+                  cy="15.2"
+                  rx="2"
+                  ry="1.5"
+                  transform="rotate(-20 11.4 15.2)"
+                /><path d="M13.2 6.5c1 .9 2.2 1.2 2.8 2.4" /></svg
+              >
+            {:else}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+                stroke-linejoin="round" aria-hidden="true"
+                ><rect x="2.8" y="5" width="18.4" height="14" rx="2.4" /><path d="m10.2 9.2 4.8 2.8-4.8 2.8z" /></svg
+              >
+            {/if}
+            <strong>{k.name}</strong>
+            <small>{k.what}</small>
+          </span>
+        </label>
+      {/each}
+    </fieldset>
+
     <label class={['drop', { over: over, busy: sending }]}
-     
-     
-     
       ondragover={(e) => {
         e.preventDefault();
         over = true;
@@ -71,13 +155,10 @@
         <strong>Uploading…</strong>
         <span class="bar" style="width: min(320px, 80%)"><i style="width: {Math.round(sent * 100)}%"></i></span>
       {:else}
-        <strong>Drop a PDF or a score video here</strong>
+        <strong>{chosen.drop}</strong>
         <small>or click to choose a file</small>
       {/if}
-      <input
-        type="file"
-        accept="application/pdf,.pdf,video/*,.mp4,.m4v,.mov,.webm,.mkv,.avi"
-        disabled={sending}
+      <input type="file" accept={chosen.accept} disabled={sending}
         onchange={(e) => send((e.currentTarget as HTMLInputElement).files?.[0])}
       />
     </label>
@@ -85,13 +166,7 @@
     {#if error}<p class="error" role="alert">{error}</p>{/if}
 
     <ul class="facts">
-      <li>Typeset PDFs (Sibelius, MuseScore, Dorico, publishers) read best. Scanning? Use 400 DPI or more.</li>
-      <li>
-        A video that shows the score page by page works too, like a publisher's preview. The music in a video is small,
-        so expect more mistakes than from a PDF; the highest resolution you can get reads best.
-      </li>
-      <li>Piano accompaniment is left out automatically; voices sharing a staff are separated.</li>
-      <li>Reading takes about 20 seconds a page, one score at a time.</li>
+      {#each FACTS[kind] as fact}<li>{fact}</li>{/each}
       <li>
         Your file is deleted when you leave. If reading goes wrong, it may be sent to the developer in an error report —
         you'll be told when that happens.

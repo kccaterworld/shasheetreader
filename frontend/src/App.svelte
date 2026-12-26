@@ -1,5 +1,6 @@
 <script lang="ts">
   import Brand from './components/Brand.svelte';
+  import ThemePicker from './components/ThemePicker.svelte';
   import JobView from './components/JobView.svelte';
   import Upload from './components/Upload.svelte';
   import type { JobStatus } from './lib/types';
@@ -36,7 +37,7 @@
   {/key}
 {:else}
   <div class="page">
-    <header class="topbar"><Brand /></header>
+    <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap"><Upload onstarted={started} {message} /></div>
     <p class="foot">
       Free and automatic · no accounts · nothing kept after you leave<br />

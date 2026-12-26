@@ -3,6 +3,7 @@
   import * as api from '../lib/api';
   import type { JobStatus } from '../lib/types';
   import Brand from './Brand.svelte';
+  import ThemePicker from './ThemePicker.svelte';
   import PlayerPage from './PlayerPage.svelte';
   import Progress from './Progress.svelte';
   import ReportDialog from './ReportDialog.svelte';
@@ -65,7 +66,7 @@
   <PlayerPage {jobId} {status} onleave={leave} />
 {:else}
   <div class="page">
-    <header class="topbar"><Brand /></header>
+    <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap">
       {#if status}
         <Progress {status} oncancel={cancel} onagain={leave} onreport={() => (reportOpen = true)} />

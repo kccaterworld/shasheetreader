@@ -13,6 +13,7 @@
   } from '../lib/timeline';
   import type { Channel, JobStatus, Order, Player } from '../lib/types';
   import Brand from './Brand.svelte';
+  import ThemePicker from './ThemePicker.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import ScorePanel from './ScorePanel.svelte';
 
@@ -150,7 +151,7 @@
 
 {#if error}
   <div class="page">
-    <header class="topbar"><Brand /></header>
+    <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap">
       <div class="panel">
         <div class="panel-body">
@@ -180,6 +181,7 @@
         {#if player.pages}<li>{plural(player.pages, 'page')}</li>{/if}
       </ul>
       <div class="actions">
+        <ThemePicker />
         <button class="btn ghost" onclick={() => (reportOpen = true)}>Report a problem</button>
         <button class="btn ghost" onclick={onleave}>New score</button>
         <a class="btn primary" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>Download all</a>
