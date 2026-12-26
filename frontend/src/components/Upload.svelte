@@ -46,14 +46,18 @@
 
   const FACTS: Record<Kind, string[]> = {
     pdf: [
-      'Typeset PDFs (Sibelius, MuseScore, Dorico, publishers) read best. Scanning? Use 400 DPI or more.',
+      'Typeset PDFs (Sibelius, MuseScore, Dorico, publishers) read best.',
+      'Use 400 dpi or more for scans.',
       'Piano accompaniment is left out automatically; voices sharing a staff are separated.',
       'Reading takes about 20 seconds a page, one score at a time.',
+      "If it's going slow, be patient. The engine is fast, but the music is complex and the server will still take time.",
+      'You can switch to other tabs while it reads; keep this one open, or the reading stops after a few minutes.',
     ],
     musicxml: [
-      'Export it from MuseScore, Sibelius, Dorico or Finale as .musicxml, .xml or compressed .mxl.',
-      'There is nothing to recognise, so there are no reading mistakes: the tracks are ready in seconds.',
+      'Export it from your preferred notation software as .musicxml, .xml or compressed .mxl.',
+      'There is nothing to recognise, so there are no reading mistakes: tracks will be ready in seconds.',
       'Piano accompaniment is left out and voices sharing a staff are separated, as with a PDF.',
+      'Practicing is still enabled.',
     ],
     midi: [
       'Each track becomes a part: name tracks Soprano, Alto, Tenor and Bass to get voices with those names.',
@@ -64,6 +68,7 @@
       "A video that shows the score page by page works, like a publisher's preview; pages shown twice are read once.",
       'The music in a video is small, so expect more mistakes than from a PDF. The highest resolution you can get reads best.',
       'Watching the video takes a while, then each page is read like a PDF page.',
+      'The slowest of any option here, so be patient.',
     ],
   };
 
