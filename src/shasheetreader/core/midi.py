@@ -203,26 +203,38 @@ def _write(
     midi.save(path)
 
 
+# Key signatures by sharps (+) or flats (-), as MIDI names them; the mode is not known here.
+KEY_NAMES = {-7: "Cb", -6: "Gb", -5: "Db", -4: "Ab", -3: "Eb", -2: "Bb", -1: "F", 0: "C",
+             1: "G", 2: "D", 3: "A", 4: "E", 5: "B", 6: "F#", 7: "C#"}  # fmt: skip
+
+
 def _meta_track(measures: list[Measure], bpm: float) -> mido.MidiTrack:
     track = mido.MidiTrack()
     track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
-    # The first time signature at each change: a mid-piece change gets its own event.
-    seen: tuple[int, int] | None = None
-    now = 0
+    # The time and key signatures at each change, so other software spells and bars the notes.
+    events: list[tuple[int, int, mido.MetaMessage]] = []
+    signature: tuple[int, int] | None = None
+    key: int | None = None
     for measure in measures:
-        signature = (measure.beats, measure.beat_type)
-        if signature != seen:
-            at = ticks(measure.start) if seen is not None else 0
-            track.append(
-                mido.MetaMessage(
-                    "time_signature",
-                    numerator=measure.beats,
-                    denominator=measure.beat_type,
-                    time=at - now,
-                )  # fmt: skip
-            )
-            now = at
-            seen = signature
+        at = ticks(measure.start) if events else 0
+        shown = (measure.beats, measure.beat_type)
+        if measure is measures[0] and measure.is_pickup:
+            # An upbeat is a short first bar of its own, as notation software writes one.
+            beats = measure.length * measure.beat_type / 4
+            if 0 < beats < measure.beats and beats.denominator == 1:
+                shown = (int(beats), measure.beat_type)
+        if shown != signature:
+            signature = shown
+            events.append((at, 0, mido.MetaMessage("time_signature", numerator=shown[0],
+                                                   denominator=shown[1])))  # fmt: skip
+        if measure.key_fifths != key and measure.key_fifths in KEY_NAMES:
+            key = measure.key_fifths
+            events.append((at, 1, mido.MetaMessage("key_signature", key=KEY_NAMES[key])))
+    now = 0
+    for at, _, message in sorted(events, key=lambda e: (e[0], e[1])):
+        message.time = at - now
+        track.append(message)
+        now = at
     return track
 
 
