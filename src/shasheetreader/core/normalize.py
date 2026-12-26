@@ -48,19 +48,74 @@ class NormalizeReport:
     pickup_quarter_length: Fraction | None
 
 
+# The largest score read: a long choral work's MusicXML is a few MB, an opera's tens.
+MAX_MUSICXML_BYTES = 64 * 1024 * 1024
+
+
+class MusicXmlError(ValueError):
+    """A file that is not MusicXML this can read; `user_message` is safe to show on the site."""
+
+    def __init__(self, user_message: str):
+        super().__init__(user_message)
+        self.user_message = user_message
+
+
 def read_musicxml(path: Path) -> ET.Element:
-    """Open .musicxml or .mxl and return the score-partwise root."""
-    data = path.read_bytes() if path.suffix != ".mxl" else _mxl_body(path)
-    root = ET.fromstring(data)
+    """Open .musicxml, .xml or compressed .mxl and return the score-partwise root."""
+    return parse_musicxml(musicxml_bytes(path))
+
+
+def musicxml_bytes(path: Path) -> bytes:
+    """The score's MusicXML text, unpacked from a compressed .mxl."""
+    if path.suffix.lower() != ".mxl":
+        if path.stat().st_size > MAX_MUSICXML_BYTES:
+            raise MusicXmlError("This MusicXML file is too large to read.")
+        return path.read_bytes()
+    try:
+        with zipfile.ZipFile(path) as z:
+            name = _mxl_score(z)
+            if z.getinfo(name).file_size > MAX_MUSICXML_BYTES:
+                raise MusicXmlError("This MusicXML file is too large to read.")
+            return z.read(name)
+    except (zipfile.BadZipFile, KeyError, StopIteration) as exc:
+        raise MusicXmlError("This .mxl file is damaged or is not compressed MusicXML.") from exc
+
+
+def _mxl_score(z: zipfile.ZipFile) -> str:
+    """The score inside an .mxl: the rootfile its META-INF/container.xml names, else the first
+    file outside META-INF."""
+    try:
+        if z.getinfo("META-INF/container.xml").file_size > 1024 * 1024:
+            raise KeyError("an outsized container.xml")
+        container = ET.fromstring(z.read("META-INF/container.xml"))
+        for element in container.iter():
+            if element.tag.rsplit("}", 1)[-1] == "rootfile" and element.get("full-path"):
+                return element.get("full-path") or ""
+    except (KeyError, ET.ParseError):
+        pass
+    return next(n for n in z.namelist() if not n.startswith("META-INF") and not n.endswith("/"))
+
+
+def parse_musicxml(data: bytes) -> ET.Element:
+    """The score-partwise root of MusicXML text.
+
+    Uploads are untrusted: a document that declares its own entities is refused, since no
+    MusicXML needs them and they are how XML is made to expand without end.
+    """
+    if b"<!ENTITY" in data:
+        raise MusicXmlError("This file is not MusicXML that can be read.")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise MusicXmlError("This file is not MusicXML that can be read.") from exc
+    if root.tag == "score-timewise":
+        raise MusicXmlError(
+            "This MusicXML is written measure by measure (timewise). Please export it again "
+            "as ordinary MusicXML."
+        )
     if root.tag != "score-partwise":
-        raise ValueError(f"only score-partwise is supported here; got {root.tag}")
+        raise MusicXmlError("This file is XML, but not a MusicXML score.")
     return root
-
-
-def _mxl_body(path: Path) -> bytes:
-    with zipfile.ZipFile(path) as z:
-        name = next(n for n in z.namelist() if not n.startswith("META-INF"))
-        return z.read(name)
 
 
 def normalize(path: Path) -> tuple[Score, NormalizeReport]:

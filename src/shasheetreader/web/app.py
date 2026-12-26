@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from shasheetreader.core.midi import Channel, Mix, file_names, write_isolated, write_predominant
+from shasheetreader.core.normalize import MusicXmlError, musicxml_bytes, parse_musicxml
 from shasheetreader.omr.audiveris import AudiverisBackend, find_audiveris
 from shasheetreader.omr.base import InvalidPdfError, OmrBackend
 from shasheetreader.pipeline import Order, export_files
@@ -69,6 +70,24 @@ def check_video(path: Path, max_minutes: float) -> None:
             f"This video is {info.seconds / 60:.0f} minutes long; videos of up to "
             f"{max_minutes:g} minutes can be read."
         )
+
+
+MUSICXML_SUFFIXES = (".musicxml", ".xml", ".mxl")
+
+
+def is_musicxml(path: Path) -> bool:
+    return path.suffix.lower() in MUSICXML_SUFFIXES
+
+
+def check_musicxml(upload: Path, dest: Path) -> Path:
+    """Upload-time check of MusicXML: a score with music in it. Written to `dest` as plain
+    MusicXML, unpacked if it came compressed, for the pipeline and the page's engraver."""
+    data = musicxml_bytes(upload)
+    if parse_musicxml(data).find("part/measure") is None:
+        raise MusicXmlError("This MusicXML file has no music in it.")
+    dest.write_bytes(data)
+    upload.unlink()
+    return dest
 
 
 class UserReportIn(BaseModel):
@@ -137,6 +156,7 @@ def create_app(
             "stage": job.stage,
             "position": queue.position(job),
             "pages": {"done": job.pages_done, "total": job.pages_total},
+            "source": job.source,
             "video": video,
             "seconds_per_page": job.seconds_per_page(queue.clock()),
             "error": job.error,
@@ -174,11 +194,14 @@ def create_app(
             )
         name = Path(file.filename or "score.pdf").name[:200]
         job = queue.create(ip, name)
+        suffix, target = Path(name).suffix.lower(), job.pdf
         if is_video(Path(name)):
-            job.video = job.workdir / f"video{Path(name).suffix.lower()}"
+            job.video = target = job.workdir / f"video{suffix}"
+        elif is_musicxml(Path(name)):
+            target = job.workdir / f"upload{suffix}"
         try:
             size = 0
-            with (job.video or job.pdf).open("wb") as out:
+            with target.open("wb") as out:
                 while chunk := file.file.read(CHUNK):
                     size += len(chunk)
                     if limit and size > limit:
@@ -188,9 +211,11 @@ def create_app(
                     out.write(chunk)
             if job.video:
                 check_video(job.video, cfg.max_video_minutes)
+            elif target != job.pdf:
+                job.musicxml = check_musicxml(target, job.workdir / "score.musicxml")
             else:
                 job.pages_total = check_pdf(job.pdf)
-        except (InvalidPdfError, VideoError) as exc:
+        except (InvalidPdfError, VideoError, MusicXmlError) as exc:
             queue.discard(job)
             raise HTTPException(400, exc.user_message) from exc
         except BaseException:
@@ -223,7 +248,8 @@ def create_app(
     def score_musicxml(job_id: str) -> FileResponse:
         """The recognized score for Verovio to engrave (spec §9.2)."""
         job = finished(job_id)
-        return FileResponse(job.omr.musicxml, media_type="application/vnd.recordare.musicxml+xml")
+        score = job.omr.musicxml if job.omr else job.musicxml
+        return FileResponse(score, media_type="application/vnd.recordare.musicxml+xml")
 
     def options(job: Job, order: str, tempo: float | None, featured: int | None,
                 vol: str | None, pan: str | None) -> tuple[Order, float, Mix]:  # fmt: skip

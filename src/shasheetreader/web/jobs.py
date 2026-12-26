@@ -21,6 +21,7 @@ from enum import StrEnum
 from functools import partial
 from pathlib import Path
 
+from shasheetreader.core.normalize import MusicXmlError
 from shasheetreader.omr.base import (
     InvalidPdfError,
     OmrBackend,
@@ -104,6 +105,7 @@ class Job:
     video: Path | None = None  # the upload, when it is a video; its pages become `pdf`
     watched: tuple[float, float] | None = None  # (seconds, of seconds) of the video looked at
     sharpened: tuple[int, int] | None = None  # (pages, of pages) of the video's enlarged
+    musicxml: Path | None = None  # the upload, when it is MusicXML: read as written, no OMR
     error: str | None = None
     omr: OmrResult | None = None
     analysis: Analysis | None = None
@@ -121,6 +123,11 @@ class Job:
     def pdf(self) -> Path:
         return self.workdir / "score.pdf"
 
+    @property
+    def source(self) -> str:
+        """What was uploaded: "pdf", "video" or "musicxml"."""
+        return "musicxml" if self.musicxml else "video" if self.video else "pdf"
+
     def seconds_per_page(self, now: float) -> float | None:
         """How long a page has taken so far, once one is read: scans take several times as
         long as typeset PDFs, so the page's estimate goes by this score's own pace."""
@@ -135,6 +142,8 @@ class Job:
         loses every attachment, the PDF included.
         """
         files = {"score.pdf": self.pdf} if self.pdf.exists() else {}
+        if self.musicxml:
+            files["score.musicxml"] = self.musicxml
         omr_dir = self.workdir / "omr"
         musicxml = self.omr.musicxml if self.omr else next(omr_dir.glob("*.corrected.musicxml"),
                                                             None)  # fmt: skip
@@ -336,19 +345,20 @@ class JobQueue:
         A report is started before the job's final state is set, so a page that sees the job
         finish sees the report notice with it.
         """
-        job.state, job.stage, job.started = State.RUNNING, Stage.RENDERING, self.clock()
+        job.state, job.started = State.RUNNING, self.clock()
+        job.stage = Stage.ANALYZING if job.musicxml else Stage.RENDERING
         try:
-            found = self._find_pages(job) if job.video else None
-            progress = _JobProgress(job, self.clock)
-            job.omr = self.backend.recognize(job.pdf, job.workdir / "omr", progress)
-            if found:
-                found.annotate(job.omr)
+            score, timings = job.musicxml, {}
+            if not score:
+                found = self._find_pages(job) if job.video else None
+                progress = _JobProgress(job, self.clock)
+                job.omr = self.backend.recognize(job.pdf, job.workdir / "omr", progress)
+                if found:
+                    found.annotate(job.omr)
+                score, timings = job.omr.musicxml, {"omr": job.omr.seconds}
             job.stage = Stage.ANALYZING
             analysis = analyze(
-                job.omr.musicxml,
-                job.omr,
-                {"omr": job.omr.seconds},
-                fallback_title=title_from_filename(job.filename),
+                score, job.omr, timings, fallback_title=title_from_filename(job.filename)
             )
             job.analysis = analysis
             if not analysis.score.voices:
@@ -363,7 +373,7 @@ class JobQueue:
             job.state = State.DONE
         except OmrCancelledError:
             job.state = State.CANCELLED
-        except (InvalidPdfError, VideoError) as exc:  # the user's file: nothing to report
+        except (InvalidPdfError, VideoError, MusicXmlError) as exc:  # the user's file: no report
             self._fail(job, exc.user_message)
         except NoVoicesError:
             self._report(job, lambda: report_for_analysis(job.analysis))

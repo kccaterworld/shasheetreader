@@ -19,7 +19,11 @@
     { ...PDF_STAGES[0], name: 'Opening the pages' },
     ...PDF_STAGES.slice(1),
   ];
-  const STAGES = $derived(status.video ? VIDEO_STAGES : PDF_STAGES);
+  // MusicXML needs no reading: its notes go straight to the voices.
+  const XML_STAGES = PDF_STAGES.slice(2);
+  const STAGES = $derived(
+    status.source === 'musicxml' ? XML_STAGES : status.source === 'video' || status.video ? VIDEO_STAGES : PDF_STAGES,
+  );
 
   const current = $derived(status.state === 'queued' ? -1 : STAGES.findIndex((s) => s.key === status.stage));
   const watched = $derived(status.video?.total ? status.video.watched / status.video.total : 0);

@@ -286,6 +286,62 @@ def test_a_video_without_music_fails_plainly_and_is_not_reported(make, tmp_path)
     assert status["report"] is None and http.posts == []
 
 
+def upload_musicxml(client, data: bytes, name="Test Hymn.musicxml"):
+    return client.post("/api/jobs", files={"file": (name, data, "application/xml")})
+
+
+def test_musicxml_is_played_as_written_without_the_engine(make):
+    backend = FakeBackend(fail=OmrTimeoutError("the engine must not run"))
+    client, http = make(backend)
+    created = upload_musicxml(client, SCORE.encode())
+    assert created.status_code == 201 and created.json()["source"] == "musicxml"
+    status = wait(client, created.json()["id"])
+    assert status["state"] == "done" and status["pages"]["total"] is None
+    assert not backend.started.is_set() and http.posts == []
+    assert client.get(f"/api/jobs/{status['id']}/score.musicxml").text == SCORE
+    player = client.get(f"/api/jobs/{status['id']}/player").json()
+    assert player["title"] == "Test Hymn" and player["voices"]
+
+
+def test_compressed_musicxml_is_unpacked_for_the_player(make):
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as z:
+        z.writestr("META-INF/container.xml", '<container><rootfiles>'
+                   '<rootfile full-path="hymn/score.xml"/></rootfiles></container>')  # fmt: skip
+        z.writestr("cover.png", b"not the score")
+        z.writestr("hymn/score.xml", SCORE)
+    client, _ = make()
+    status = wait(client, upload_musicxml(client, packed.getvalue(), "hymn.mxl").json()["id"])
+    assert status["state"] == "done"
+    assert client.get(f"/api/jobs/{status['id']}/score.musicxml").text == SCORE
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (b"<html><body>hello</body></html>", "This file is XML, but not a MusicXML score."),
+        (b"not xml at all", "This file is not MusicXML that can be read."),
+        (
+            b'<!DOCTYPE s [<!ENTITY a "aaaa">]><score-partwise>&a;</score-partwise>',
+            "This file is not MusicXML that can be read.",
+        ),
+        (
+            b"<score-timewise/>",
+            "This MusicXML is written measure by measure (timewise). "
+            "Please export it again as ordinary MusicXML.",
+        ),
+        (
+            b"<score-partwise><part-list/></score-partwise>",
+            "This MusicXML file has no music in it.",
+        ),
+    ],
+)
+def test_musicxml_that_cannot_be_read_is_refused_at_upload(make, data, message):
+    client, _ = make()
+    refused = upload_musicxml(client, data, name="notes.xml")
+    assert refused.status_code == 400 and refused.json()["detail"] == message
+
+
 def test_queue_runs_one_job_at_a_time_and_shows_position(make):
     backend = FakeBackend(hold=True)
     client, _ = make(backend)

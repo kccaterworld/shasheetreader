@@ -3,6 +3,7 @@
 export type JobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 export type Stage = 'finding_pages' | 'rendering' | 'recognizing' | 'analyzing' | 'exporting';
 export type Order = 'performed' | 'written';
+export type Source = 'pdf' | 'video' | 'musicxml'; // what was uploaded
 
 export interface JobStatus {
   id: string;
@@ -10,6 +11,7 @@ export interface JobStatus {
   state: JobState;
   stage: Stage | null;
   position: number; // 1 = next to run; 0 = not waiting
+  source: Source;
   pages: { done: number; total: number | null };
   // Only for a video upload: seconds of it watched, then its pages sharpened for reading.
   video: { watched: number; total: number | null; sharpened: { done: number; total: number } | null } | null;
