@@ -1,0 +1,46 @@
+/* The score editor (components/ScoreEditBar.svelte, ScorePanel.svelte), in every theme. Loaded
+   after the themes, so `:root` lifts a rule over a theme's own where both set something. */
+
+.editbar { display: grid; gap: 10px; margin-bottom: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.4;
+  border: 1px solid var(--line); border-radius: var(--radius-in, 10px); background: var(--field, var(--surface-2)); }
+.edit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.edit-what { flex: 1 1 260px; color: var(--muted); }
+.edit-what strong { color: var(--text); font-weight: 600; }
+.edit-busy { margin-left: 8px; color: var(--accent); }
+.edit-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.edit-count { color: var(--muted); }
+.edit-fill { padding: 6px 10px; border-left: 3px solid var(--flag-line, var(--accent)); background: var(--flag-bg, transparent); }
+.edit-msg { padding: 6px 10px; font-size: 13px; border-left: 3px solid var(--danger, #d14343);
+  background: var(--danger-bg, rgba(209, 67, 67, .1)); color: var(--danger-text, inherit); }
+.score-panel > .edit-msg { margin-bottom: 10px; }
+
+/* The themes push the panel's button groups to the right; the tools sit in a row instead, and
+   wrap on a phone. */
+:root .score-panel .editbar .seg { margin-left: 0; flex-wrap: wrap; max-width: 100%; }
+.editbar .seg button { min-width: 30px; }
+/* Sharp, flat and natural from a music-friendly face: most UI fonts draw them tiny or not at all. */
+.editbar .seg button.acc { padding-block: 2px; font: 19px/1 "Noto Music", "Bravura Text", "Segoe UI Symbol", var(--lyric-font, serif); }
+.editbar .seg button:disabled, .editbar .btn:disabled, .editbar select:disabled, .editbar input:disabled {
+  opacity: .4; cursor: default; }
+:root .editbar .btn, :root .edit-toggle { padding: 7px 14px; font-size: 13px; }
+.edit-field { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.editbar select, .editbar input[type=number], .editbar input[type=text] { padding: 5px 8px; color: var(--text);
+  border: 1px solid var(--line); border-radius: min(var(--radius-in, 8px), 8px); background: var(--surface); }
+.editbar input[type=number] { width: 4.2em; }
+.edit-more summary { cursor: pointer; color: var(--muted); }
+.edit-more[open] { flex: 1 1 100%; }
+.edit-more .hint { margin-top: 6px; }
+.edit-parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+
+/* The selected note glows; the selected bar is outlined. Voices keep their colours otherwise. */
+.score.editing .measure { cursor: default; }
+.score [data-sel], .score [data-sel] * { color: var(--select, #0a7cff) !important; fill: var(--select, #0a7cff) !important; }
+.score [data-sel] { filter: drop-shadow(0 0 2.5px var(--select, #0a7cff)); }
+.sel-bands { position: absolute; inset: 0; pointer-events: none; }
+.sel-band { position: absolute; border-radius: 6px; outline: 1.5px solid var(--select, #0a7cff); outline-offset: -1.5px;
+  background: color-mix(in srgb, var(--select, #0a7cff) 6%, transparent); }
+
+/* Room for the tools above the score: on wide screens the panel stays on screen as a whole. */
+@media (min-width: 1000px) {
+  :root .score-panel.editing .score { max-height: calc(100vh - 360px); min-height: 320px; }
+}

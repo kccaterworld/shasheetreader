@@ -21,7 +21,13 @@
 
   let { jobId, status, onleave }: { jobId: string; status: JobStatus; onleave: () => void } = $props();
 
-  let player = $state<Player | null>(null);
+  // The player as last read or saved; while corrections are unsaved, playback plays them.
+  let saved = $state.raw<Player | null>(null);
+  let retuned = $state.raw<Map<number, number | null>>(new Map());
+  let unsaved = $state(0);
+  let saves = $state(0);
+  // svelte-ignore state_referenced_locally (a saved correction clears it: the old link keeps the old score)
+  let link = $state(status.link);
   let xml = $state('');
   let error = $state('');
 
@@ -47,6 +53,7 @@
   let engine = $state.raw<Engine | null>(null); // reactive, so effects wait for it
   let shown: Timeline | null = null;
 
+  const player = $derived(saved && retuned.size ? retune(saved, retuned) : saved);
   const timeline = $derived(player ? buildTimeline(player, order) : null);
   const total = $derived(timeline ? timeline.total : 0);
   const counting = $derived(player ? countIn(player) : { beats: 4, beat: 1 });
@@ -72,7 +79,7 @@
         engine.onEnd = () => (playing = false);
         xml = text;
         loop = { first: 0, last: Math.max(0, p.measures.length - 1), on: false };
-        player = p;
+        saved = p;
       } catch (e) {
         error = e instanceof api.ApiError ? e.message : 'The player could not be loaded.';
       }
@@ -155,6 +162,51 @@
     channels = channels.map((c, k) => ({ ...fresh[k], mute: c.mute, solo: c.solo }));
   }
 
+  function retune(p: Player, pitches: Map<number, number | null>): Player {
+    const notes = p.notes.map((n, i) => {
+      const pitch = pitches.get(i);
+      if (pitch === undefined) return n;
+      return pitch === null ? { ...n, sound: 0 } : { ...n, pitch };
+    });
+    return { ...p, notes };
+  }
+
+  function edited(pitches: Map<number, number | null>, preview: number | null, count: number) {
+    retuned = pitches;
+    unsaved = count;
+    if (preview !== null && engine && !engine.playing) engine.preview(preview, 0.6);
+  }
+
+  async function saveScore(text: string): Promise<Player> {
+    const p = await api.saveScore(jobId, text);
+    const before = saved;
+    saved = p;
+    retuned = new Map();
+    unsaved = 0;
+    link = null; // a new link carries the corrected score
+    saves++;
+    marks = new Map(); // they were for the notes as they were
+    const last = Math.max(0, p.measures.length - 1);
+    loop = { ...loop, first: Math.min(loop.first, last), last: Math.min(loop.last, last) };
+    if (!before || p.voices.length !== before.voices.length) {
+      // Other voices: a mixer and an engine of their own.
+      engine?.close();
+      playing = false;
+      featured = Math.min(featured, p.voices.length - 1);
+      channels = defaultMix(p.voices.length, featured);
+      shown = null;
+      const fresh = new Engine(p.voices.length);
+      fresh.onEnd = () => (playing = false);
+      engine = fresh;
+    }
+    return p;
+  }
+
+  function leave() {
+    if (unsaved && !confirm('Leave this score without saving your corrections?')) return;
+    onleave();
+  }
+
   const voiceColour = (i: number) => `var(--v${(i % 8) + 1})`;
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 </script>
@@ -194,13 +246,13 @@
         <ThemePicker />
         {#if status.sharing}<button class="btn ghost" onclick={() => (shareOpen = true)}>Share</button>{/if}
         <button class="btn ghost" onclick={() => (reportOpen = true)}>Report a problem</button>
-        <button class="btn ghost" onclick={onleave}>New score</button>
+        <button class="btn ghost" onclick={leave}>New score</button>
         <a class="btn primary" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>Download all</a>
       </div>
     </header>
 
     <ScorePanel
-      {player}
+      player={saved!}
       {xml}
       {timeline}
       {position}
@@ -215,6 +267,8 @@
       bind:order
       bind:colour
       onseek={seek}
+      onedit={edited}
+      onsave={saveScore}
     />
 
     <aside class="mixer" aria-label="Voices">
@@ -322,9 +376,15 @@
             </li>
           {/each}
         </ul>
+        {#if unsaved}
+          <p class="notice" role="note">Downloads and links hold the score as last saved. Save your corrections to include them.</p>
+        {/if}
         <p class="fine">
           Files follow the player: {order === 'performed' ? 'repeats played out' : 'as written'}, {bpm} BPM, and
-          practice mixes use the mixer.
+          practice mixes use the mixer. The score itself:
+          <a href={`/api/jobs/${jobId}/score.musicxml`} download={`${(player.title || player.filename).replace(/\.[a-z0-9]+$/i, '')}.musicxml`}
+            >MusicXML</a
+          >.
         </p>
       </section>
     </div>
@@ -375,7 +435,9 @@
   </div>
 
   {#if status.sharing}
-    <ShareDialog {jobId} link={status.link} title={player.title || player.filename} bind:open={shareOpen} />
+    {#key saves}
+      <ShareDialog {jobId} {link} title={player.title || player.filename} bind:open={shareOpen} />
+    {/key}
   {/if}
   <ReportDialog
     {jobId}

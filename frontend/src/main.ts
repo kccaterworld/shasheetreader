@@ -28,6 +28,7 @@ import './themes/studio.css';
 import './themes/nocturne.css';
 import './themes/folio.css';
 import './themes/chorus.css';
+import './edit.css';
 import App from './App.svelte';
 
 export default mount(App, { target: document.getElementById('app')! });

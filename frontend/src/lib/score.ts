@@ -41,11 +41,13 @@ const fraction = (f: [number, number] | number[]) => f[0] / f[1];
 
 export class ScoreView {
   private tk: Toolkit;
-  private player: Player;
+  player: Player;
   /** Verovio note id -> our voice index; filled after the first render. */
   noteVoice = new Map<string, number>();
   /** Our note (index into Player.notes) -> its Verovio note id. */
   noteId = new Map<number, string>();
+  /** Verovio note id -> every note of ours it is (a line split in two sings one note twice). */
+  notesOf = new Map<string, number[]>();
   /** Pitch-check marks by our note index, painted on every render. */
   marks = new Map<number, string>();
   matched = 0;
@@ -75,6 +77,47 @@ export class ScoreView {
     });
     this.width = 0;
     return this.tk.loadData(xml);
+  }
+
+  /** Take an edited score: loading lays it out at the width last drawn, so the next render
+   * only draws. Ids, and so the voices found for each note, carry over. */
+  reload(xml: string): boolean {
+    return this.tk.loadData(xml);
+  }
+
+  /** Match against a player read again from a saved score; `reload` it before drawing. */
+  reset(player: Player) {
+    this.player = player;
+    this.noteVoice.clear();
+    this.noteId.clear();
+    this.notesOf.clear();
+    this.matched = this.unmatched = 0;
+  }
+
+  /** Notes moved to another line, shown without laying the score out again. Returns the
+   * pages to draw again (renderPage). */
+  move(moved: { id: string; pname: string; oct: number }[]): number[] {
+    const pages = new Set<number>();
+    for (const m of moved) {
+      this.tk.edit({ action: 'set', param: { elementId: m.id, attribute: 'pname', value: m.pname } });
+      this.tk.edit({ action: 'set', param: { elementId: m.id, attribute: 'oct', value: String(m.oct) } });
+      const page = this.tk.getPageWithElement(m.id);
+      if (page > 0) pages.add(page);
+    }
+    // The page drawn last keeps its note positions until told (under a millisecond); others
+    // place their notes again when drawn.
+    if (pages.size) this.tk.redoPagePitchPosLayout();
+    return [...pages];
+  }
+
+  /** Lay out again what `move` changed in place, for tidy stems and ledger lines; the next
+   * render draws it. A third of `reload`'s time: nothing is read again. */
+  relayout() {
+    this.tk.redoLayout();
+  }
+
+  renderPage(page: number): string {
+    return this.tk.renderToSVG(page, false);
   }
 
   /** Engrave for a container `width` px wide; returns the SVG of every page. */
@@ -112,6 +155,7 @@ export class ScoreView {
     }
 
     const taken = new Map<string, number>(); // unison keys: hand voices out in layer order
+    const drawn = new Map<string, string[]>(); // key -> Verovio notes with it, in order
     root.querySelectorAll<SVGGElement>('g.measure').forEach((measureEl, index) => {
       const start = measureStarts.get(measureEl.id);
       measureEl.querySelectorAll<SVGGElement>('g.staff').forEach((staffEl) => {
@@ -138,10 +182,19 @@ export class ScoreView {
           const ourNote = ids[Math.min(k, ids.length - 1)];
           this.noteVoice.set(noteEl.id, notes[ourNote].voice);
           if (!this.noteId.has(ourNote)) this.noteId.set(ourNote, noteEl.id);
+          drawn.set(key, [...(drawn.get(key) ?? []), noteEl.id]);
           this.matched++;
         });
       });
     });
+    // One drawn note each, in order; any of ours left over sound the last drawn one.
+    for (const [key, drawnIds] of drawn) {
+      const ids = ours.get(key)!;
+      ids.forEach((ourNote, k) => {
+        const id = drawnIds[Math.min(k, drawnIds.length - 1)];
+        this.notesOf.set(id, [...(this.notesOf.get(id) ?? []), ourNote]);
+      });
+    }
   }
 
   /** Tag layers, chords and notes with data-v so CSS can colour and dim them. */

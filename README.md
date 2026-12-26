@@ -105,7 +105,8 @@ FastAPI, uvicorn and python-multipart (for uploads) are the only dependencies th
 | `POST /api/jobs` | upload a PDF (form field `file`); refused at once if it is not a readable PDF |
 | `GET /api/jobs/{id}` | state, stage, queue position, pages read, error, report notice |
 | `GET /api/jobs/{id}/player` | the player's data: voices, measures, performed order, notes, warnings |
-| `GET /api/jobs/{id}/score.musicxml` | the recognized score, for Verovio |
+| `GET /api/jobs/{id}/score.musicxml` | the recognized score (as corrected, once saved), for Verovio |
+| `PUT /api/jobs/{id}/score.musicxml` | keep a score corrected in the editor: read again, and returns the new player data |
 | `GET /api/jobs/{id}/midi/{voice}/{isolated\|predominant}` | one file, written on request |
 | `GET /api/jobs/{id}/all.zip` | every file |
 | `POST /api/jobs/{id}/report` | Report error: `{note, measure, voice}`, sent with the PDF |
@@ -133,6 +134,7 @@ other voice keeps the level the user set. Each voice has its own MIDI channel.
 | `OMR_SECONDS_PER_PAGE` | 120 | a long PDF's limit instead, per page, where that is longer (118 pages: about 4 hours) |
 | `FORWARDED_HOPS` | 0 | trusted proxies; the client address is the Nth from the right of `X-Forwarded-For` |
 | `USER_REPORTS_PER_JOB` | 3 | Report error presses per score |
+| `EDITS_PER_HOUR` | 120 | corrected scores saved from the editor, per client address |
 | `AUDIVERIS_HEAP_MB` / `AUDIVERIS_BATCH_PAGES` | 1536 / 20 | engine memory and long-PDF batches |
 
 A crash, an engine failure, or a reportable warning sends a report in the background with the
@@ -152,7 +154,7 @@ cd frontend && npm install
 npm run build        # -> frontend/dist; serve it with SHASHEETREADER_STATIC=frontend/dist
 npm run dev          # hot reload on :5173, /api proxied to shasheetreader-web on :8000
 npm run check        # svelte-check + tsc
-npm test             # timeline unit tests (Node's own test runner)
+npm test             # unit tests: timeline, pitch check, score editor (Node's own test runner)
 ```
 
 How the player works: Verovio engraves the recognized MusicXML, and each engraved note is matched
@@ -162,6 +164,20 @@ belong to one voice is coloured whole (stems, beams, rests); divisi chords are c
 note. Playback schedules a soft synthesized piano ahead of the Web Audio clock, one channel per
 voice with its own gain, pan and level meter; performed order is expanded measure by measure from
 the server's plan, the same way the MIDI export does.
+
+**Correcting the score.** "Edit score" fixes what recognition got wrong: notes up or down, sharps,
+flats and naturals, note letters, lengths (whole to 16th, dotted), deleting notes or adding them
+to a rest or a chord, and from any bar the key or time signature; part names too, which decide
+who sings each part. `lib/edit.ts` edits the MusicXML itself as a DOM, with undo and redo, and
+keeps the bar consistent as it goes: accidentals carry through the bar and keys as they would on
+the page, a shorter note leaves rests, a longer one takes them, and tied notes move together.
+A moved note is redrawn in place at once (Verovio's own edit); other changes draw the score
+again from the MusicXML. Playback follows moved and deleted notes straight away. Saving sends
+the whole score (`PUT score.musicxml`); the server reads it again in under a second for most
+scores, and from then on every track, download, report and new shared link carries the
+correction (an earlier link keeps the score it was made from). Keys: arrows move and step
+through notes, A–G set the letter (Shift adds it to the chord), 3–7 the length, `.` a dot,
+`+ - =` accidentals, Delete, Ctrl+Z.
 
 ### Deployment
 
@@ -224,8 +240,8 @@ PDF's opening tempo mark is read from its text when the engine exports none (`ev
 
 With a Supabase project set up, the player has a **Share** button. It makes a link
 (`/#/s/<id>`) that anyone can open to hear, practise and download the score, with no upload and
-no wait: the server keeps the score's MusicXML and reads it again in seconds. Only the score is
-kept, compressed, with its title and the notes the sharer's player showed; never the PDF, video
+no wait: the server keeps the score's MusicXML (with any corrections saved in the editor) and
+reads it again in seconds. Only the score is kept, compressed, with its title and the notes the sharer's player showed; never the PDF, video
 or file it was made from. A link's 16-character id is unguessable and nothing lists them.
 Whoever makes a link gets a token, kept in their browser, that takes it down again. A link
 nobody opens for `SHARE_DAYS` is removed, and a problem report from a shared score names its link.

@@ -62,6 +62,15 @@ export async function musicxml(id: string): Promise<string> {
   return response.text();
 }
 
+/** Keep the score as corrected in the editor: the server reads it again and every track,
+ * download and new link follows. Returns the player for the corrected score. */
+export const saveScore = (id: string, xml: string) =>
+  call<Player>(`/api/jobs/${id}/score.musicxml`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml' },
+    body: xml,
+  });
+
 export function report(id: string, note: string, measure: number | null, voice: string): Promise<ReportResult> {
   return call(`/api/jobs/${id}/report`, {
     method: 'POST',
