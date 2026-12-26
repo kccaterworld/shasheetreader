@@ -7,11 +7,15 @@ import logging
 import os
 
 import uvicorn
+from dotenv import load_dotenv
 
 from shasheetreader.web.app import create_app
 
 
 def main(argv: list[str] | None = None) -> None:
+    # A local .env, if there is one, for the settings below; the Space sets them as secrets.
+    # Loaded here, not on import, so tests never see the developer's real keys.
+    load_dotenv()
     ap = argparse.ArgumentParser(prog="shasheetreader-web", description=__doc__.splitlines()[0])
     ap.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))

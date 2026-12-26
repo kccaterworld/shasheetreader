@@ -175,7 +175,8 @@ and pushes; the Space then builds the image. Setup, once:
 2. In GitHub, add the repository variable `HF_SPACE` (`owner/name`) and the secret `HF_TOKEN` (a
    token that can write to the Space). Without `HF_SPACE` the deploy job is skipped.
 3. In the Space's settings, add the reporting secrets (`BREVO_API_KEY`, `REPORT_EMAIL_TO`,
-   `DISCORD_WEBHOOK_URL`) and any limit you want to change (see the table above).
+   `REPORT_EMAIL_FROM`, `REPORT_EMAIL_FROM_NAME`, `DISCORD_WEBHOOK_URL`) and any limit you want
+   to change (see the table above). The sender must be one Brevo has verified.
 
 A public Space shows its files, so the deployed source (`src/`, `frontend/`) is public even though
 this repository is private; nothing else is copied.
@@ -191,7 +192,8 @@ Space's logs after the first upload, and if the count is above one for every vis
 When recognition loses data or crashes, the server emails the developer a zip (PDF, MusicXML,
 logs, `report.json`) via Brevo and pings a Discord webhook with metadata only. Everything is
 configured by environment variable; with no key and no recipient, reporting stays off and reports
-are only logged.
+are only logged. Run locally, `shasheetreader-web` also reads them from a `.env` file in the
+repository (gitignored), one `NAME = value` a line.
 
 | variable | default | meaning |
 | --- | --- | --- |
