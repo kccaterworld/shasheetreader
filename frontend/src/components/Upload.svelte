@@ -2,12 +2,14 @@
   import { ApiError, upload } from '../lib/api';
   import type { JobStatus, Source } from '../lib/types';
 
+  type Kind = Exclude<Source, 'shared'>; // what can be uploaded
+
   let { onstarted, message = '' }: { onstarted: (status: JobStatus) => void; message?: string } = $props();
 
   // What the user brings. A file of another kind dropped here is still read, as what it is.
   // The suffixes match the server's (web/app.py MUSICXML_SUFFIXES and MIDI_SUFFIXES, video/frames.py
   // VIDEO_SUFFIXES). Scans first, then files that already hold the notes.
-  const KINDS: { id: Source; name: string; what: string; drop: string; accept: string; pattern: RegExp }[] = [
+  const KINDS: { id: Kind; name: string; what: string; drop: string; accept: string; pattern: RegExp }[] = [
     {
       id: 'pdf',
       name: 'Scan a PDF',
@@ -42,7 +44,7 @@
     },
   ];
 
-  const FACTS: Record<Source, string[]> = {
+  const FACTS: Record<Kind, string[]> = {
     pdf: [
       'Typeset PDFs (Sibelius, MuseScore, Dorico, publishers) read best. Scanning? Use 400 DPI or more.',
       'Piano accompaniment is left out automatically; voices sharing a staff are separated.',
@@ -65,14 +67,14 @@
     ],
   };
 
-  let kind = $state<Source>('pdf');
+  let kind = $state<Kind>('pdf');
   const chosen = $derived(KINDS.find((k) => k.id === kind)!);
   let over = $state(false);
   let sending = $state(false);
   let sent = $state(0);
   let error = $state('');
 
-  function kindOf(file: File): Source | null {
+  function kindOf(file: File): Kind | null {
     if (file.type === 'application/pdf') return 'pdf';
     if (file.type === 'audio/midi' || file.type === 'audio/x-midi') return 'midi';
     return KINDS.find((k) => k.pattern.test(file.name))?.id ?? null;

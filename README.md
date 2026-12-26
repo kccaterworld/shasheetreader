@@ -91,9 +91,11 @@ Audiveris and its OCR languages go in `tools/` and `~/.config/AudiverisLtd/` (se
 
 `shasheetreader-web` serves the API under `/api` (interactive docs at `/api/docs`) and, when
 `SHASHEETREADER_STATIC` points at a built frontend, the site at `/`. It must run as **one
-process**: the job queue lives in memory. One worker reads one score at a time; Audiveris's
-per-page log lines drive the progress bar. Nothing is kept: a job's folder (PDF, engine output,
-MIDI) is deleted when its page stops asking about it, and leftovers are cleared at start.
+process**: the job queue lives in memory. One worker reads one scan (PDF or video) at a time;
+Audiveris's per-page log lines drive the progress bar. A second worker takes scores that need no
+engine (MusicXML, MIDI, shared links), which take seconds, so they never wait behind a scan.
+Nothing is kept: a job's folder (PDF, engine output, MIDI) is deleted when its page stops asking
+about it, and leftovers are cleared at start. Only a [shared link](#shared-links) keeps a score.
 
 FastAPI, uvicorn and python-multipart (for uploads) are the only dependencies the server adds.
 
@@ -107,6 +109,9 @@ FastAPI, uvicorn and python-multipart (for uploads) are the only dependencies th
 | `GET /api/jobs/{id}/all.zip` | every file |
 | `POST /api/jobs/{id}/report` | Report error: `{note, measure, voice}`, sent with the PDF |
 | `POST /api/jobs/{id}/close`, `DELETE /api/jobs/{id}` | the page is leaving / delete now |
+| `POST /api/jobs/{id}/share` | a shared link to the score: `{id, token, days}` |
+| `POST /api/shared/{link}` | open a shared link: a new job, read from its MusicXML |
+| `DELETE /api/shared/{link}` | take a link down: `{token}` |
 
 Downloads follow the player: `order=performed|written`, `tempo=<BPM>`, and the mixer as
 `featured=<voice index>&vol=1,0.55,…&pan=0,-0.5,…` (one value per voice; volume 1 is the featured
@@ -175,8 +180,10 @@ and pushes; the Space then builds the image. Setup, once:
 2. In GitHub, add the repository variable `HF_SPACE` (`owner/name`) and the secret `HF_TOKEN` (a
    token that can write to the Space). Without `HF_SPACE` the deploy job is skipped.
 3. In the Space's settings, add the reporting secrets (`BREVO_API_KEY`, `REPORT_EMAIL_TO`,
-   `REPORT_EMAIL_FROM`, `REPORT_EMAIL_FROM_NAME`, `DISCORD_WEBHOOK_URL`) and any limit you want
-   to change (see the table above). The sender must be one Brevo has verified.
+   `REPORT_EMAIL_FROM`, `REPORT_EMAIL_FROM_NAME`, `DISCORD_WEBHOOK_URL`), the shared-link
+   secrets if wanted (`SUPABASE_URL`, `SUPABASE_SECRET_KEY`; see [Shared links](#shared-links)),
+   and any limit you want to change (see the table above). The sender must be one Brevo has
+   verified.
 
 A public Space shows its files, so the deployed source (`src/`, `frontend/`) is public even though
 this repository is private; nothing else is copied.
@@ -209,6 +216,39 @@ What triggers a report is deliberately narrow: notes discarded from an overfull 
 part collation, a missing clef, a repaired time signature, an engine export error, or a crash —
 plus anything a user reports. Padded measures only warn; see spec §11.2 for the measurements
 behind that.
+
+### Shared links
+
+With a Supabase project set up, the player has a **Share** button. It makes a link
+(`/#/s/<id>`) that anyone can open to hear, practise and download the score, with no upload and
+no wait: the server keeps the score's MusicXML and reads it again in seconds. Only the score is
+kept, compressed, with its title and the notes the sharer's player showed; never the PDF, video
+or file it was made from. A link's 16-character id is unguessable and nothing lists them.
+Whoever makes a link gets a token, kept in their browser, that takes it down again. A link
+nobody opens for `SHARE_DAYS` is removed, and a problem report from a shared score names its link.
+
+Setup, once:
+
+1. Create a project at [supabase.com](https://supabase.com) (the free plan is enough).
+2. In its SQL editor, run `deploy/supabase.sql`: one table and one private Storage bucket.
+3. Under Project Settings → API Keys, create a **secret** key (`sb_secret_…`), and note the
+   project URL (`https://<ref>.supabase.co`).
+4. Add `SUPABASE_URL` and `SUPABASE_SECRET_KEY` as Space secrets (or to `.env` locally). At start
+   the log says `shared links: ready`, or what is wrong.
+
+The secret key stays on the server; Supabase refuses one from a browser anyway. On the free plan a
+project with no requests for a week is paused: links then say sharing is not working until the
+project is restored in Supabase's dashboard. To take a link down yourself (a copyright complaint,
+say), set its `opened_at` to a past date in the table editor: the link stops at once, and its row
+and file go with the next clear-out of old links (at start, and at most hourly while links are
+made or opened).
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | – | the project. Sharing is off without both. |
+| `SHARE_DAYS` | 180 | a link nobody opens for this long is removed |
+| `SHARES_PER_HOUR` | 10 | links made, per client address |
+| `LINK_OPENS_PER_HOUR` | 120 | links opened, per client address (a choir may share one address) |
 
 ### Diagnostics CLI
 

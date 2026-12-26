@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -44,6 +44,13 @@ class WebConfig:
     forwarded_hops: int = 0
     user_reports_per_job: int = 3
     static_dir: Path | None = None  # the built frontend, served at /
+    # Shared links (web/shares.py), on when both are set: the operator's Supabase project.
+    supabase_url: str = ""
+    supabase_secret_key: str = field(default="", repr=False)
+    share_days: float = 180  # a link nobody opens for this long is removed
+    shares_per_hour: int = 10  # links made, per client IP
+    # Links opened, per client IP: a whole choir may open one link from one church's wifi.
+    link_opens_per_hour: int = 120
 
     @classmethod
     def from_env(cls) -> WebConfig:
@@ -60,4 +67,13 @@ class WebConfig:
             forwarded_hops=int(_number("FORWARDED_HOPS", cls.forwarded_hops)),
             user_reports_per_job=int(_number("USER_REPORTS_PER_JOB", cls.user_reports_per_job)),
             static_dir=Path(static) if static else None,
+            supabase_url=os.environ.get("SUPABASE_URL", "").strip(),
+            supabase_secret_key=os.environ.get("SUPABASE_SECRET_KEY", "").strip(),
+            share_days=_number("SHARE_DAYS", cls.share_days),
+            shares_per_hour=int(_number("SHARES_PER_HOUR", cls.shares_per_hour)),
+            link_opens_per_hour=int(_number("LINK_OPENS_PER_HOUR", cls.link_opens_per_hour)),
         )
+
+    @property
+    def sharing(self) -> bool:
+        return bool(self.supabase_url and self.supabase_secret_key)

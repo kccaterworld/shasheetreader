@@ -136,13 +136,14 @@ def _pdf_bytes(pages: int = 2) -> bytes:
 
 @pytest.fixture
 def make(tmp_path):
-    """make(backend=..., **config) -> (client, http); the app runs its worker for real."""
+    """make(backend=..., shares=..., **config) -> (client, http); the app runs its worker for
+    real."""
     clients = []
 
-    def build(backend=None, reporting=REPORTING, **cfg):
+    def build(backend=None, reporting=REPORTING, shares=None, **cfg):
         http = FakeHttp()
         config = WebConfig(work_root=tmp_path / "work", **cfg)
-        app = create_app(config, backend or FakeBackend(), Reporter(reporting, http=http))
+        app = create_app(config, backend or FakeBackend(), Reporter(reporting, http=http), shares)
         client = TestClient(app)
         client.__enter__()
         clients.append(client)
@@ -301,6 +302,19 @@ def test_musicxml_is_played_as_written_without_the_engine(make):
     assert client.get(f"/api/jobs/{status['id']}/score.musicxml").text == SCORE
     player = client.get(f"/api/jobs/{status['id']}/player").json()
     assert player["title"] == "Test Hymn" and player["voices"]
+
+
+def test_musicxml_does_not_wait_behind_a_scan(make):
+    backend = FakeBackend(hold=True)
+    client, _ = make(backend)
+    scan = upload(client).json()["id"]
+    assert backend.started.wait(5)
+    score = upload_musicxml(client, SCORE.encode()).json()
+    assert score["position"] in (0, 1)  # first in its own lane, not behind the scan
+    assert wait(client, score["id"])["state"] == "done"
+    assert client.get(f"/api/jobs/{scan}").json()["state"] == "running"
+    backend.release.set()
+    assert wait(client, scan)["state"] == "done"
 
 
 def test_compressed_musicxml_is_unpacked_for_the_player(make):

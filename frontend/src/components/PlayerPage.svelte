@@ -15,6 +15,7 @@
   import Brand from './Brand.svelte';
   import ThemePicker from './ThemePicker.svelte';
   import ReportDialog from './ReportDialog.svelte';
+  import ShareDialog from './ShareDialog.svelte';
   import Practice from './Practice.svelte';
   import ScorePanel from './ScorePanel.svelte';
 
@@ -36,6 +37,7 @@
   let levels = $state<number[]>([]);
   let count = $state(0);
   let reportOpen = $state(false);
+  let shareOpen = $state(false);
   let focus = $state<{ measure: number; n: number } | null>(null);
   let goto = $state<{ measure: number; n: number } | null>(null);
   let loop = $state<Loop>({ first: 0, last: 0, on: false });
@@ -178,7 +180,7 @@
     <header class="topbar">
       <Brand />
       <div class="piece">
-        <p class="eyebrow">Rehearsal tracks</p>
+        <p class="eyebrow">{status.source === 'shared' ? 'Shared rehearsal tracks' : 'Rehearsal tracks'}</p>
         <h1>{player.title || player.filename}</h1>
         {#if player.composer}<p class="byline">{player.composer}</p>{/if}
       </div>
@@ -190,6 +192,7 @@
       </ul>
       <div class="actions">
         <ThemePicker />
+        {#if status.sharing}<button class="btn ghost" onclick={() => (shareOpen = true)}>Share</button>{/if}
         <button class="btn ghost" onclick={() => (reportOpen = true)}>Report a problem</button>
         <button class="btn ghost" onclick={onleave}>New score</button>
         <a class="btn primary" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>Download all</a>
@@ -371,6 +374,9 @@
     </footer>
   </div>
 
+  {#if status.sharing}
+    <ShareDialog {jobId} link={status.link} title={player.title || player.filename} bind:open={shareOpen} />
+  {/if}
   <ReportDialog
     {jobId}
     bind:open={reportOpen}

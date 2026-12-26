@@ -3,18 +3,42 @@
   import ThemePicker from './components/ThemePicker.svelte';
   import JobView from './components/JobView.svelte';
   import Upload from './components/Upload.svelte';
+  import { ApiError, openShared } from './lib/api';
   import type { JobStatus } from './lib/types';
 
-  // The job lives in the address (#/score/<id>), so a reload finds it again while it lasts.
+  // The job lives in the address (#/score/<id>), so a reload finds it again while it lasts. A
+  // shared link (#/s/<id>) opens as a job of its own, whose address then takes its place.
   const read = () => /^#\/score\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
+  const readLink = () => /^#\/s\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
   let jobId = $state<string | null>(read());
+  let link = $state<string | null>(readLink());
   let initial = $state<JobStatus | null>(null);
   let message = $state('');
 
   $effect(() => {
-    const sync = () => (jobId = read());
+    const sync = () => {
+      jobId = read();
+      link = readLink();
+    };
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
+  });
+
+  $effect(() => {
+    if (!link) return;
+    const opening = link;
+    openShared(opening).then(
+      (status) => {
+        if (link !== opening) return;
+        initial = status;
+        location.replace(`${location.pathname}${location.search}#/score/${status.id}`);
+      },
+      (e) => {
+        if (link !== opening) return;
+        link = null;
+        leave(e instanceof ApiError ? e.message : 'This link could not be opened.');
+      },
+    );
   });
 
   function started(status: JobStatus) {
@@ -31,7 +55,14 @@
   }
 </script>
 
-{#if jobId}
+{#if link && !jobId}
+  <div class="page">
+    <header class="topbar"><Brand /><ThemePicker /></header>
+    <div class="stage-wrap">
+      <div class="loading"><span class="bar indeterminate" style="width:200px"><i></i></span>Opening the shared score…</div>
+    </div>
+  </div>
+{:else if jobId}
   {#key jobId}
     <JobView {jobId} initial={initial?.id === jobId ? initial : null} onleave={leave} />
   {/key}
@@ -40,7 +71,7 @@
     <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap"><Upload onstarted={started} {message} /></div>
     <p class="foot">
-      Free and automatic · no accounts · nothing kept after you leave<br />
+      Free and automatic · no accounts · nothing kept after you leave, unless you share a link<br />
       Scores are read with <a href="https://audiveris.github.io/audiveris/" rel="noopener">Audiveris</a> and drawn with
       <a href="https://www.verovio.org" rel="noopener">Verovio</a>
     </p>

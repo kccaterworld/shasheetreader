@@ -19,10 +19,11 @@
     { ...PDF_STAGES[0], name: 'Opening the pages' },
     ...PDF_STAGES.slice(1),
   ];
-  // MusicXML (and MIDI, written out as MusicXML) needs no reading: the notes go straight to the voices.
+  // MusicXML (and MIDI, written out as MusicXML, and a shared link's score) needs no reading:
+  // the notes go straight to the voices.
   const XML_STAGES = PDF_STAGES.slice(2);
   const STAGES = $derived(
-    status.source === 'musicxml' || status.source === 'midi'
+    status.source === 'musicxml' || status.source === 'midi' || status.source === 'shared'
       ? XML_STAGES
       : status.source === 'video' || status.video
         ? VIDEO_STAGES

@@ -1,7 +1,8 @@
-"""The HTTP API (spec §9): upload, queue and progress, the player's data, downloads, reports.
+"""The HTTP API (spec §9): upload, queue and progress, the player's data, downloads, reports,
+and shared links.
 
 Everything lives under /api; the built frontend, when present, is served at /. A job's id is
-the only key to it: there are no accounts (spec §9.1).
+the only key to it, as a link's id is to a shared score: there are no accounts (spec §9.1).
 
 Downloads are written on request, so they follow the player: order, tempo and mix come in the
 query string (spec §8.1 "the download uses the current mix").
@@ -12,12 +13,22 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
 import pymupdf
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,13 +40,14 @@ from shasheetreader.core.midi_import import MidiError, midi_to_musicxml
 from shasheetreader.core.normalize import MusicXmlError, musicxml_bytes, parse_musicxml
 from shasheetreader.omr.audiveris import AudiverisBackend, find_audiveris
 from shasheetreader.omr.base import InvalidPdfError, OmrBackend
-from shasheetreader.pipeline import Order, export_files
+from shasheetreader.pipeline import Order, export_files, title_from_filename
 from shasheetreader.reporting.report import UserNote
 from shasheetreader.reporting.service import PDF_NOTICE, Reporter, report_for_user
 from shasheetreader.video.frames import VideoError, is_video, probe
 from shasheetreader.web.config import WebConfig
 from shasheetreader.web.jobs import Job, JobQueue, ReportSender, State
 from shasheetreader.web.ratelimit import RateLimiter, client_ip
+from shasheetreader.web.shares import ShareError, Shares, SupabaseStore
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +118,13 @@ def check_midi(upload: Path, dest: Path) -> Path:
     return dest
 
 
+GONE_LINK = "This link has expired or was taken down."
+
+
+class TakeDownIn(BaseModel):
+    token: str = Field(..., min_length=1, max_length=100)
+
+
 class UserReportIn(BaseModel):
     note: str = Field("", max_length=2000)
     measure: int | None = Field(None, ge=0, le=1_000_000)
@@ -116,19 +135,26 @@ def create_app(
     cfg: WebConfig | None = None,
     backend: OmrBackend | None = None,
     reporter: Reporter | None = None,
+    shares: Shares | None = None,
 ) -> FastAPI:
     cfg = cfg or WebConfig.from_env()
+    if shares is None and cfg.sharing:
+        shares = Shares(SupabaseStore(cfg.supabase_url, cfg.supabase_secret_key), cfg.share_days)
     backend = backend or AudiverisBackend(
         timeout_s=cfg.omr_timeout_seconds, seconds_per_page=cfg.omr_seconds_per_page
     )
     reports = ReportSender(reporter)
     queue = JobQueue(cfg, backend, reports)
     uploads = RateLimiter(cfg.uploads_per_hour)
+    links_made = RateLimiter(cfg.shares_per_hour)
+    links_opened = RateLimiter(cfg.link_opens_per_hour)
     chain_lengths: set[int] = set()  # logged once each, to check FORWARDED_HOPS behind a proxy
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         queue.start()
+        if shares:  # say in the log at once whether the project is set up right
+            threading.Thread(target=check_shares, name="shares-check", daemon=True).start()
         try:
             yield
         finally:
@@ -140,6 +166,36 @@ def create_app(
     app.add_middleware(GZipMiddleware, minimum_size=2048)
     app.state.queue = queue
     app.state.cfg = cfg
+    app.state.shares = shares
+    app.state.reports = reports
+
+    def check_shares() -> None:
+        try:
+            shares.store.check()
+        except ShareError as exc:
+            log.error("shared links are set up but do not work: %s", exc)
+            return
+        log.info("shared links: ready")
+        shares.sweep(force=True)
+
+    def ip_of(request: Request) -> str:
+        return client_ip(request.client.host if request.client else None,
+                         request.headers.get("x-forwarded-for"), cfg.forwarded_hops)  # fmt: skip
+
+    def limited(limiter: RateLimiter, ip: str, what: str) -> None:
+        wait = limiter.check(ip)
+        if wait:
+            minutes = max(1, round(wait / 60))
+            raise HTTPException(
+                429,
+                f"That's a lot of {what} for one hour. Please try again in {minutes} minutes.",
+                headers={"Retry-After": str(int(wait))},
+            )
+
+    def sharing() -> Shares:
+        if shares is None:
+            raise HTTPException(404, "Shared links are not set up on this server.")
+        return shares
 
     def job_or_404(job_id: str) -> Job:
         job = queue.get(job_id)
@@ -177,6 +233,8 @@ def create_app(
             "seconds_per_page": job.seconds_per_page(queue.clock()),
             "error": job.error,
             "report": report,
+            "sharing": shares is not None,
+            "link": job.link,
         }
 
     @app.get("/api/health")
@@ -200,14 +258,7 @@ def create_app(
         declared = int(request.headers.get("content-length") or 0)
         if limit and declared > limit + CHUNK:  # the form's own bytes ride along
             raise HTTPException(413, f"This file is larger than {cfg.max_upload_mb:g} MB.")
-        wait = uploads.check(ip)
-        if wait:
-            minutes = max(1, round(wait / 60))
-            raise HTTPException(
-                429,
-                f"That's a lot of scores for one hour. Please try again in {minutes} minutes.",
-                headers={"Retry-After": str(int(wait))},
-            )
+        limited(uploads, ip, "scores")
         name = Path(file.filename or "score.pdf").name[:200]
         job = queue.create(ip, name)
         suffix, target = Path(name).suffix.lower(), job.pdf
@@ -352,13 +403,75 @@ def create_app(
         if job.user_reports >= cfg.user_reports_per_job:
             raise HTTPException(429, "Thanks — we already have your reports for this score.")
         job.user_reports += 1
-        note = UserNote(note=body.note.strip(), measure=body.measure, voice=body.voice.strip())
+        text = body.note.strip()
+        if job.shared:  # so a score shared without the right to can be taken down
+            text = f"{text}\n\n(Opened from shared link {job.shared.id}.)".strip()
+        note = UserNote(note=text, measure=body.measure, voice=body.voice.strip())
         outcome = reports.send_now(report_for_user(note, job.omr), job.report_files())
         return {
             "sent": outcome.sent,
             "notice": PDF_NOTICE if outcome.emailed else None,
             "report_id": outcome.report_id if outcome.sent else None,
         }
+
+    @app.post("/api/jobs/{job_id}/share")
+    def share(job_id: str, request: Request, background: BackgroundTasks) -> dict:
+        """A link to this score that anyone can open, and the token that takes it down."""
+        store = sharing()
+        job = finished(job_id)
+        if job.link:  # made already, or opened from one: the same link again
+            return {"id": job.link, "token": None, "days": cfg.share_days}
+        limited(links_made, ip_of(request), "shared links")
+        score = job.omr.musicxml if job.omr else job.musicxml
+        title = job.payload.get("title") or title_from_filename(job.filename)
+        try:
+            link, token = store.make(title, job.filename, job.source, job.payload["warnings"],
+                                     score.read_bytes())  # fmt: skip
+        except ShareError as exc:
+            log.warning("could not share job %s: %s", job.id, exc)
+            raise HTTPException(503, exc.user_message) from exc
+        job.link = link
+        background.add_task(store.sweep)
+        return {"id": link, "token": token, "days": cfg.share_days}
+
+    @app.post("/api/shared/{share_id}", status_code=201)
+    def open_link(share_id: str, request: Request, background: BackgroundTasks) -> dict:
+        """Open a shared score: it is read again as MusicXML, in seconds, as a job of its own."""
+        store = sharing()
+        ip = ip_of(request)
+        limited(links_opened, ip, "shared scores")
+        try:
+            found = store.open(share_id)
+        except ShareError as exc:
+            log.warning("could not open shared link %s: %s", share_id, exc)
+            raise HTTPException(503, exc.user_message) from exc
+        if found is None:
+            raise HTTPException(404, GONE_LINK)
+        shared, musicxml = found
+        job = queue.create(ip, shared.filename)
+        job.musicxml = job.workdir / "score.musicxml"
+        job.musicxml.write_bytes(musicxml)
+        job.shared, job.link = shared, shared.id
+        queue.submit(job)
+        background.add_task(store.sweep)
+        return status(job)
+
+    @app.delete("/api/shared/{share_id}", status_code=204)
+    def take_down(share_id: str, body: TakeDownIn) -> Response:
+        """Stop sharing: only with the token given when the link was made."""
+        store = sharing()
+        try:
+            removed = store.take_down(share_id, body.token)
+        except ShareError as exc:
+            log.warning("could not take down shared link %s: %s", share_id, exc)
+            raise HTTPException(503, exc.user_message) from exc
+        if removed is None:
+            raise HTTPException(404, GONE_LINK)
+        if not removed:
+            raise HTTPException(403, "This link was made in another browser.")
+        for job in queue.with_link(share_id):
+            job.link = None
+        return Response(status_code=204)
 
     if cfg.static_dir and cfg.static_dir.is_dir():
         app.mount("/", StaticFiles(directory=cfg.static_dir, html=True), name="frontend")

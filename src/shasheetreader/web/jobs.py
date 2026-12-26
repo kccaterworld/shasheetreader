@@ -40,6 +40,7 @@ from shasheetreader.reporting.service import (
 from shasheetreader.video.convert import VideoPdf, video_to_pdf
 from shasheetreader.video.frames import VideoError
 from shasheetreader.web.config import WebConfig
+from shasheetreader.web.shares import Shared
 from shasheetreader.web.summary import player_payload
 
 log = logging.getLogger(__name__)
@@ -106,6 +107,8 @@ class Job:
     watched: tuple[float, float] | None = None  # (seconds, of seconds) of the video looked at
     sharpened: tuple[int, int] | None = None  # (pages, of pages) of the video's enlarged
     musicxml: Path | None = None  # the upload as MusicXML (it may have come as MIDI): no OMR
+    shared: Shared | None = None  # the link this score was opened from
+    link: str | None = None  # this score's shared link: the one it came from, or one made of it
     error: str | None = None
     omr: OmrResult | None = None
     analysis: Analysis | None = None
@@ -125,7 +128,9 @@ class Job:
 
     @property
     def source(self) -> str:
-        """What was uploaded: "pdf", "video", "musicxml" or "midi"."""
+        """What was uploaded: "pdf", "video", "musicxml" or "midi"; "shared" for a link."""
+        if self.shared:
+            return "shared"
         if self.musicxml:
             return "midi" if Path(self.filename).suffix.lower() in (".mid", ".midi") else "musicxml"
         return "video" if self.video else "pdf"
@@ -229,8 +234,13 @@ class JobQueue:
         self.reports = reports
         self.clock = clock
         self._jobs: dict[str, Job] = {}
+        # Two lanes, each with its own worker: scores the engine reads, which take minutes, and
+        # scores that are already MusicXML (uploaded, from MIDI or a shared link), which take
+        # seconds and so never wait behind a scan.
         self._waiting: deque[str] = deque()
+        self._quick: deque[str] = deque()
         self._running: Job | None = None
+        self._running_quick: Job | None = None
         self._lock = threading.Lock()
         self._wake = threading.Condition(self._lock)
         self._stopping = threading.Event()
@@ -244,7 +254,8 @@ class JobQueue:
             if (leftover / JOB_MARKER).exists():
                 shutil.rmtree(leftover, ignore_errors=True)
         self._threads = [
-            threading.Thread(target=self._work, name="omr-worker", daemon=True),
+            threading.Thread(target=self._work, args=(False,), name="omr-worker", daemon=True),
+            threading.Thread(target=self._work, args=(True,), name="score-worker", daemon=True),
             threading.Thread(
                 target=self._janitor, args=(sweep_every_s,), name="janitor", daemon=True
             ),  # fmt: skip
@@ -275,7 +286,7 @@ class JobQueue:
     def submit(self, job: Job) -> None:
         with self._lock:
             self._jobs[job.id] = job
-            self._waiting.append(job.id)
+            self._lane(job).append(job.id)
             self._wake.notify_all()
 
     def discard(self, job: Job) -> None:
@@ -289,21 +300,29 @@ class JobQueue:
                 job.touched = self.clock()
             return job
 
+    def with_link(self, share_id: str) -> list[Job]:
+        """Jobs that show this shared link: made from it, or opened from it."""
+        with self._lock:
+            return [job for job in self._jobs.values() if job.link == share_id]
+
     def position(self, job: Job) -> int:
-        """1 = next to run; 0 = not waiting."""
+        """1 = next to run in its lane; 0 = not waiting."""
         with self._lock:
             try:
-                return self._waiting.index(job.id) + 1
+                return self._lane(job).index(job.id) + 1
             except ValueError:
                 return 0
 
     def waiting(self) -> int:
         with self._lock:
-            return len(self._waiting)
+            return len(self._waiting) + len(self._quick)
 
     @property
     def busy(self) -> bool:
-        return self._running is not None
+        return self._running is not None or self._running_quick is not None
+
+    def _lane(self, job: Job) -> deque[str]:
+        return self._quick if job.musicxml else self._waiting
 
     def close(self, job_id: str) -> None:
         """The page is going away. A reload within the grace period claims the job back."""
@@ -325,21 +344,23 @@ class JobQueue:
 
     # --- the worker -------------------------------------------------------------------------
 
-    def _work(self) -> None:
+    def _work(self, quick: bool) -> None:
+        lane = self._quick if quick else self._waiting
+        slot = "_running_quick" if quick else "_running"
         while not self._stopping.is_set():
             with self._wake:
-                while not self._waiting and not self._stopping.is_set():
+                while not lane and not self._stopping.is_set():
                     self._wake.wait(timeout=1)
                 if self._stopping.is_set():
                     return
-                job = self._jobs.get(self._waiting.popleft())
+                job = self._jobs.get(lane.popleft())
                 if job is None or job.cancel.is_set():
                     continue
-                self._running = job
+                setattr(self, slot, job)
             try:
                 self.run(job)
             finally:
-                self._running = None
+                setattr(self, slot, None)
 
     def run(self, job: Job) -> None:
         """Every stage of one job. Never raises: failures become the job's state and a report.
@@ -370,6 +391,8 @@ class JobQueue:
             if not conversion.exports:
                 raise NoVoicesError("no MIDI files were written")
             job.payload = player_payload(analysis, job.filename)
+            if job.shared:  # what the sharer was told about the reading, which this one lacks
+                job.payload["warnings"] = job.shared.warnings
             if analysis.needs_report:
                 self._report(job, lambda: report_for_analysis(analysis))
             job.state = State.DONE
@@ -464,6 +487,7 @@ class JobQueue:
     def _cancel(self, job: Job) -> None:
         """Under the lock. A waiting job is dropped now; a running one stops at the next poll."""
         job.cancel.set()
-        if job.id in self._waiting:
-            self._waiting.remove(job.id)
+        lane = self._lane(job)
+        if job.id in lane:
+            lane.remove(job.id)
             job.state = State.CANCELLED

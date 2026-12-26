@@ -79,6 +79,13 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .report-form .buttons { display: flex; justify-content: flex-end; gap: 10px; }
 .report-form .opt { opacity: .6; }
 .sent[hidden] { display: none; }
+/* Share this score: the link, copied in one press; stopping it asks once more. */
+.share-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.share-link input { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; }
+.share .small { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.share .buttons { flex-wrap: wrap; align-items: center; }
+.share .confirm { flex: 1 1 100%; text-align: right; }
+.btn.danger { background: transparent; color: var(--danger, #d14343); border: 1px solid currentColor; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 

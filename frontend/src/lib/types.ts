@@ -3,7 +3,7 @@
 export type JobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 export type Stage = 'finding_pages' | 'rendering' | 'recognizing' | 'analyzing' | 'exporting';
 export type Order = 'performed' | 'written';
-export type Source = 'pdf' | 'video' | 'musicxml' | 'midi'; // what was uploaded
+export type Source = 'pdf' | 'video' | 'musicxml' | 'midi' | 'shared'; // what was uploaded, or a link
 
 export interface JobStatus {
   id: string;
@@ -18,6 +18,14 @@ export interface JobStatus {
   seconds_per_page: number | null; // this score's pace so far, once a page is read
   error: string | null;
   report: { state: 'sending' | 'sent' | 'not_sent'; notice: string | null } | null;
+  sharing: boolean; // the server can make shared links
+  link: string | null; // this score's shared link: the one it came from, or one made of it
+}
+
+export interface ShareMade {
+  id: string;
+  token: string | null; // takes the link down; null when it was made before
+  days: number; // kept until nobody has opened it for this long
 }
 
 export interface Voice {

@@ -1,4 +1,4 @@
-import type { Channel, JobStatus, Order, Player, ReportResult } from './types';
+import type { Channel, JobStatus, Order, Player, ReportResult, ShareMade } from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -69,6 +69,17 @@ export function report(id: string, note: string, measure: number | null, voice: 
     body: JSON.stringify({ note, measure, voice }),
   });
 }
+
+/** A link to this score for others; the token, kept in this browser, takes it down. */
+export const share = (id: string) => call<ShareMade>(`/api/jobs/${id}/share`, { method: 'POST' });
+/** Open a shared score: a job of its own, read again in seconds. */
+export const openShared = (link: string) => call<JobStatus>(`/api/shared/${link}`, { method: 'POST' });
+export const takeDown = (link: string, token: string) =>
+  call<void>(`/api/shared/${link}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
 
 /** Tell the server the page is going; a reload within its grace period reclaims the job. */
 export function closing(id: string) {
