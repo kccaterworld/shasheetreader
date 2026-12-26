@@ -91,7 +91,7 @@ uv run --group eval python eval/diagnose.py eval/runs/<id>/audiveris/<piece>    
 - `corpus/mutopia-video-<profile>/`: Mutopia pieces made into score videos (`make_videos.py make`),
   page by page or as spreads, at a set staff size in pixels, with fades, a title card and, in
   `i4-marked`, a watermark and a playhead. `make_videos.py pages` finds the pages in them with the
-  app's own code and writes `corpus/mutopia-video-<profile>[-t<target>][-plain]-pdf/`, which
+  app's own code and writes `corpus/mutopia-video-<profile>[-t<target>][-plain][-<tag>]-pdf/`, which
   `run_engines.py` reads like any corpus; it also checks that every piece comes back with all its
   pages. `--plain` enlarges by interpolation only, without the trained enlarger. Regenerable, so
   not committed.

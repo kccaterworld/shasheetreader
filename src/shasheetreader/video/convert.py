@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pymupdf
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from shasheetreader.omr.audiveris import (
     DEFAULT_CONSTANTS,
@@ -22,6 +22,7 @@ from shasheetreader.omr.audiveris import (
     PIXEL_HEADROOM,
 )
 from shasheetreader.omr.base import OmrResult, OmrWarning, WarningKind
+from shasheetreader.video import enlarger
 from shasheetreader.video.frames import VideoError, VideoInfo, probe
 from shasheetreader.video.pages import Page, find_pages
 
@@ -30,6 +31,13 @@ from shasheetreader.video.pages import Page, find_pages
 TARGET_INTERLINE = 20.0
 MAX_FACTOR = 8.0
 SMALL_INTERLINE = 6.0  # under this, the user is told to expect mistakes
+MODEL_UP_TO = 7.0  # staff lines closer than this go through the trained enlarger
+# Its output is 25 times the page's pixels: a whole page from a 1080p frame is under a million.
+MODEL_MAX_PIXELS = 2_500_000
+# It draws notes far better than interpolation but garbles text, and part names decide who
+# sings what. So it is used only around the staves, in interlines: above, below and at the
+# sides; lyrics, titles and part names keep the interpolated page.
+MUSIC_ABOVE, MUSIC_BELOW, MUSIC_SIDE = 2.5, 2.0, 0.5
 DPI = int(DEFAULT_CONSTANTS[PDF_RESOLUTION])
 
 
@@ -88,18 +96,62 @@ def _clock(seconds: float) -> str:
     return f"{whole // 60}:{whole % 60:02d}"
 
 
-def enlarge(page: np.ndarray, interline: float, target: float = TARGET_INTERLINE) -> np.ndarray:
+def enlarge(
+    page: np.ndarray,
+    interline: float,
+    target: float = TARGET_INTERLINE,
+    model: bool = True,
+    boxes: tuple[tuple[int, int, int, int], ...] = (),
+) -> np.ndarray:
     """The page enlarged so its staff lines are about `target` pixels apart, paper made white
-    and print black, within the engine's pixel limit."""
+    and print black, within the engine's pixel limit.
+
+    Small music goes through the trained enlarger, when there is one, within the staff `boxes`
+    (top line, bottom line, first and last column) or everywhere without them; `model=False`
+    only interpolates."""
     h, w = page.shape
     factor = min(MAX_FACTOR, max(1.0, target / interline))
     factor = min(factor, (MAX_SHEET_PIXELS * PIXEL_HEADROOM / (w * h)) ** 0.5)
     size = (round(w * factor), round(h * factor))
-    big = np.asarray(Image.fromarray(page).resize(size, Image.LANCZOS), dtype=np.float32)
+    plain = _levels(page, size)
+    small = interline < MODEL_UP_TO and w * h <= MODEL_MAX_PIXELS
+    if not (model and factor > 1 and small and enlarger.available()):
+        return _grey(plain)
+    sharp = _levels(enlarger.enlarge5(page), size)
+    if not boxes:
+        return _grey(sharp)
+    music = _music(boxes, page.shape, interline, size)
+    return _grey(sharp * music + plain * (1 - music))
+
+
+def _grey(image: np.ndarray) -> np.ndarray:
+    return np.rint(image).astype(np.uint8)
+
+
+def _levels(image: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """The image resized, with its darkest print stretched to black and its paper to white."""
+    big = np.asarray(Image.fromarray(image).resize(size, Image.LANCZOS), dtype=np.float32)
     ink, paper = np.percentile(big, 0.5), np.percentile(big, 75)
     if paper - ink < 32:
-        return big.clip(0, 255).astype(np.uint8)
-    return ((big - ink) * (255 / (paper - ink))).clip(0, 255).astype(np.uint8)
+        return big.clip(0, 255)
+    return ((big - ink) * (255 / (paper - ink))).clip(0, 255)
+
+
+def _music(
+    boxes: tuple[tuple[int, int, int, int], ...],
+    shape: tuple[int, int],
+    interline: float,
+    size: tuple[int, int],
+) -> np.ndarray:
+    """1 over the staves and the notes around them, 0 elsewhere, softened between, at `size`."""
+    mask = np.zeros(shape, np.uint8)
+    for top, bottom, left, right in boxes:
+        y0, y1 = round(top - MUSIC_ABOVE * interline), round(bottom + MUSIC_BELOW * interline)
+        x0, x1 = round(left - MUSIC_SIDE * interline), round(right + MUSIC_SIDE * interline)
+        mask[max(0, y0) : y1 + 1, max(0, x0) : x1 + 1] = 255
+    big = Image.fromarray(mask).resize(size, Image.BILINEAR)
+    soft = big.filter(ImageFilter.GaussianBlur(interline * size[0] / shape[1] / 4))
+    return np.asarray(soft, dtype=np.float32) / 255
 
 
 def write_pdf(images: list[np.ndarray], pdf: Path) -> None:
@@ -119,15 +171,23 @@ def video_to_pdf(
     pdf: Path,
     progress: Callable[[float, float], None] | None = None,
     target: float = TARGET_INTERLINE,
+    model: bool = True,
+    sharpening: Callable[[int, int], None] | None = None,
 ) -> VideoPdf:
-    """Find the pages in a score video and write them to pdf, ready to read."""
+    """Find the pages in a score video and write them to pdf, ready to read. `progress` hears
+    the seconds of video watched, then `sharpening` the pages enlarged so far, of all."""
     info = probe(video)
     found = find_pages(video, progress)
     if not found.pages:
         if found.blurred:
             raise VideoError("The video blurs its music, so there is nothing sharp to read.")
         raise VideoError("No sheet music was found in this video.")
-    images = [enlarge(p.image, p.staves.interline, target) for p in found.pages]
+    images = []
+    for done, page in enumerate(found.pages):
+        if sharpening:
+            sharpening(done, len(found.pages))
+        staves = page.staves
+        images.append(enlarge(page.image, staves.interline, target, model, staves.boxes))
     write_pdf(images, pdf)
     factors = [i.shape[0] / p.image.shape[0] for i, p in zip(images, found.pages, strict=True)]
     return VideoPdf(pdf, info, found.pages, factors, found.blurred)

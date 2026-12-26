@@ -11,7 +11,8 @@ export interface JobStatus {
   stage: Stage | null;
   position: number; // 1 = next to run; 0 = not waiting
   pages: { done: number; total: number | null };
-  video: { watched: number; total: number | null } | null; // seconds; only for a video upload
+  // Only for a video upload: seconds of it watched, then its pages sharpened for reading.
+  video: { watched: number; total: number | null; sharpened: { done: number; total: number } | null } | null;
   seconds_per_page: number | null; // this score's pace so far, once a page is read
   error: string | null;
   report: { state: 'sending' | 'sent' | 'not_sent'; notice: string | null } | null;

@@ -23,6 +23,7 @@
 
   const current = $derived(status.state === 'queued' ? -1 : STAGES.findIndex((s) => s.key === status.stage));
   const watched = $derived(status.video?.total ? status.video.watched / status.video.total : 0);
+  const sharp = $derived(status.video?.sharpened ?? null); // pages enlarged, once all are found
 
   function clock(seconds: number): string {
     const whole = Math.floor(seconds);
@@ -79,7 +80,12 @@
             <span class="led" aria-hidden="true"></span>
             <strong>{stage.name}</strong>
             <small>{note(i, stage)}</small>
-            {#if i === current && stage.key === 'finding_pages' && status.video?.total}
+            {#if i === current && stage.key === 'finding_pages' && sharp}
+              <div class="detail">
+                <span class="bar"><i style="width: {(100 * sharp.done) / sharp.total}%"></i></span>
+                <small>Sharpening page {sharp.done + 1} of {sharp.total}</small>
+              </div>
+            {:else if i === current && stage.key === 'finding_pages' && status.video?.total}
               <div class="detail">
                 <span class="bar"><i style="width: {100 * watched}%"></i></span>
                 <small>{clock(status.video.watched)} of {clock(status.video.total)} watched</small>

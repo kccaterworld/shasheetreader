@@ -1,0 +1,9 @@
+{
+ "scale": 5,
+ "channels": 32,
+ "blocks": 8,
+ "steps": 30000,
+ "validation_psnr": 19.35,
+ "bilinear_psnr": 16.09,
+ "training_pages": 328
+}

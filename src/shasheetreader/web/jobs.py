@@ -103,6 +103,7 @@ class Job:
     reading_since: float | None = None  # when the engine began on the first page
     video: Path | None = None  # the upload, when it is a video; its pages become `pdf`
     watched: tuple[float, float] | None = None  # (seconds, of seconds) of the video looked at
+    sharpened: tuple[int, int] | None = None  # (pages, of pages) of the video's enlarged
     error: str | None = None
     omr: OmrResult | None = None
     analysis: Analysis | None = None
@@ -386,7 +387,12 @@ class JobQueue:
                 raise OmrCancelledError("cancelled while finding the pages in the video")
             job.watched = (seconds, total)
 
-        found = video_to_pdf(job.video, job.pdf, watched)
+        def sharpened(done: int, total: int) -> None:
+            if job.cancel.is_set():
+                raise OmrCancelledError("cancelled while sharpening the video's pages")
+            job.sharpened = (done, total)
+
+        found = video_to_pdf(job.video, job.pdf, watched, sharpening=sharpened)
         job.pages_total = len(found.pages)
         job.video.unlink(missing_ok=True)
         job.stage = Stage.RENDERING

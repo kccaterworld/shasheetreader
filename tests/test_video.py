@@ -10,6 +10,7 @@ from videos import frame, page_image, title_card, write_video
 
 from shasheetreader.omr.base import OmrResult, OmrWarning, WarningKind
 from shasheetreader.pipeline import convert_video
+from shasheetreader.video import enlarger
 from shasheetreader.video.convert import DPI, enlarge, video_to_pdf
 from shasheetreader.video.frames import VideoError, gray_without_colour, is_video
 from shasheetreader.video.pages import find_pages, find_staves, same_page, split_spread
@@ -24,6 +25,7 @@ def test_colour_is_paper_and_grey_stays():
 def test_staves_are_found_with_their_spacing():
     staves = find_staves(page_image(1))
     assert (staves.count, staves.interline) == (6, 4.0)
+    assert staves.boxes[:2] == ((20, 36, 10, 229), (70, 86, 10, 229))
     assert find_staves(page_image(1, interline=3)).interline == 3.0
     # Words and notes without staff lines are not music.
     text = np.full((340, 240), 255, np.uint8)
@@ -139,3 +141,26 @@ def test_a_video_is_read_as_the_pdf_of_its_pages(tmp_path):
     assert not any("scanned" in w for w in result.warnings)
     assert result.score.title == "Ave verum"
     assert [e.voice.name for e in result.exports] == ["Soprano"]
+
+
+@pytest.mark.skipif(not enlarger.available(), reason="no trained enlarger")
+def test_the_trained_enlarger_gives_sharper_print_than_interpolation():
+    small = np.asarray(Image.fromarray(page_image(4)).filter(ImageFilter.GaussianBlur(0.6)))
+    plain, trained = enlarge(small, 4.0, model=False), enlarge(small, 4.0)
+    assert trained.shape == plain.shape == (340 * 5, 240 * 5)
+
+    def grey(img):  # neither paper nor print: the blur around every mark
+        return ((img > 40) & (img < 215)).mean()
+
+    assert grey(trained) < 0.6 * grey(plain)
+
+
+@pytest.mark.skipif(not enlarger.available(), reason="no trained enlarger")
+def test_the_trained_enlarger_draws_only_the_staves_and_leaves_text_interpolated():
+    small = page_image(5, staves=3)  # staves at rows 20, 120 and 220, four pixels apart
+    small[64:72, 30:200:4] = 40  # a line of words halfway between the first two
+    staves = find_staves(small)
+    blend = enlarge(small, 4.0, boxes=staves.boxes)
+    plain, trained = enlarge(small, 4.0, model=False), enlarge(small, 4.0)
+    assert (blend[300:400] == plain[300:400]).all()  # the words, x5
+    assert (blend[600:620, 100:1100] == trained[600:620, 100:1100]).all()  # the second staff

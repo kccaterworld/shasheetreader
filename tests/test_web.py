@@ -252,11 +252,12 @@ def test_a_video_is_read_from_the_pages_it_shows(make, tmp_path):
     shots = [(title_card(), 1.5), (frame(page_image(1)), 2.0), (frame(page_image(2)), 2.0)]
     created = upload_video(client, _video_bytes(tmp_path, shots))
     assert created.status_code == 201
-    assert created.json()["video"] == {"watched": 0, "total": None}
+    assert created.json()["video"] == {"watched": 0, "total": None, "sharpened": None}
     status = wait(client, created.json()["id"])
     assert status["state"] == "done" and http.posts == []
     assert backend.pages_seen == 2 and status["pages"]["total"] == 2
     assert status["video"]["total"] == pytest.approx(5.5, abs=0.6)
+    assert status["video"]["sharpened"] == {"done": 1, "total": 2}  # as the second began
     assert not list((tmp_path / "work").glob("*/video.mp4"))  # gone once its pages were found
     player = client.get(f"/api/jobs/{status['id']}/player").json()
     notes = [(w["severity"], w["message"]) for w in player["warnings"] if w["kind"] == "video"]

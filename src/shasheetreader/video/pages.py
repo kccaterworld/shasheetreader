@@ -48,6 +48,8 @@ class View:
 class Staves:
     count: int
     interline: float  # pixels from one staff line to the next; 0 without staves
+    # Each staff's (top line row, bottom line row, first column, last column), top down.
+    boxes: tuple[tuple[int, int, int, int], ...] = ()
 
 
 @dataclass
@@ -200,7 +202,23 @@ def find_staves(page: np.ndarray) -> Staves:
             i += 1
     if not staves:
         return Staves(0, 0.0)
-    return Staves(len(staves), float(np.median([(g[-1] - g[0]) / 4 for g in staves])))
+    interline = float(np.median([(g[-1] - g[0]) / 4 for g in staves]))
+    dark = page.astype(np.int16) < paper - 40
+    boxes = tuple((g[0], g[-1], *_extent(dark[g], interline)) for g in staves)
+    return Staves(len(staves), interline, boxes)
+
+
+def _extent(lines: np.ndarray, interline: float) -> tuple[int, int]:
+    """First and last column of a staff, from its five line rows: the longest stretch where most
+    of them are dark, across gaps of up to two interlines that the video's blur leaves."""
+    columns = np.flatnonzero(lines.sum(axis=0) >= 3)
+    if not len(columns):
+        return 0, lines.shape[1] - 1
+    breaks = np.flatnonzero(np.diff(columns) > 2 * interline + 1)
+    starts = np.concatenate(([0], breaks + 1))
+    ends = np.concatenate((breaks, [len(columns) - 1]))
+    best = int(np.argmax(columns[ends] - columns[starts]))
+    return int(columns[starts[best]]), int(columns[ends[best]])
 
 
 def _signature(page: np.ndarray, width: int = 240) -> np.ndarray:

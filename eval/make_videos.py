@@ -214,7 +214,8 @@ def pages(args: argparse.Namespace) -> None:
     videos = ROOT / f"eval/corpus/mutopia-video-{args.profile}"
     target = f"-t{args.target:g}" if args.target != TARGET_INTERLINE else ""
     plain = "-plain" if args.plain else ""
-    out_root = videos.with_name(videos.name + target + plain + "-pdf")
+    tag = f"-{args.tag}" if args.tag else ""
+    out_root = videos.with_name(videos.name + target + plain + tag + "-pdf")
     out_root.mkdir(parents=True, exist_ok=True)
     shutil.copy2(videos / "split.json", out_root / "split.json")
     wrong = 0
@@ -254,6 +255,7 @@ def main() -> None:
                     help="pixels between staff lines after enlarging")  # fmt: skip
     ap.add_argument("--plain", action="store_true",
                     help="enlarge by interpolation only, without the trained enlarger")  # fmt: skip
+    ap.add_argument("--tag", help="added to the PDFs' folder name, to tell experiments apart")
     args = ap.parse_args()
     (make if args.step == "make" else pages)(args)
 

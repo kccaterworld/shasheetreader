@@ -126,9 +126,10 @@ def create_app(
                 "notice": PDF_NOTICE if job.report.pdf_included else None,
             }
         video = None
-        if job.video:  # seconds of the video looked at, while its pages are found
+        if job.video:  # seconds of the video looked at, then pages sharpened, while it is read
             watched, total = job.watched or (0.0, None)
-            video = {"watched": watched, "total": total}
+            sharpened = job.sharpened and {"done": job.sharpened[0], "total": job.sharpened[1]}
+            video = {"watched": watched, "total": total, "sharpened": sharpened}
         return {
             "id": job.id,
             "filename": job.filename,
