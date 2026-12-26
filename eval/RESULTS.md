@@ -634,8 +634,6 @@ Still open:
 - ndikhokhele's descant is called "Voice 1/2": no name for it is in the MusicXML.
 - music-down-in-my-soul is a scan of a hole-punched copy, the holes on the right ends of some
   staves; what that costs was not measured.
-- The web app gives OMR 900 s; us-satb took 6,816 s and the Stabat Mater 3,810 s on this machine
-  (three engine runs at a time), so long works cannot finish there.
 
 Time and memory, with three engine runs at a time: 69.8 s per page overall, from 20.5 for
 redeem-the-dream (a typeset PDF) to 129 for music-down-in-my-soul (a scan); us-satb took
@@ -643,6 +641,12 @@ redeem-the-dream (a typeset PDF) to 129 for music-down-in-my-soul (a scan); us-s
 memory was 1,152 MB at the median and 1,737 MB at most. `real_report.py` passes 13 of the 18
 on their face; it flags the other five for lines with few notes (descants, soloists) or more
 lines than SSAATTBB (Carmina, the Stabat Mater).
+
+The web app gave the engine 900 s for any PDF, so none of the long works could finish there.
+It now allows 120 s a page where that is longer (`OMR_SECONDS_PER_PAGE`; 900 s stays the
+floor), and the progress page gives the time left at the score's own pace, measured from its
+first page, says up front how long reading will take, and asks the user to keep the page open
+when that is over ten minutes.
 
 ## Training Audiveris's classifier (2026-10-18)
 

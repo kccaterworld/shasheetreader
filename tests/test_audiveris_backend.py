@@ -105,6 +105,20 @@ def test_timeout(pdf, tmp_path):
         backend.recognize(pdf, tmp_path / "work")
 
 
+def test_a_long_pdf_gets_time_by_its_pages(pdf, tmp_path):
+    """The limit is timeout_s at least, and seconds_per_page for each page where that is more:
+    one limit for every PDF either stops long works or waits on a hang."""
+    web = AudiverisBackend(timeout_s=900, seconds_per_page=120)
+    assert (web.limit_s(3), web.limit_s(118)) == (900, 14160)
+    body = "time.sleep(1.5)\n" + WRITE_MXL
+    exe = fake_audiveris(tmp_path, body)
+    slow = AudiverisBackend(executable=exe, timeout_s=0.5, seconds_per_page=10)
+    assert slow.recognize(pdf, tmp_path / "work").musicxml.exists()
+    short = AudiverisBackend(executable=exe, timeout_s=0.5, seconds_per_page=0.8)
+    with pytest.raises(OmrTimeoutError, match="exceeded 1 s"):
+        short.recognize(pdf, tmp_path / "work2")
+
+
 def test_success_without_book_falls_back_and_reports(pdf, tmp_path):
     body = (
         "print('WARN  [score]   ClefBuilder 658  | Staff#2 no recognized header clef.')\n"

@@ -306,10 +306,17 @@ class AudiverisBackend:
     executable: Path | None = None
     constants: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_CONSTANTS))
     timeout_s: float = 900
+    # A long PDF may take this long per page instead, where that is longer: the engine takes
+    # 20-130 s a page, so one limit for every PDF either stops long works or waits on a hang.
+    seconds_per_page: float = 0
     command_prefix: list[str] = field(default_factory=list)  # e.g. a memory-capping wrapper
     heap_mb: int | None = field(default_factory=heap_from_env)
     batch_pages: int = field(default_factory=batch_pages_from_env)
     name: str = "audiveris"
+
+    def limit_s(self, pages: int) -> float:
+        """Seconds the engine may take over a PDF of this many pages, across its batches."""
+        return max(self.timeout_s, self.seconds_per_page * pages)
 
     def recognize(self, pdf: Path, workdir: Path, progress: Progress | None = None) -> OmrResult:
         info = inspect_pdf(pdf)
@@ -326,7 +333,8 @@ class AudiverisBackend:
             progress.pages(0, info.pages)
         if len(ranges) == 1:
             pages = _Pages(progress, 0, info.pages)
-            batch = self._read(exe, source, workdir, out, self.timeout_s, pages, constants)
+            limit = self.limit_s(info.pages)
+            batch = self._read(exe, source, workdir, out, limit, pages, constants)
             warnings, raw, log = batch.warnings, batch.raw_outputs, batch.log
         else:
             # Audiveris loads every sheet back into memory to export a book, so memory grows
@@ -338,7 +346,7 @@ class AudiverisBackend:
                 folder.mkdir(exist_ok=True)
                 part = folder / pdf.name
                 extract_pages(source, first, last, part)
-                left = self.timeout_s - (time.monotonic() - start)
+                left = self.limit_s(info.pages) - (time.monotonic() - start)
                 pages = _Pages(progress, first - 1, info.pages)
                 try:
                     batch = self._read(
@@ -409,7 +417,7 @@ class AudiverisBackend:
         time_in_force is the time signature where the PDF's pages start, if they continue a
         piece."""
         if timeout_s <= 0:
-            raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
+            raise OmrTimeoutError(f"Audiveris exceeded {self.limit_s(pages.total):.0f} s")
         start = time.monotonic()
         deadline = start + timeout_s
         log = workdir / "audiveris.log"
@@ -471,7 +479,7 @@ class AudiverisBackend:
         """Export a saved book's read sheets as MusicXML into workdir."""
         left = deadline - time.monotonic()
         if left <= 0:
-            raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s")
+            raise OmrTimeoutError(f"Audiveris exceeded {self.limit_s(pages.total):.0f} s")
         cmd = [*self.command_prefix, *launch_command(exe, self.heap_mb)]
         cmd += ["-batch", "-export", "-output", str(workdir.resolve()), "--", str(omr.resolve())]
         proc = self._run(cmd, workdir, workdir / "audiveris-export.log", left, pages)
@@ -624,7 +632,9 @@ class AudiverisBackend:
                         if pages.cancelled():
                             raise OmrCancelledError("cancelled by the caller", log)
                         if time.monotonic() > deadline:
-                            raise OmrTimeoutError(f"Audiveris exceeded {self.timeout_s:.0f} s", log)
+                            raise OmrTimeoutError(
+                                f"Audiveris exceeded {self.limit_s(pages.total):.0f} s", log
+                            )
                     pages.report(counter.count())
             finally:
                 _stop(proc)

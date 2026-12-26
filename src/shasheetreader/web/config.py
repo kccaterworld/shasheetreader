@@ -32,7 +32,9 @@ class WebConfig:
     abandon_seconds: float = 300
     # After the page says it is closing, a reload has this long to claim the job back.
     close_grace_seconds: float = 30
-    omr_timeout_seconds: float = 900
+    omr_timeout_seconds: float = 900  # at least, for any PDF
+    # A long PDF gets this long per page instead: the engine takes 20-130 s a page.
+    omr_seconds_per_page: float = 120
     max_upload_mb: float = 0  # 0: no limit (spec §9.4 has chosen none yet)
     # Trusted proxies in front of the server. 0 uses the socket's address; N takes the Nth
     # address from the right of X-Forwarded-For, which the outermost trusted proxy wrote.
@@ -49,6 +51,7 @@ class WebConfig:
             session_minutes=_number("SESSION_MINUTES", cls.session_minutes),
             abandon_seconds=_number("ABANDON_SECONDS", cls.abandon_seconds),
             omr_timeout_seconds=_number("OMR_TIMEOUT_SECONDS", cls.omr_timeout_seconds),
+            omr_seconds_per_page=_number("OMR_SECONDS_PER_PAGE", cls.omr_seconds_per_page),
             max_upload_mb=_number("MAX_UPLOAD_MB", cls.max_upload_mb),
             forwarded_hops=int(_number("FORWARDED_HOPS", cls.forwarded_hops)),
             user_reports_per_job=int(_number("USER_REPORTS_PER_JOB", cls.user_reports_per_job)),

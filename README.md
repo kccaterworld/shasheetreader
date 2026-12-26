@@ -119,7 +119,8 @@ other voice keeps the level the user set. Each voice has its own MIDI channel.
 | `MAX_UPLOAD_MB` | 0 | 0 means no limit (none chosen yet, spec §9.4) |
 | `SESSION_MINUTES` | 60 | a finished job nobody has looked at for this long is deleted |
 | `ABANDON_SECONDS` | 300 | a queued or running job nobody asks about is cancelled |
-| `OMR_TIMEOUT_SECONDS` | 900 | per PDF, across its batches |
+| `OMR_TIMEOUT_SECONDS` | 900 | per PDF, across its batches, at least |
+| `OMR_SECONDS_PER_PAGE` | 120 | a long PDF's limit instead, per page, where that is longer (118 pages: about 4 hours) |
 | `FORWARDED_HOPS` | 0 | trusted proxies; the client address is the Nth from the right of `X-Forwarded-For` |
 | `USER_REPORTS_PER_JOB` | 3 | Report error presses per score |
 | `AUDIVERIS_HEAP_MB` / `AUDIVERIS_BATCH_PAGES` | 1536 / 20 | engine memory and long-PDF batches |

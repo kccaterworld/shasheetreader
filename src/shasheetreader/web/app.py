@@ -70,7 +70,9 @@ def create_app(
     reporter: Reporter | None = None,
 ) -> FastAPI:
     cfg = cfg or WebConfig.from_env()
-    backend = backend or AudiverisBackend(timeout_s=cfg.omr_timeout_seconds)
+    backend = backend or AudiverisBackend(
+        timeout_s=cfg.omr_timeout_seconds, seconds_per_page=cfg.omr_seconds_per_page
+    )
     reports = ReportSender(reporter)
     queue = JobQueue(cfg, backend, reports)
     uploads = RateLimiter(cfg.uploads_per_hour)
@@ -117,6 +119,7 @@ def create_app(
             "stage": job.stage,
             "position": queue.position(job),
             "pages": {"done": job.pages_done, "total": job.pages_total},
+            "seconds_per_page": job.seconds_per_page(queue.clock()),
             "error": job.error,
             "report": report,
         }

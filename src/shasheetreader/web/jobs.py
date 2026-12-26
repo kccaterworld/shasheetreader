@@ -97,6 +97,7 @@ class Job:
     stage: Stage | None = None
     pages_done: int = 0
     pages_total: int | None = None
+    reading_since: float | None = None  # when the engine began on the first page
     error: str | None = None
     omr: OmrResult | None = None
     analysis: Analysis | None = None
@@ -113,6 +114,13 @@ class Job:
     @property
     def pdf(self) -> Path:
         return self.workdir / "score.pdf"
+
+    def seconds_per_page(self, now: float) -> float | None:
+        """How long a page has taken so far, once one is read: scans take several times as
+        long as typeset PDFs, so the page's estimate goes by this score's own pace."""
+        if self.reading_since is None or self.pages_done < 1:
+            return None
+        return (now - self.reading_since) / self.pages_done
 
     def report_files(self, exc: BaseException | None = None) -> dict[str, Path]:
         """The bundle (spec §11.3): the PDF, recognized MusicXML, the engine's own export and log.
@@ -138,11 +146,13 @@ class Job:
 class _JobProgress:
     """The OMR backend's progress hook for one job."""
 
-    def __init__(self, job: Job):
-        self.job = job
+    def __init__(self, job: Job, clock: Callable[[], float] = time.monotonic):
+        self.job, self.clock = job, clock
 
     def pages(self, done: int, total: int) -> None:
         self.job.stage = Stage.RECOGNIZING
+        if self.job.reading_since is None:
+            self.job.reading_since = self.clock()
         self.job.pages_done, self.job.pages_total = done, total
 
     def cancelled(self) -> bool:
@@ -322,7 +332,8 @@ class JobQueue:
         """
         job.state, job.stage, job.started = State.RUNNING, Stage.RENDERING, self.clock()
         try:
-            job.omr = self.backend.recognize(job.pdf, job.workdir / "omr", _JobProgress(job))
+            progress = _JobProgress(job, self.clock)
+            job.omr = self.backend.recognize(job.pdf, job.workdir / "omr", progress)
             job.stage = Stage.ANALYZING
             analysis = analyze(
                 job.omr.musicxml,

@@ -18,6 +18,27 @@
   const current = $derived(status.state === 'queued' ? -1 : STAGES.findIndex((s) => s.key === status.stage));
   const total = $derived(status.pages.total ?? 0);
   const pagesLeft = $derived(Math.max(0, total - status.pages.done));
+
+  // Seconds a page takes: this score's own pace once a page is read, else a first guess from
+  // the choir's PDFs read one at a time (about 18-47 s a page; scans are the slower).
+  const FIRST_GUESS_SECONDS = 30;
+  const perPage = $derived(status.seconds_per_page ?? FIRST_GUESS_SECONDS);
+  const LONG_SECONDS = 600; // past this, say that leaving the page stops the reading
+
+  function about(pages: number): string {
+    const minutes = Math.max(1, Math.round((pages * perPage) / 60));
+    if (minutes < 90) return `about ${minutes} min`;
+    const rest = minutes % 60;
+    return `about ${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ''}`;
+  }
+
+  // A step's small print: how it went, or what it does; how long reading will take, up front.
+  function note(i: number, stage: (typeof STAGES)[number]): string {
+    if (i < current) return 'done';
+    if (i === current) return 'now';
+    if (stage.key === 'recognizing' && total) return `${about(total)} for ${total} ${total === 1 ? 'page' : 'pages'}`;
+    return stage.hint;
+  }
 </script>
 
 <div class="panel">
@@ -45,19 +66,22 @@
           <li class={['step', { done: i < current, now: i === current, todo: i > current }]}>
             <span class="led" aria-hidden="true"></span>
             <strong>{stage.name}</strong>
-            <small>{i < current ? 'done' : i === current ? 'now' : stage.hint}</small>
+            <small>{note(i, stage)}</small>
             {#if i === current && stage.key === 'recognizing' && total}
               <div class="detail">
                 <span class="bar"><i style="width: {(100 * status.pages.done) / total}%"></i></span>
                 <small>
                   Page {Math.min(total, status.pages.done + 1)} of {total}
-                  {#if pagesLeft > 1}· about {Math.max(1, Math.round((pagesLeft * 20) / 60))} min left{/if}
+                  {#if pagesLeft > 1}· {about(pagesLeft)} left{/if}
                 </small>
               </div>
             {/if}
           </li>
         {/each}
       </ol>
+      {#if pagesLeft * perPage > LONG_SECONDS}
+        <p class="hint" role="note">Keep this page open while the music is read: leaving it stops the reading.</p>
+      {/if}
       <div class="row-buttons">
         <button class="btn ghost" onclick={oncancel}>Cancel</button>
       </div>

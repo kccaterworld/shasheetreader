@@ -26,7 +26,14 @@ from shasheetreader.reporting.service import PDF_NOTICE, Reporter
 from shasheetreader.reporting.transport import HttpResponse
 from shasheetreader.web.app import create_app
 from shasheetreader.web.config import WebConfig
-from shasheetreader.web.jobs import JOB_MARKER, NO_VOICES, JobQueue, ReportSender, State
+from shasheetreader.web.jobs import (
+    JOB_MARKER,
+    NO_VOICES,
+    JobQueue,
+    ReportSender,
+    State,
+    _JobProgress,
+)
 from shasheetreader.web.ratelimit import RateLimiter, client_ip
 from shasheetreader.web.summary import user_warnings
 
@@ -230,6 +237,8 @@ def test_queue_runs_one_job_at_a_time_and_shows_position(make):
     running = client.get(f"/api/jobs/{first}").json()
     assert running["state"] == "running" and running["stage"] == "recognizing"
     assert running["pages"] == {"done": 1, "total": 2} and running["position"] == 0
+    assert running["seconds_per_page"] >= 0  # one page read: the pace so far
+    assert second["seconds_per_page"] is None
     assert client.get("/api/health").json()["busy"]
     backend.release.set()
     assert wait(client, first)["state"] == "done"
@@ -438,6 +447,16 @@ def queue(tmp_path):
     q.clock_ = clock
     yield q
     sender.shutdown()
+
+
+def test_the_reading_pace_is_measured_from_the_first_page(queue):
+    job = _job(queue)
+    progress = _JobProgress(job, queue.clock)
+    progress.pages(0, 10)
+    assert job.seconds_per_page(queue.clock()) is None  # no page read yet
+    queue.clock_.now += 90
+    progress.pages(2, 10)
+    assert job.seconds_per_page(queue.clock()) == 45
 
 
 def _job(queue, pdf=True):

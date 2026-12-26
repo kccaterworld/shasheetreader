@@ -11,6 +11,7 @@ export interface JobStatus {
   stage: Stage | null;
   position: number; // 1 = next to run; 0 = not waiting
   pages: { done: number; total: number | null };
+  seconds_per_page: number | null; // this score's pace so far, once a page is read
   error: string | null;
   report: { state: 'sending' | 'sent' | 'not_sent'; notice: string | null } | null;
 }
