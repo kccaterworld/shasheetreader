@@ -21,7 +21,7 @@ from enum import StrEnum
 from functools import partial
 from pathlib import Path
 
-from shasheetreader.core.normalize import MusicXmlError
+from shasheetreader.core.normalize import MusicXmlError, parse_musicxml
 from shasheetreader.omr.base import (
     InvalidPdfError,
     OmrBackend,
@@ -109,6 +109,9 @@ class Job:
     musicxml: Path | None = None  # the upload as MusicXML (it may have come as MIDI): no OMR
     shared: Shared | None = None  # the link this score was opened from
     link: str | None = None  # this score's shared link: the one it came from, or one made of it
+    edited: Path | None = None  # the score as the user corrected it in the editor, once saved
+    edits: int = 0  # corrections saved
+    edit_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     error: str | None = None
     omr: OmrResult | None = None
     analysis: Analysis | None = None
@@ -125,6 +128,12 @@ class Job:
     @property
     def pdf(self) -> Path:
         return self.workdir / "score.pdf"
+
+    @property
+    def score(self) -> Path | None:
+        """The MusicXML the player shows and a shared link carries: the user's corrections,
+        else what was read or uploaded."""
+        return self.edited or (self.omr.musicxml if self.omr else self.musicxml)
 
     @property
     def source(self) -> str:
@@ -157,6 +166,8 @@ class Job:
         engine_log = self.omr.log if self.omr else getattr(exc, "log", None)
         if musicxml:
             files["recognized.musicxml"] = musicxml
+        if self.edited:
+            files["edited.musicxml"] = self.edited
         if engine_log:
             files["audiveris.log"] = engine_log
         for raw in self.omr.raw_outputs if self.omr else []:
@@ -361,6 +372,36 @@ class JobQueue:
                 self.run(job)
             finally:
                 setattr(self, slot, None)
+
+    def save_edit(self, job: Job, data: bytes) -> dict:
+        """The user's corrected score, read again: from now on what the job plays, exports and
+        shares. Returns the player's new payload.
+
+        Raises MusicXmlError for a document that is not a score and NoVoicesError when the
+        corrections leave nothing sung; the job is then as it was. Not queued: reading most
+        scores again takes under a second, too little to wait behind a scan for.
+        """
+        with job.edit_lock:
+            if parse_musicxml(data).find("part/measure") is None:
+                raise MusicXmlError("This score has no measures.")
+            draft = job.workdir / f"edited-{job.edits + 1}.musicxml"
+            draft.write_bytes(data)
+            try:
+                analysis = analyze(draft, job.omr, fallback_title=title_from_filename(job.filename))
+                if not analysis.score.voices:
+                    raise NoVoicesError(", ".join(analysis.score.warnings) or "no sung notes")
+            except BaseException:
+                draft.unlink(missing_ok=True)
+                raise
+            payload = player_payload(analysis, job.filename)
+            if job.shared:  # as in run(): the sharer's warnings, which a link's score lacks
+                payload["warnings"] = job.shared.warnings
+            previous, job.edited = job.edited, draft
+            job.analysis, job.payload, job.edits = analysis, payload, job.edits + 1
+            job.link = None  # a link made before carries the score without these corrections
+            if previous:
+                previous.unlink(missing_ok=True)
+            return payload
 
     def run(self, job: Job) -> None:
         """Every stage of one job. Never raises: failures become the job's state and a report.

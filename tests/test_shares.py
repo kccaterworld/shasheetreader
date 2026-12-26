@@ -114,6 +114,19 @@ def test_sharing_twice_gives_the_same_link_and_no_second_token(app):
     assert again == {"id": first["id"], "token": None, "days": 180} and len(store.rows) == 1
 
 
+def test_a_corrected_score_is_shared_as_corrected_by_a_new_link(app):
+    client, store, _ = app()
+    job = _done(client)
+    first = client.post(f"/api/jobs/{job['id']}/share").json()["id"]
+    fixed = SCORE.replace("Test Hymn", "Test Hymn, corrected")
+    assert client.put(f"/api/jobs/{job['id']}/score.musicxml", content=fixed).status_code == 200
+    assert client.get(f"/api/jobs/{job['id']}").json()["link"] is None
+    again = client.post(f"/api/jobs/{job['id']}/share").json()
+    assert again["id"] != first and again["token"]
+    assert gzip.decompress(store.scores[again["id"]]).decode() == fixed
+    assert gzip.decompress(store.scores[first]).decode() == SCORE  # the old link stays as it was
+
+
 def test_a_link_opens_without_the_engine_and_without_waiting_for_a_scan(app):
     backend = FakeBackend(hold=True)
     client, _, _ = app(backend)

@@ -390,6 +390,91 @@ def test_a_file_named_midi_that_is_not_is_refused_at_upload(make):
     assert refused.json()["detail"] == "This file is not a MIDI file that can be read."
 
 
+# --- corrections from the score editor ---------------------------------------------------------
+
+
+MUSICXML_TYPE = {"Content-Type": "application/vnd.recordare.musicxml+xml"}
+
+
+def save(client, job_id, xml: str):
+    return client.put(f"/api/jobs/{job_id}/score.musicxml", content=xml.encode(),
+                      headers=MUSICXML_TYPE)  # fmt: skip
+
+
+def _soprano_pitches(player: dict) -> list[int]:
+    return [n["pitch"] for n in player["notes"] if n["voice"] == 0 and n["sound"] > 0]
+
+
+def test_a_corrected_score_is_read_again_and_played_from_then_on(make):
+    client, _ = make()
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    assert _soprano_pitches(client.get(f"/api/jobs/{job_id}/player").json()) == [72, 74, 76]
+    fixed = SCORE.replace("<step>D</step><octave>5</octave>", "<step>E</step><octave>5</octave>")
+
+    saved = save(client, job_id, fixed)
+    assert saved.status_code == 200 and _soprano_pitches(saved.json()) == [72, 76, 76]
+    assert client.get(f"/api/jobs/{job_id}/player").json() == saved.json()
+    assert client.get(f"/api/jobs/{job_id}/score.musicxml").text == fixed
+    soprano = _midi(client.get(f"/api/jobs/{job_id}/midi/0/isolated?order=written"))
+    assert [m.note for m in soprano if m.type == "note_on" and m.velocity] == [72, 76, 76]
+
+
+def test_renaming_a_part_decides_who_sings_it(make):
+    client, _ = make()
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    saved = save(client, job_id, SCORE.replace("Soprano Alto", "Tenor Bass")).json()
+    assert [v["name"] for v in saved["voices"]] == ["Tenor", "Bass"]
+
+
+@pytest.mark.parametrize(
+    ("xml", "code", "message"),
+    [
+        ("not a score", 400, "This file is not MusicXML that can be read."),
+        (PIANO_ONLY, 422, "After these changes no part is sung, so they were not saved. "
+                          "Check the part names."),
+    ],
+)  # fmt: skip
+def test_a_correction_that_breaks_the_score_is_refused_and_changes_nothing(
+    make, xml, code, message
+):
+    client, _ = make()
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    before = client.get(f"/api/jobs/{job_id}/player").json()
+    refused = save(client, job_id, xml)
+    assert refused.status_code == code and refused.json()["detail"] == message
+    assert client.get(f"/api/jobs/{job_id}/player").json() == before
+    assert client.get(f"/api/jobs/{job_id}/score.musicxml").text == SCORE
+    assert not list((client.app.state.cfg.work_root / job_id).glob("edited-*"))
+
+
+def test_corrections_wait_for_the_reading_and_are_limited_per_address(make):
+    backend = FakeBackend(hold=True)
+    client, _ = make(backend, edits_per_hour=1)
+    job_id = upload(client).json()["id"]
+    backend.started.wait(5)
+    assert save(client, job_id, SCORE).status_code == 409
+    backend.release.set()
+    wait(client, job_id)
+    assert save(client, job_id, SCORE).status_code == 200
+    assert save(client, job_id, SCORE).status_code == 429
+    assert save(client, "nope", SCORE).status_code == 404
+
+
+def test_only_the_latest_correction_is_kept_and_reports_carry_it(make):
+    client, http = make()
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    save(client, job_id, SCORE.replace("Test Hymn", "First Try"))
+    save(client, job_id, SCORE.replace("Test Hymn", "Second Try"))
+    edited = (client.app.state.cfg.work_root / job_id).glob("edited-*")
+    assert [p.name for p in edited] == ["edited-2.musicxml"]
+    body = {"note": "fixed the alto", "measure": None, "voice": ""}
+    assert client.post(f"/api/jobs/{job_id}/report", json=body).json()["sent"]
+    bundle = _bundle(http.emails()[-1])
+    assert b"Second Try" in bundle.read("edited.musicxml")
+    assert "recognized.musicxml" in bundle.namelist()
+    assert b"Corrected in the editor" in bundle.read("report.json")
+
+
 def test_queue_runs_one_job_at_a_time_and_shows_position(make):
     backend = FakeBackend(hold=True)
     client, _ = make(backend)

@@ -34,10 +34,16 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from shasheetreader.core.midi import Channel, Mix, file_names, write_isolated, write_predominant
 from shasheetreader.core.midi_import import MidiError, midi_to_musicxml
-from shasheetreader.core.normalize import MusicXmlError, musicxml_bytes, parse_musicxml
+from shasheetreader.core.normalize import (
+    MAX_MUSICXML_BYTES,
+    MusicXmlError,
+    musicxml_bytes,
+    parse_musicxml,
+)
 from shasheetreader.omr.audiveris import AudiverisBackend, find_audiveris
 from shasheetreader.omr.base import InvalidPdfError, OmrBackend
 from shasheetreader.pipeline import Order, export_files, title_from_filename
@@ -45,7 +51,7 @@ from shasheetreader.reporting.report import UserNote
 from shasheetreader.reporting.service import PDF_NOTICE, Reporter, report_for_user
 from shasheetreader.video.frames import VideoError, is_video, probe
 from shasheetreader.web.config import WebConfig
-from shasheetreader.web.jobs import Job, JobQueue, ReportSender, State
+from shasheetreader.web.jobs import Job, JobQueue, NoVoicesError, ReportSender, State
 from shasheetreader.web.ratelimit import RateLimiter, client_ip
 from shasheetreader.web.shares import ShareError, Shares, SupabaseStore
 
@@ -148,6 +154,7 @@ def create_app(
     uploads = RateLimiter(cfg.uploads_per_hour)
     links_made = RateLimiter(cfg.shares_per_hour)
     links_opened = RateLimiter(cfg.link_opens_per_hour)
+    edits_saved = RateLimiter(cfg.edits_per_hour)
     chain_lengths: set[int] = set()  # logged once each, to check FORWARDED_HOPS behind a proxy
 
     @asynccontextmanager
@@ -314,10 +321,38 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}/score.musicxml")
     def score_musicxml(job_id: str) -> FileResponse:
-        """The recognized score for Verovio to engrave (spec §9.2)."""
+        """The recognized score for Verovio to engrave (spec §9.2), as last corrected."""
+        return FileResponse(finished(job_id).score,
+                            media_type="application/vnd.recordare.musicxml+xml")  # fmt: skip
+
+    @app.put("/api/jobs/{job_id}/score.musicxml")
+    async def save_score(job_id: str, request: Request) -> dict:
+        """The score as the user corrected it in the editor, whole: read again, and from now on
+        what the player plays and the downloads and shared links hold. Returns the player."""
         job = finished(job_id)
-        score = job.omr.musicxml if job.omr else job.musicxml
-        return FileResponse(score, media_type="application/vnd.recordare.musicxml+xml")
+        too_large = HTTPException(413, "This score is too large to save.")
+        if int(request.headers.get("content-length") or 0) > MAX_MUSICXML_BYTES:
+            raise too_large
+        limited(edits_saved, ip_of(request), "saved changes")
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_MUSICXML_BYTES:
+                raise too_large
+        try:
+            return await run_in_threadpool(queue.save_edit, job, bytes(data))
+        except MusicXmlError as exc:
+            raise HTTPException(400, exc.user_message) from exc
+        except NoVoicesError as exc:
+            raise HTTPException(
+                422,
+                "After these changes no part is sung, so they were not saved. "
+                "Check the part names.",
+            ) from exc
+        except FileNotFoundError as exc:  # the job was removed meanwhile
+            raise HTTPException(
+                404, "This score is no longer here. Please upload it again."
+            ) from exc
 
     def options(job: Job, order: str, tempo: float | None, featured: int | None,
                 vol: str | None, pan: str | None) -> tuple[Order, float, Mix]:  # fmt: skip
@@ -406,6 +441,8 @@ def create_app(
         text = body.note.strip()
         if job.shared:  # so a score shared without the right to can be taken down
             text = f"{text}\n\n(Opened from shared link {job.shared.id}.)".strip()
+        if job.edits:  # the corrections ride along as edited.musicxml
+            text = f"{text}\n\n(Corrected in the editor before this report.)".strip()
         note = UserNote(note=text, measure=body.measure, voice=body.voice.strip())
         outcome = reports.send_now(report_for_user(note, job.omr), job.report_files())
         return {
@@ -422,7 +459,7 @@ def create_app(
         if job.link:  # made already, or opened from one: the same link again
             return {"id": job.link, "token": None, "days": cfg.share_days}
         limited(links_made, ip_of(request), "shared links")
-        score = job.omr.musicxml if job.omr else job.musicxml
+        score = job.score
         title = job.payload.get("title") or title_from_filename(job.filename)
         try:
             link, token = store.make(title, job.filename, job.source, job.payload["warnings"],

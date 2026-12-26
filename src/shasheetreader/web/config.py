@@ -51,6 +51,8 @@ class WebConfig:
     shares_per_hour: int = 10  # links made, per client IP
     # Links opened, per client IP: a whole choir may open one link from one church's wifi.
     link_opens_per_hour: int = 120
+    # Corrected scores saved from the editor, per client IP: each is read again on the server.
+    edits_per_hour: int = 120
 
     @classmethod
     def from_env(cls) -> WebConfig:
@@ -72,6 +74,7 @@ class WebConfig:
             share_days=_number("SHARE_DAYS", cls.share_days),
             shares_per_hour=int(_number("SHARES_PER_HOUR", cls.shares_per_hour)),
             link_opens_per_hour=int(_number("LINK_OPENS_PER_HOUR", cls.link_opens_per_hour)),
+            edits_per_hour=int(_number("EDITS_PER_HOUR", cls.edits_per_hour)),
         )
 
     @property
