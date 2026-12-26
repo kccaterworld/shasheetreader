@@ -11,6 +11,7 @@ import mido
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from videos import frame, page_image, title_card, write_video
 
 from shasheetreader.core.midi import FEATURED_VELOCITY
 from shasheetreader.omr.base import (
@@ -31,6 +32,7 @@ from shasheetreader.web.jobs import (
     NO_VOICES,
     JobQueue,
     ReportSender,
+    Stage,
     State,
     _JobProgress,
 )
@@ -225,6 +227,62 @@ def test_uploads_are_limited_per_address(make):
 def test_upload_size_limit(make):
     client, _ = make(max_upload_mb=0.001)
     assert upload(client).status_code == 413
+
+
+class PageCounter(FakeBackend):
+    """The fake engine, noting how many pages the PDF it was given has."""
+
+    def recognize(self, pdf, workdir, progress=None):
+        with pymupdf.open(pdf) as doc:
+            self.pages_seen = doc.page_count
+        return super().recognize(pdf, workdir, progress)
+
+
+def _video_bytes(tmp_path, shots) -> bytes:
+    return write_video(tmp_path / "upload.mp4", shots).read_bytes()
+
+
+def upload_video(client, data: bytes, name="Ave verum.mp4"):
+    return client.post("/api/jobs", files={"file": (name, data, "video/mp4")})
+
+
+def test_a_video_is_read_from_the_pages_it_shows(make, tmp_path):
+    backend = PageCounter()
+    client, http = make(backend)
+    shots = [(title_card(), 1.5), (frame(page_image(1)), 2.0), (frame(page_image(2)), 2.0)]
+    created = upload_video(client, _video_bytes(tmp_path, shots))
+    assert created.status_code == 201
+    assert created.json()["video"] == {"watched": 0, "total": None}
+    status = wait(client, created.json()["id"])
+    assert status["state"] == "done" and http.posts == []
+    assert backend.pages_seen == 2 and status["pages"]["total"] == 2
+    assert status["video"]["total"] == pytest.approx(5.5, abs=0.6)
+    assert not list((tmp_path / "work").glob("*/video.mp4"))  # gone once its pages were found
+    player = client.get(f"/api/jobs/{status['id']}/player").json()
+    notes = [(w["severity"], w["message"]) for w in player["warnings"] if w["kind"] == "video"]
+    assert ("info", "Read 2 pages from a 360p video.") in notes
+    small = [text for severity, text in notes if severity == "warn"]
+    assert len(small) == 1 and "staff lines are 4.0 pixels apart" in small[0]
+    assert not any(w["kind"] == "scanned_pages" for w in player["warnings"])
+
+
+def test_a_video_too_long_or_not_a_video_is_refused_at_upload(make, tmp_path):
+    client, _ = make(max_video_minutes=0.05)
+    long = upload_video(client, _video_bytes(tmp_path, [(frame(page_image(1)), 4.0)]))
+    assert long.status_code == 400 and "can be read" in long.json()["detail"]
+    fake = upload_video(client, b"not a video at all")
+    assert fake.status_code == 400
+    assert fake.json()["detail"] == "This file is not a video that can be read."
+    assert not list((tmp_path / "work").iterdir())
+
+
+def test_a_video_without_music_fails_plainly_and_is_not_reported(make, tmp_path):
+    client, http = make()
+    created = upload_video(client, _video_bytes(tmp_path, [(title_card(), 2.0)]))
+    status = wait(client, created.json()["id"])
+    assert status["state"] == "failed"
+    assert status["error"] == "No sheet music was found in this video."
+    assert status["report"] is None and http.posts == []
 
 
 def test_queue_runs_one_job_at_a_time_and_shows_position(make):
@@ -595,3 +653,11 @@ def test_a_page_the_engine_failed_on_is_named_and_reported(make):
     [note] = [w for w in player["warnings"] if w["kind"] == "page_failed"]
     assert note["severity"] == "warn"
     assert note["message"].startswith("Page 7 could not be read")
+
+
+def test_finding_the_pages_in_a_video_stops_when_cancelled(queue, tmp_path):
+    job = queue.create("1.2.3.4", "v.mp4")
+    job.video = write_video(job.workdir / "video.mp4", [(frame(page_image(1)), 2.0)])
+    job.cancel.set()
+    queue.run(job)
+    assert job.state is State.CANCELLED and job.stage is Stage.FINDING_PAGES

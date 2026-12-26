@@ -9,6 +9,7 @@ To run:
 ```bash
 uv run shasheetreader score.pdf --out out/          # PDF -> one MIDI pair per voice + a zip
 uv run shasheetreader score.pdf --out out/ --written --tempo 84
+uv run shasheetreader score.mp4 --out out/          # a video showing the score page by page
 uv run shasheetreader score.musicxml --out out/     # skip OMR
 uv run shasheetreader-web                           # the web API on http://127.0.0.1:8000
 ```
@@ -119,6 +120,7 @@ other voice keeps the level the user set. Each voice has its own MIDI channel.
 | `SHASHEETREADER_STATIC` | – | built frontend to serve at `/` |
 | `UPLOADS_PER_HOUR` | 20 | per client address |
 | `MAX_UPLOAD_MB` | 0 | 0 means no limit (none chosen yet, spec §9.4) |
+| `MAX_VIDEO_MINUTES` | 20 | longer score videos are refused at upload |
 | `SESSION_MINUTES` | 60 | a finished job nobody has looked at for this long is deleted |
 | `ABANDON_SECONDS` | 300 | a queued or running job nobody asks about is cancelled |
 | `OMR_TIMEOUT_SECONDS` | 900 | per PDF, across its batches, at least |

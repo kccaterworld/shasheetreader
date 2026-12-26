@@ -36,6 +36,9 @@ class WebConfig:
     # A long PDF gets this long per page instead: the engine takes 20-130 s a page.
     omr_seconds_per_page: float = 120
     max_upload_mb: float = 0  # 0: no limit (spec §9.4 has chosen none yet)
+    # A score video longer than this is refused: finding its pages takes about a fifth of its
+    # length at 720p, and a piece is rarely over ten minutes.
+    max_video_minutes: float = 20
     # Trusted proxies in front of the server. 0 uses the socket's address; N takes the Nth
     # address from the right of X-Forwarded-For, which the outermost trusted proxy wrote.
     forwarded_hops: int = 0
@@ -53,6 +56,7 @@ class WebConfig:
             omr_timeout_seconds=_number("OMR_TIMEOUT_SECONDS", cls.omr_timeout_seconds),
             omr_seconds_per_page=_number("OMR_SECONDS_PER_PAGE", cls.omr_seconds_per_page),
             max_upload_mb=_number("MAX_UPLOAD_MB", cls.max_upload_mb),
+            max_video_minutes=_number("MAX_VIDEO_MINUTES", cls.max_video_minutes),
             forwarded_hops=int(_number("FORWARDED_HOPS", cls.forwarded_hops)),
             user_reports_per_job=int(_number("USER_REPORTS_PER_JOB", cls.user_reports_per_job)),
             static_dir=Path(static) if static else None,

@@ -8,14 +8,26 @@
     onreport,
   }: { status: JobStatus; oncancel: () => void; onagain: () => void; onreport: () => void } = $props();
 
-  const STAGES: { key: Stage; name: string; hint: string }[] = [
+  const PDF_STAGES: { key: Stage; name: string; hint: string }[] = [
     { key: 'rendering', name: 'Opening the PDF', hint: 'pages and layout' },
     { key: 'recognizing', name: 'Reading the music', hint: 'notes, rhythms, lyrics' },
     { key: 'analyzing', name: 'Finding the voices', hint: 'singers, piano, divisi' },
     { key: 'exporting', name: 'Making the tracks', hint: 'MIDI and the player' },
   ];
+  const VIDEO_STAGES = [
+    { key: 'finding_pages' as Stage, name: 'Finding the pages', hint: 'each page the video shows' },
+    { ...PDF_STAGES[0], name: 'Opening the pages' },
+    ...PDF_STAGES.slice(1),
+  ];
+  const STAGES = $derived(status.video ? VIDEO_STAGES : PDF_STAGES);
 
   const current = $derived(status.state === 'queued' ? -1 : STAGES.findIndex((s) => s.key === status.stage));
+  const watched = $derived(status.video?.total ? status.video.watched / status.video.total : 0);
+
+  function clock(seconds: number): string {
+    const whole = Math.floor(seconds);
+    return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+  }
   const total = $derived(status.pages.total ?? 0);
   const pagesLeft = $derived(Math.max(0, total - status.pages.done));
 
@@ -33,7 +45,7 @@
   }
 
   // A step's small print: how it went, or what it does; how long reading will take, up front.
-  function note(i: number, stage: (typeof STAGES)[number]): string {
+  function note(i: number, stage: (typeof PDF_STAGES)[number]): string {
     if (i < current) return 'done';
     if (i === current) return 'now';
     if (stage.key === 'recognizing' && total) return `${about(total)} for ${total} ${total === 1 ? 'page' : 'pages'}`;
@@ -51,7 +63,7 @@
       <p class="error" role="alert">{status.error}</p>
       {#if status.report?.notice}<p class="notice" role="note">{status.report.notice}</p>{/if}
       <div class="row-buttons">
-        <button class="btn primary" onclick={onagain}>Try another PDF</button>
+        <button class="btn primary" onclick={onagain}>Try another score</button>
         <button class="btn ghost" onclick={onreport}>Tell us what you expected</button>
       </div>
     {:else}
@@ -67,6 +79,12 @@
             <span class="led" aria-hidden="true"></span>
             <strong>{stage.name}</strong>
             <small>{note(i, stage)}</small>
+            {#if i === current && stage.key === 'finding_pages' && status.video?.total}
+              <div class="detail">
+                <span class="bar"><i style="width: {100 * watched}%"></i></span>
+                <small>{clock(status.video.watched)} of {clock(status.video.total)} watched</small>
+              </div>
+            {/if}
             {#if i === current && stage.key === 'recognizing' && total}
               <div class="detail">
                 <span class="bar"><i style="width: {(100 * status.pages.done) / total}%"></i></span>

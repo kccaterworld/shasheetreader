@@ -249,6 +249,10 @@ def user_warnings(analysis: Analysis) -> list[dict]:
                 f"The time signature{where} looked wrong and was corrected. Check that the "
                 "rhythm sounds right there.",
                 [i for n in at for i in numbers.get(n, [])])  # fmt: skip
+        for w in by_kind.get(WarningKind.VIDEO, []):
+            # The first says what was found; the others are what will read badly.
+            found = w.message.startswith("Read ")
+            add(str(WarningKind.VIDEO), "Video", "info" if found else "warn", w.message)
         scanned = sorted({w.page for w in by_kind.get(WarningKind.SCANNED_PAGES, []) if w.page})
         if scanned:
             pages = "This PDF looks" if len(scanned) == omr.pages else (

@@ -36,6 +36,8 @@ from shasheetreader.reporting.service import (
     report_for_analysis,
     report_for_exception,
 )
+from shasheetreader.video.convert import VideoPdf, video_to_pdf
+from shasheetreader.video.frames import VideoError
 from shasheetreader.web.config import WebConfig
 from shasheetreader.web.summary import player_payload
 
@@ -55,6 +57,7 @@ class State(StrEnum):
 class Stage(StrEnum):
     """Spec §9.2's stages, in order. The report stage names follow spec §3."""
 
+    FINDING_PAGES = "finding_pages"  # a video only: the pages it shows, written as a PDF
     RENDERING = "rendering"  # opening the PDF, splitting long ones into batches
     RECOGNIZING = "recognizing"  # the OMR engine, page by page
     ANALYZING = "analyzing"  # normalize, classify, voices, performed order
@@ -62,9 +65,9 @@ class Stage(StrEnum):
 
     @property
     def report_stage(self) -> str:
-        return {"rendering": "omr", "recognizing": "omr", "analyzing": "analysis"}.get(
-            self.value, "midi"
-        )
+        stages = {"finding_pages": "video", "rendering": "omr", "recognizing": "omr",
+                  "analyzing": "analysis"}  # fmt: skip
+        return stages.get(self.value, "midi")
 
 
 # Plain-language failures for the stages after OMR (OMR errors carry their own, spec §11.1).
@@ -98,6 +101,8 @@ class Job:
     pages_done: int = 0
     pages_total: int | None = None
     reading_since: float | None = None  # when the engine began on the first page
+    video: Path | None = None  # the upload, when it is a video; its pages become `pdf`
+    watched: tuple[float, float] | None = None  # (seconds, of seconds) of the video looked at
     error: str | None = None
     omr: OmrResult | None = None
     analysis: Analysis | None = None
@@ -128,7 +133,7 @@ class Job:
         The engine's .omr book is left out: it is large, and a bundle over the email limit
         loses every attachment, the PDF included.
         """
-        files = {"score.pdf": self.pdf}
+        files = {"score.pdf": self.pdf} if self.pdf.exists() else {}
         omr_dir = self.workdir / "omr"
         musicxml = self.omr.musicxml if self.omr else next(omr_dir.glob("*.corrected.musicxml"),
                                                             None)  # fmt: skip
@@ -332,8 +337,11 @@ class JobQueue:
         """
         job.state, job.stage, job.started = State.RUNNING, Stage.RENDERING, self.clock()
         try:
+            found = self._find_pages(job) if job.video else None
             progress = _JobProgress(job, self.clock)
             job.omr = self.backend.recognize(job.pdf, job.workdir / "omr", progress)
+            if found:
+                found.annotate(job.omr)
             job.stage = Stage.ANALYZING
             analysis = analyze(
                 job.omr.musicxml,
@@ -354,7 +362,7 @@ class JobQueue:
             job.state = State.DONE
         except OmrCancelledError:
             job.state = State.CANCELLED
-        except InvalidPdfError as exc:  # the user's file, not our failure: nothing to report
+        except (InvalidPdfError, VideoError) as exc:  # the user's file: nothing to report
             self._fail(job, exc.user_message)
         except NoVoicesError:
             self._report(job, lambda: report_for_analysis(job.analysis))
@@ -368,6 +376,21 @@ class JobQueue:
             self._fail(job, STAGE_FAILURE.get(job.stage, OmrError.user_message))
         finally:
             job.finished = self.clock()
+
+    def _find_pages(self, job: Job) -> VideoPdf:
+        """The pages the job's video shows, as its PDF. The video goes once they are found."""
+        job.stage = Stage.FINDING_PAGES
+
+        def watched(seconds: float, total: float) -> None:
+            if job.cancel.is_set():
+                raise OmrCancelledError("cancelled while finding the pages in the video")
+            job.watched = (seconds, total)
+
+        found = video_to_pdf(job.video, job.pdf, watched)
+        job.pages_total = len(found.pages)
+        job.video.unlink(missing_ok=True)
+        job.stage = Stage.RENDERING
+        return found
 
     def _fail(self, job: Job, message: str) -> None:
         job.error = message

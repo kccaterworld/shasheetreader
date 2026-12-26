@@ -1,7 +1,7 @@
 // The API's shapes, as src/shasheetreader/web/app.py and summary.py send them.
 
 export type JobState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
-export type Stage = 'rendering' | 'recognizing' | 'analyzing' | 'exporting';
+export type Stage = 'finding_pages' | 'rendering' | 'recognizing' | 'analyzing' | 'exporting';
 export type Order = 'performed' | 'written';
 
 export interface JobStatus {
@@ -11,6 +11,7 @@ export interface JobStatus {
   stage: Stage | null;
   position: number; // 1 = next to run; 0 = not waiting
   pages: { done: number; total: number | null };
+  video: { watched: number; total: number | null } | null; // seconds; only for a video upload
   seconds_per_page: number | null; // this score's pace so far, once a page is read
   error: string | null;
   report: { state: 'sending' | 'sent' | 'not_sent'; notice: string | null } | null;

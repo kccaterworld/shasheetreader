@@ -30,6 +30,7 @@ from shasheetreader.omr.base import InvalidPdfError, OmrBackend
 from shasheetreader.pipeline import Order, export_files
 from shasheetreader.reporting.report import UserNote
 from shasheetreader.reporting.service import PDF_NOTICE, Reporter, report_for_user
+from shasheetreader.video.frames import VideoError, is_video, probe
 from shasheetreader.web.config import WebConfig
 from shasheetreader.web.jobs import Job, JobQueue, ReportSender, State
 from shasheetreader.web.ratelimit import RateLimiter, client_ip
@@ -56,6 +57,18 @@ def check_pdf(path: Path) -> int:
         if doc.page_count == 0:
             raise InvalidPdfError("no pages")
         return doc.page_count
+
+
+def check_video(path: Path, max_minutes: float) -> None:
+    """Upload-time check of a video: one that opens, with a picture, not too long to watch."""
+    info = probe(path)
+    if not info.width or not info.height:
+        raise VideoError("This file has no picture in it, only sound.")
+    if max_minutes and info.seconds > max_minutes * 60:
+        raise VideoError(
+            f"This video is {info.seconds / 60:.0f} minutes long; videos of up to "
+            f"{max_minutes:g} minutes can be read."
+        )
 
 
 class UserReportIn(BaseModel):
@@ -112,6 +125,10 @@ def create_app(
                 "state": job.report.state,
                 "notice": PDF_NOTICE if job.report.pdf_included else None,
             }
+        video = None
+        if job.video:  # seconds of the video looked at, while its pages are found
+            watched, total = job.watched or (0.0, None)
+            video = {"watched": watched, "total": total}
         return {
             "id": job.id,
             "filename": job.filename,
@@ -119,6 +136,7 @@ def create_app(
             "stage": job.stage,
             "position": queue.position(job),
             "pages": {"done": job.pages_done, "total": job.pages_total},
+            "video": video,
             "seconds_per_page": job.seconds_per_page(queue.clock()),
             "error": job.error,
             "report": report,
@@ -155,9 +173,11 @@ def create_app(
             )
         name = Path(file.filename or "score.pdf").name[:200]
         job = queue.create(ip, name)
+        if is_video(Path(name)):
+            job.video = job.workdir / f"video{Path(name).suffix.lower()}"
         try:
             size = 0
-            with job.pdf.open("wb") as out:
+            with (job.video or job.pdf).open("wb") as out:
                 while chunk := file.file.read(CHUNK):
                     size += len(chunk)
                     if limit and size > limit:
@@ -165,8 +185,11 @@ def create_app(
                             413, f"This file is larger than {cfg.max_upload_mb:g} MB."
                         )
                     out.write(chunk)
-            job.pages_total = check_pdf(job.pdf)
-        except InvalidPdfError as exc:
+            if job.video:
+                check_video(job.video, cfg.max_video_minutes)
+            else:
+                job.pages_total = check_pdf(job.pdf)
+        except (InvalidPdfError, VideoError) as exc:
             queue.discard(job)
             raise HTTPException(400, exc.user_message) from exc
         except BaseException:
