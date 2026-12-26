@@ -186,6 +186,12 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
   color: var(--danger-text, inherit); font-size: 14px; line-height: 1.5; }
 .foot { padding: 18px; text-align: center; font-size: 12px; line-height: 1.6; color: var(--muted); }
 .foot a { color: var(--muted); }
+.foot table { margin: 0 auto; border-collapse: collapse; }
+.foot td { padding: 1px 10px; vertical-align: top; }
+@media (max-width: 640px) { /* one line under another on a phone, not two squeezed columns */
+  .foot table, .foot tbody, .foot tr, .foot td { display: block; }
+  .foot td { padding: 2px 0; }
+}
 
 .steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; background: var(--line);
   border: 1px solid var(--line); border-radius: var(--radius-in, 8px); overflow: hidden; }
