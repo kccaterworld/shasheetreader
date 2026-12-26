@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -23,6 +24,7 @@ from shasheetreader.core.normalize import NormalizeReport, normalize
 from shasheetreader.core.performance import PerformedMeasure, expand
 from shasheetreader.core.voices import assign_voices
 from shasheetreader.omr.base import OmrBackend, OmrResult
+from shasheetreader.video.convert import video_to_pdf
 
 # Score-level warnings that send a report (spec §11.2): the classification fallback means the
 # exported tracks may include instruments or miss singers.
@@ -183,6 +185,24 @@ def convert_pdf(
     return convert_musicxml(omr.musicxml, workdir / "midi", order, tempo_bpm, omr=omr,
                             timings={"omr": omr.seconds},
                             fallback_title=title_from_filename(pdf.name))  # fmt: skip
+
+
+def convert_video(
+    video: Path,
+    workdir: Path,
+    backend: OmrBackend,
+    order: Order = Order.PERFORMED,
+    tempo_bpm: float | None = None,
+    progress: Callable[[float, float], None] | None = None,
+) -> Conversion:
+    """The pages a score video shows, read as a PDF of them. `progress(seconds_watched,
+    seconds_total)` follows the finding of pages. VideoError and OmrError propagate."""
+    found = video_to_pdf(video, workdir / "video" / f"{video.stem}.pdf", progress)
+    omr = backend.recognize(found.pdf, workdir / "omr")
+    found.annotate(omr)
+    return convert_musicxml(omr.musicxml, workdir / "midi", order, tempo_bpm, omr=omr,
+                            timings={"omr": omr.seconds},
+                            fallback_title=title_from_filename(video.name))  # fmt: skip
 
 
 def _zip(conversion: Conversion, dest: Path) -> Path | None:

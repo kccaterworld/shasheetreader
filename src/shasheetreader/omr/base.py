@@ -24,6 +24,7 @@ class WarningKind(StrEnum):
     SCANNED_PAGES = "scanned_pages"  # pages are images, which recognize less reliably
     PAGES_SKIPPED = "pages_skipped"  # the engine found no music it could read on a page
     PAGE_FAILED = "page_failed"  # the engine crashed on a page: its music is missing
+    VIDEO = "video"  # what reading the pages out of a video found
 
 
 # Spec §11.2: these are auto-detected issues that send an error report.

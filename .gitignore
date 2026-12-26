@@ -29,3 +29,6 @@ eval/corpus/scans/*
 !eval/corpus/scans/README.md
 real-pdfs/
 eval/corpus/real/
+real-videos/
+eval/corpus/mutopia-video-*/
+out/
