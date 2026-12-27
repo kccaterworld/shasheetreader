@@ -77,6 +77,7 @@ export const saveScore = (id: string, xml: string) =>
       });
 
 export function report(id: string, note: string, measure: number | null, voice: string): Promise<ReportResult> {
+  if (isLocal(id)) return local.report(id, note, measure, voice);
   return call(at(`/api/jobs/${id}/report`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -126,5 +127,7 @@ export type Download = { kind: 'zip' } | { kind: 'midi'; voice: number; part: 'i
 export function downloadClick(e: MouseEvent, id: string, what: Download, query: string, onError: (message: string) => void) {
   if (!isLocal(id)) return;
   e.preventDefault();
-  local.download(id, what, query).catch((err) => onError(err instanceof ApiError ? err.message : String(err)));
+  local
+    .download(id, what, query)
+    .catch((err) => onError(err instanceof ApiError ? [err.message, err.notice].filter(Boolean).join(' ') : String(err)));
 }

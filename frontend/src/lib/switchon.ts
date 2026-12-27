@@ -4,14 +4,10 @@
 // (deploy/switch-on.sql). The function holds the webhook, sends a fixed message, and sends at
 // most one every 15 minutes however often it is called.
 
-// Vite writes these in at build time (the Pages build, from the repository's variables); under
-// Node (the tests) there is no import.meta.env.
-const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-const project = (env?.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
-const publishableKey = (env?.VITE_SUPABASE_PUBLISHABLE_KEY ?? '').trim();
+import { configured, project, publishableKey } from './supabase.ts';
 
 /** Whether this page was built with somewhere to ask. */
-export const canAsk = /^https?:\/\/[^/]+$/.test(project) && publishableKey !== '';
+export const canAsk = configured;
 
 /** What the visitor is waiting for: a shared link, or reading a scan or video. */
 export type Wanted = 'link' | 'upload';

@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { ApiError, report } from '../lib/api';
+  import { ApiError, isLocal, report } from '../lib/api';
+  import { NOTICE as SCORE_NOTICE } from '../lib/reports';
 
-  // The notice is fixed by spec §9.2 and shown before the user sends anything.
-  const NOTICE = 'Including your PDF in the error report — it will be sent to the developer.';
+  // The notice is fixed by spec §9.2 and shown before the user sends anything. A score opened in
+  // this browser (lib/local.ts) has no PDF: its report carries the score.
+  const PDF_NOTICE = 'Including your PDF in the error report — it will be sent to the developer.';
 
   let {
     jobId,
@@ -10,6 +12,9 @@
     measures = 0,
     open = $bindable(false),
   }: { jobId: string; voices?: string[]; measures?: number; open?: boolean } = $props();
+
+  const here = $derived(isLocal(jobId));
+  const NOTICE = $derived(here ? SCORE_NOTICE : PDF_NOTICE);
 
   let dialog: HTMLDialogElement;
   let note = $state('');
@@ -31,7 +36,7 @@
     try {
       const r = await report(jobId, note.trim(), measure, voice);
       result = r.sent
-        ? { ok: true, text: 'Sent. Thank you — the developer gets your PDF and this score’s data.' }
+        ? { ok: true, text: `Sent. Thank you — the developer gets ${here ? 'this score and your note' : 'your PDF and this score’s data'}.` }
         : { ok: false, text: 'The report could not be sent right now. Please try again later.' };
       if (r.sent) {
         note = '';

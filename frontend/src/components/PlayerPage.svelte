@@ -15,6 +15,7 @@
   import Brand from './Brand.svelte';
   import ThemePicker from './ThemePicker.svelte';
   import ReportDialog from './ReportDialog.svelte';
+  import { canReport } from '../lib/reports';
   import ShareDialog from './ShareDialog.svelte';
   import Practice from './Practice.svelte';
   import ScorePanel from './ScorePanel.svelte';
@@ -31,8 +32,8 @@
   let xml = $state('');
   let error = $state('');
   let downloadError = $state('');
-  // Opened in this browser while no computer was on (lib/local.ts): its files are made here, and
-  // sharing and problem reports wait for a computer.
+  // Opened in this browser while no computer was on (lib/local.ts): its files are made here,
+  // sharing waits for a computer, and problem reports go through Supabase if the page has one.
   // svelte-ignore state_referenced_locally (each score gets a player of its own: App keys it by id)
   const here = api.isLocal(jobId);
   const get = (what: api.Download) => (e: MouseEvent) =>
@@ -252,7 +253,8 @@
       <div class="actions">
         <ThemePicker />
         {#if status.sharing}<button class="btn ghost" onclick={() => (shareOpen = true)}>Share</button>{/if}
-        {#if !here}<button class="btn ghost" onclick={() => (reportOpen = true)}>Report a problem</button>{/if}
+        {#if !here || canReport}<button class="btn ghost" onclick={() => (reportOpen = true)}>Report a problem</button
+          >{/if}
         <button class="btn ghost" onclick={leave}>New score</button>
         <a class="btn primary" href={api.zipUrl(jobId, query)} download={player.downloads.zip} onclick={get({ kind: 'zip' })}
           >Download all</a
@@ -350,7 +352,8 @@
         {#if status.report?.notice}<p class="notice notice-banner" role="note">{status.report.notice}</p>{/if}
         {#if here}
           <p class="notice notice-banner" role="note">
-            Opened here in your browser, as the score reader is off. Sharing and problem reports work again once it's on.
+            Opened here in your browser, as the score reader is off. {canReport ? 'Sharing works' : 'Sharing and problem reports work'}
+            again once it's on.
           </p>
         {/if}
         {#if player.warnings.length}

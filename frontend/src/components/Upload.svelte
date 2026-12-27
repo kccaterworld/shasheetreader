@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ApiError, upload } from '../lib/api';
   import { warm } from '../lib/local';
+  import { canReport } from '../lib/reports';
   import SwitchOn from './SwitchOn.svelte';
   import type { JobStatus, Source } from '../lib/types';
 
@@ -98,6 +99,7 @@
   let sending = $state(false);
   let sent = $state(0);
   let error = $state('');
+  let notice = $state(''); // a report about the failure carried the file
   let checking = $state(false);
   let warmed = false;
 
@@ -128,6 +130,7 @@
   async function send(file: File | undefined) {
     if (!file || sending) return;
     error = '';
+    notice = '';
     const found = kindOf(file);
     if (!found) {
       error = 'Please choose a PDF, a video of the score, or a MusicXML or MIDI file.';
@@ -144,6 +147,7 @@
       onstarted(await upload(file, (f) => (sent = f)));
     } catch (e) {
       error = e instanceof ApiError ? e.message : 'The upload failed. Please try again.';
+      notice = (e instanceof ApiError && e.notice) || '';
     } finally {
       sending = false;
     }
@@ -160,10 +164,10 @@
   <div class="panel-head"><h2>New score</h2></div>
   <div class="panel-body">
     <div class="lede">
-      <h1>Upload a choir score.<br /><span>Hear every voice.</span></h1>
+      <h1>Upload a choir score.<br /></h1>
       <p>
         Choral sheet music becomes a practice track for each part — soprano, alto, tenor, bass, divisi — with the
-        score to follow along, a pitch check of your own singing, and MIDI files to take home.
+        score to follow along, a pitch check of your own singing, and MIDI files to download.
       </p>
     </div>
 
@@ -252,6 +256,7 @@
     </label>
 
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if notice}<p class="notice" role="note">{notice}</p>{/if}
 
     <ul class="facts">
       {#if offline && !needsComputer(kind)}
@@ -261,8 +266,13 @@
         </li>
       {/if}
       {#each FACTS[kind] as fact}<li>{fact}</li>{/each}
-      {#if offline && !needsComputer(kind)}
+      {#if offline && !needsComputer(kind) && !canReport}
         <li>Your file stays in this browser: nothing is uploaded, and no error report is sent.</li>
+      {:else if offline && !needsComputer(kind)}
+        <li>
+          Your file stays in this browser. If reading it goes wrong, it may be sent to the developer in an error report —
+          you'll be told when that happens.
+        </li>
       {:else}
         <li>
           Your file is deleted when you leave. If reading goes wrong, it may be sent to the developer in an error report —

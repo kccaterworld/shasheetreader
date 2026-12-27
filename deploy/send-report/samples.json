@@ -1,0 +1,100 @@
+[
+  {
+    "report": {
+      "created": "2026-12-27T01:40:00+00:00",
+      "detail": "bar 12 in /tmp/shasheetreader/abc/score.musicxml has 0x1f voices",
+      "error_type": "RuntimeError",
+      "pages": null,
+      "report_id": "0a1b2c3d",
+      "stack_trace": "Traceback (most recent call last):\n  ...\nRuntimeError: bar 12",
+      "stage": "browser-open",
+      "timings": {},
+      "trigger": "crash",
+      "user": {
+        "measure": null,
+        "note": "",
+        "voice": ""
+      },
+      "versions": {
+        "platform": "Emscripten-4.0.9-wasm32",
+        "python": "3.14.2",
+        "reader": "browser"
+      },
+      "warnings": []
+    },
+    "signature": "cbdf571cef40",
+    "summary": "report:    0a1b2c3d\nsignature: cbdf571cef40\ntrigger:   crash\nstage:     browser-open\nerror:     RuntimeError\ncreated:   2026-12-27T01:40:00+00:00\n\ndetail:\nbar 12 in /tmp/shasheetreader/abc/score.musicxml has 0x1f voices\n"
+  },
+  {
+    "report": {
+      "created": "2026-12-27T02:00:00+00:00",
+      "detail": "classification_fallback: no part could be classified; all treated as vocal",
+      "error_type": "classification_fallback",
+      "pages": 3,
+      "report_id": "deadbeef",
+      "stack_trace": "",
+      "stage": "analysis",
+      "timings": {
+        "analysis": 0.123,
+        "export": 2.71
+      },
+      "trigger": "auto",
+      "user": {
+        "measure": null,
+        "note": "",
+        "voice": ""
+      },
+      "versions": {},
+      "warnings": [
+        "classification_fallback: no part could be classified; all treated as vocal",
+        "tempo: none printed, 100 BPM assumed"
+      ]
+    },
+    "signature": "d233aea23170",
+    "summary": "report:    deadbeef\nsignature: d233aea23170\ntrigger:   auto\nstage:     analysis\nerror:     classification_fallback\ncreated:   2026-12-27T02:00:00+00:00\npages:     3\n\ndetail:\nclassification_fallback: no part could be classified; all treated as vocal\n\nwarnings:\n  - classification_fallback: no part could be classified; all treated as vocal\n  - tempo: none printed, 100 BPM assumed\n\ntimings: analysis=0.1s, export=2.7s\n"
+  },
+  {
+    "report": {
+      "created": "2026-12-27T03:15:09+00:00",
+      "detail": "",
+      "error_type": "user_reported",
+      "pages": null,
+      "report_id": "12345678",
+      "stack_trace": "",
+      "stage": "player",
+      "timings": {},
+      "trigger": "user",
+      "user": {
+        "measure": 6,
+        "note": "the alto is a third low\n\n(Corrected in the editor before this report.)",
+        "voice": "Alto"
+      },
+      "versions": {},
+      "warnings": []
+    },
+    "signature": "30edd7fb1ff0",
+    "summary": "report:    12345678\nsignature: 30edd7fb1ff0\ntrigger:   user\nstage:     player\nerror:     user_reported\ncreated:   2026-12-27T03:15:09+00:00\n\nuser said: the alto is a third low\n\n(Corrected in the editor before this report.) [measure 6, Alto]\n"
+  },
+  {
+    "report": {
+      "created": "2026-12-27T03:16:00+00:00",
+      "detail": "",
+      "error_type": "user_reported",
+      "pages": null,
+      "report_id": "abcdef01",
+      "stack_trace": "",
+      "stage": "player",
+      "timings": {},
+      "trigger": "user",
+      "user": {
+        "measure": null,
+        "note": "",
+        "voice": "Tenor 2"
+      },
+      "versions": {},
+      "warnings": []
+    },
+    "signature": "30edd7fb1ff0",
+    "summary": "report:    abcdef01\nsignature: 30edd7fb1ff0\ntrigger:   user\nstage:     player\nerror:     user_reported\ncreated:   2026-12-27T03:16:00+00:00\n\nuser said: (no note) [Tenor 2]\n"
+  }
+]

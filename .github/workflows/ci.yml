@@ -47,6 +47,18 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  report-function:
+    # deploy/send-report: the Supabase function that sends the page's error reports.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno test --allow-env --allow-read=deploy/send-report --no-lock deploy/send-report/
+        env:
+          SEND_REPORT_TEST: "1"
+
   deploy:
     needs: [python, frontend]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.HF_SPACE != ''

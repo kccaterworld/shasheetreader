@@ -236,3 +236,14 @@ def test_every_request_names_itself(monkeypatch):
     for request in sent:
         assert request.get_header("User-agent") == transport.USER_AGENT
     assert sent[1].get_header("Apikey") == "k"
+
+
+def test_the_page_relay_samples_match_this_reporter():
+    """deploy/send-report/index.ts copies ErrorReport's signature and summary; its tests check
+    them against samples.json, and this checks samples.json against the real thing."""
+    relay = Path(__file__).parents[1] / "deploy/send-report"
+    samples = json.loads((relay / "samples.json").read_text())
+    for sample in samples:
+        fields = dict(sample["report"])
+        report = ErrorReport(**{**fields, "user": UserNote(**fields["user"])})
+        assert (report.signature, report.summary()) == (sample["signature"], sample["summary"])

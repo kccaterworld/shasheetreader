@@ -90,7 +90,7 @@ runs. It needs no changes to your router.
 2. On the DNS page, [https://login.tailscale.com/admin/dns](https://login.tailscale.com/admin/dns),
    turn on **MagicDNS** and then **HTTPS Certificates**.
 
-This is your own account. Kemal's computers aren't in it, and yours won't be in his.
+This is your own account. Kemal's computers aren't in it, and yours won't be in theirs.
 
 ## 7. Run the script
 
@@ -221,6 +221,46 @@ can't reach them. To change the webhook later, edit `switch_on_webhook` in Proje
 Vault. A Supabase project on the free plan pauses after a week without use; then the button says
 the request didn't go through.
 
+### Error reports while no computer is on, once
+
+When no computer is on, scores opened in the browser can still send error reports, as a computer
+would: a crash, a score in which nothing is sung, a reading that had to guess which parts are sung,
+and the Report a problem button. The page can't hold the Brevo or Discord keys, so it sends each
+report to a function in the Supabase project (an Edge Function), which holds them and sends the
+same email and Discord ping a computer sends. Until this is set up, the page sends nothing and
+says so.
+
+It needs the two repository variables from the button above (`SUPABASE_URL` and
+`SUPABASE_PUBLISHABLE_KEY`). Then, in the Supabase dashboard:
+
+1. Open the SQL editor, paste [`send-report.sql`](send-report.sql), and run it. It sets the
+   limits below.
+2. Open Edge Functions, and deploy a new function with the editor. Name it `send-report`
+   exactly, replace the example code with the whole of
+   [`send-report/index.ts`](send-report/index.ts), and deploy it.
+3. In the function's settings, turn off **Verify JWT** (JWT verification) and save. The page
+   calls it with the publishable key, which isn't a JWT; the function checks the key itself.
+4. In Edge Functions > Secrets, add five secrets with the same names and values as in `.env`:
+   `BREVO_API_KEY`, `REPORT_EMAIL_TO`, `REPORT_EMAIL_FROM`, `REPORT_EMAIL_FROM_NAME` and
+   `DISCORD_WEBHOOK_URL`.
+
+Nothing on GitHub changes: the page already knows where to send. To see whether reports go
+through, open the function's Logs in the dashboard; a failure to email or ping is logged there.
+
+Anyone can call the function, since the page is public, so it trusts nothing it's sent:
+- **Limits** (`send-report.sql`): the same failure once a day, at most 20 reports an hour in all,
+  and at most 5 an hour from one visitor, counted by a hash of their address. A user's own report
+  is never taken for a duplicate.
+- **Only scores:** it takes the report's own fields, each up to a set size, and only files named
+  as the page names them (`score.musicxml`, `edited.musicxml`, or the file being opened) that look
+  like MusicXML or MIDI, up to 6 MB zipped. It builds the email's zip itself.
+- **The same email:** the subject, `report.json` and `summary.txt` are what a computer sends, so
+  the diagnostics CLI reads both alike. `report.json` says `"reader": "browser"`, and the
+  Discord ping ends "from the page, with no computer on". `samples.json` and the tests on both
+  sides keep the function's summary and signature the same as `reporting/report.py`'s.
+
+If you change a Brevo or Discord key, change it in the function's secrets too.
+
 ### How it works
 
 - **One fixed address for the page.** When the page opens, it asks every computer on the list at
@@ -277,8 +317,8 @@ ALLOWED_ORIGINS=http://127.0.0.1:8090 uv run shasheetreader-web --port 8001
 ## When no computer is on
 
 The page still opens MusicXML and MIDI files: it reads them in the browser, with the server's own
-Python running under Pyodide (Python compiled for browsers). Reading scans, shared links and
-problem reports need a computer.
+Python running under Pyodide (Python compiled for browsers). Reading scans and shared links need
+a computer.
 
 | Feature | Without a computer |
 | --- | --- |
@@ -288,15 +328,17 @@ problem reports need a computer.
 | Downloads (MIDI, zip, MusicXML) | Yes, made in the browser: the same files a computer makes |
 | Reading PDFs and videos | No: Audiveris is a Java program with no browser version |
 | Shared links, opening or making | No: they need the computers' Supabase key (they could move to Supabase's own functions) |
-| Problem reports | No: they need the Brevo and Discord keys |
+| Problem reports | Yes, once [set up](#error-reports-while-no-computer-is-on-once): a Supabase function holds the keys and sends them |
 | Asking for a computer to be switched on | Yes, once [set up](#the-ask-for-it-to-be-switched-on-button-once): Supabase sends the Discord message |
 
 - **On the page:** the upload page says the score reader is off, offers MusicXML and MIDI, and
   keeps looking for a computer. Once one answers, new files go to it; a score already open in the
-  browser stays there. A score opened in the browser says so in the player, without the Share and
-  Report buttons.
-- **Nothing is uploaded.** The score stays in the browser tab. A reload finds it again, from the
-  tab's session storage, if it fits there (a few MB).
+  browser stays there. A score opened in the browser says so in the player, without the Share
+  button.
+- **Nothing is uploaded,** unless something goes wrong: then the score goes with the error report,
+  and the page says so, as it does with a computer. The score stays in the browser tab. A reload
+  finds it again, from the tab's session storage, if it fits there (a few MB), and sends no report
+  again.
 - **What loads:** Pyodide, and the two packages the score code needs besides the standard library
   (`mido` and `packaging`, the very wheels `uv.lock` pins, checked against its SHA-256). They're
   served from the Pages site itself, under `pyodide-<version>/`, so the page still asks nothing of

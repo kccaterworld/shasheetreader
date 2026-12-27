@@ -26,7 +26,13 @@ NOT_SUNG_AFTER_EDIT = (
 
 
 class NoVoicesError(Exception):
-    """The score was read but nothing in it is sung (or nothing was recognized at all)."""
+    """The score was read but nothing in it is sung (or nothing was recognized at all).
+
+    `analysis` is that reading, when there is one, for the report that asks why."""
+
+    def __init__(self, message: str = "", analysis: Analysis | None = None) -> None:
+        super().__init__(message)
+        self.analysis = analysis
 
 
 class OptionError(ValueError):
@@ -68,7 +74,7 @@ def read_sung(musicxml: Path, filename: str, omr: OmrResult | None = None) -> An
     """Stages 3-6 on a score; NoVoicesError when nothing in it is sung."""
     analysis = analyze(musicxml, omr, fallback_title=title_from_filename(filename))
     if not analysis.score.voices:
-        raise NoVoicesError(", ".join(analysis.score.warnings) or "no sung notes")
+        raise NoVoicesError(", ".join(analysis.score.warnings) or "no sung notes", analysis)
     return analysis
 
 
