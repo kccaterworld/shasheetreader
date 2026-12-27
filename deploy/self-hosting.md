@@ -87,50 +87,28 @@ on. The computers would only read scans.
 The test answers three questions: can the computer be reached from the internet, how fast are
 uploads, and do visitor addresses arrive.
 
-### 1. Tailscale, without Windows admin rights
+### 1. Install Tailscale, once per computer
 
-Run Tailscale inside WSL instead of Windows. There are two ways.
-
-**A. Installed in WSL.** This needs your WSL password, which belongs to your Linux account, not
-Windows admin. If you've forgotten it, reset it from Windows with `wsl -u root passwd kemal`.
+Install it inside WSL, not Windows: that needs no Windows admin rights. It needs your WSL
+password, which belongs to your Linux account. If you've forgotten it, reset it from Windows with
+`wsl -u root passwd <your Linux user name>`.
 
 ```bash
 curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up --hostname=shasheet-pc   # prints a link: sign in with your Tailscale account
+sudo tailscale up --hostname=shasheet-pc   # the laptop: shasheet-laptop
 ```
 
-In the later steps the Funnel command is `sudo tailscale funnel 8000`.
+The second command prints a link; sign in there with your Tailscale account.
 
-**B. Nothing installed.** This uses userspace mode and needs no password at all. Tailscale runs
-only while its terminal is open.
-
-```bash
-mkdir -p ~/.local/tailscale && cd ~/.local/tailscale
-tgz=$(curl -fsSL "https://pkgs.tailscale.com/stable/?mode=json" \
-  | python3 -c "import sys, json; print(json.load(sys.stdin)['Tarballs']['amd64'])")
-curl -fsSL "https://pkgs.tailscale.com/stable/$tgz" | tar xz --strip-components=1
-./tailscaled --tun=userspace-networking --statedir="$HOME/.local/tailscale/state" \
-  --socket="$HOME/.local/tailscale/tailscaled.sock"
-```
-
-Leave that running. In a second terminal:
-
-```bash
-alias ts='~/.local/tailscale/tailscale --socket="$HOME/.local/tailscale/tailscaled.sock"'
-ts up --hostname=shasheet-pc               # prints a link: sign in with your Tailscale account
-```
-
-In the later steps the Funnel command is `ts funnel 8000`. Way B is untested on this computer; if
-`tailscaled` refuses to start without root, use way A.
-
-### 2. Turn on HTTPS for your tailnet
+### 2. Turn on HTTPS, once per tailnet
 
 On the Tailscale website's DNS page (https://login.tailscale.com/admin/dns), turn on MagicDNS and
-HTTPS certificates. This is your Tailscale account, not this computer's admin rights.
+HTTPS certificates. This is your Tailscale account, not a computer's admin rights. It's done for
+yours (2026-12-26), so the laptop can skip it.
 
-### 3. Let your Linux user open Funnels
+### 3. Let your Linux user open Funnels, once per computer
 
-Run this once per computer, in a WSL terminal. It's the only step that needs your password:
+In a WSL terminal:
 
 ```bash
 sudo tailscale set --operator=$USER
@@ -162,7 +140,8 @@ server.
 
 ### 6. The laptop
 
-Follow the same steps with `--hostname=shasheet-laptop`; it gets its own address.
+Do steps 1 and 3 there, with `--hostname=shasheet-laptop`; step 2 is already done for the whole
+tailnet. Then `deploy/self-host.sh` gives the laptop its own address.
 
 ### 7. What to report back
 
