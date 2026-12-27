@@ -170,6 +170,9 @@
   /* --- Landing, progress and the chooser: the programme of the evening --- */
   .page .topbar { grid-area: auto; display: flex; align-items: center; justify-content: space-between; padding: 20px 28px 16px; }
   .page .brand { grid-column: auto; }
+  .stack { width: min(900px, 100%); }
+  .stack > .panel:first-child { width: min(900px, 100%); background: transparent; border: 0; box-shadow: none; }
+  .stack > .panel:first-child > .panel-head { background: transparent; border: 0; }
   .panel { border-color: var(--line); }
   .panel > .panel-head { margin: 0; padding: 22px 30px 0; border: 0; }
   .panel > .panel-head h2 { font: 500 11px/1 var(--ui-font); letter-spacing: .22em; text-transform: uppercase; color: var(--accent); }

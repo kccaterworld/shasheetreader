@@ -177,6 +177,9 @@
   .page .brand { grid-row: auto; padding: 6px 12px 6px 6px; }
   .page .brand .mark { width: 28px; height: 28px; }
   .page .wordmark { display: inline; font: 700 16px/1 var(--ui-font); letter-spacing: -.01em; }
+  .stack { width: min(900px, 100%); }
+  .stack > .panel:first-child { width: min(900px, 100%); background: transparent; border: 0; box-shadow: none; }
+  .stack > .panel:first-child > .panel-head { background: transparent; border: 0; }
   .panel { border: 0; }
   .panel > .panel-head { margin: 0; padding: 22px 26px 0; border: 0; }
   .panel > .panel-head h2 { display: inline-block; font: 600 12px/1 var(--ui-font); color: var(--accent); background: #efe9ff;
