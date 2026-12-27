@@ -193,6 +193,8 @@
   .kind:hover .kind-body { border-color: rgba(255, 236, 205, .25); }
   .kind input:checked + .kind-body { border-color: rgba(214, 176, 106, .6); box-shadow: none;
     background: linear-gradient(180deg, rgba(214, 176, 106, .16), var(--surface-2)); }
-  .foot { font-size: 12px; letter-spacing: .02em; }
+  .foot { width: min(1100px, calc(100% - 32px)); margin: 0 auto; font-size: 12px; letter-spacing: .02em; }
+  .foot th { color: var(--accent); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+  .foot td { padding: 5px 12px; }
   .empty { font: italic 500 17px/1.4 var(--display); }
 }

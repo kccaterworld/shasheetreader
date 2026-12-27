@@ -186,15 +186,15 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .facts li::before { content: ""; width: 6px; height: 6px; margin-top: 7px; border-radius: 50%; background: var(--accent); }
 .error { padding: 12px 14px; border-left: 3px solid var(--danger, #d14343); background: var(--danger-bg, rgba(209, 67, 67, .1));
   color: var(--danger-text, inherit); font-size: 14px; line-height: 1.5; }
-.foot { padding: 18px; text-align: center; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.foot { padding: 18px; font-size: 12px; line-height: 1.6; color: var(--muted); }
 .foot a { color: var(--muted); }
-.foot table { margin: 0 auto; border-collapse: collapse; }
-.foot td { padding: 1px 10px; vertical-align: top; }
-.foot td.left_col { text-align: right; }
-.foot td.right_col { text-align: left; }
+.foot table { width: min(1100px, 100%); margin: 0 auto; table-layout: fixed; border-collapse: collapse; }
+.foot th, .foot td { width: 33.333%; padding: 4px 10px; text-align: left; vertical-align: top; }
+.foot th { color: var(--text); font-weight: 600; }
 @media (max-width: 640px) { /* one line under another on a phone, not two squeezed columns */
-  .foot table, .foot tbody, .foot tr, .foot td { display: block; }
-  .foot td { padding: 2px 0; }
+  .foot table, .foot thead, .foot tbody, .foot tr, .foot th, .foot td { display: block; }
+  .foot th { padding: 8px 0 2px; }
+  .foot td { width: auto; padding: 2px 0; }
 }
 
 .steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; background: var(--line);

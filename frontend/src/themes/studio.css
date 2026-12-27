@@ -208,8 +208,10 @@
   .facts li { display: grid; grid-template-columns: auto 1fr; gap: 10px; font-size: 13px; line-height: 1.5; color: var(--muted); }
   .facts li::before { content: ""; width: 6px; height: 6px; margin-top: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px var(--accent); }
   .error { padding: 12px 14px; border-left: 3px solid #ff5a5a; background: rgba(255, 90, 90, .08); color: #ffb3b3; font-size: 14px; line-height: 1.5; }
-  .foot { padding: 18px; text-align: center; font: 400 11px/1.6 var(--mono); color: var(--muted); }
+  .foot { width: min(1100px, calc(100% - 32px)); margin: 0 auto; padding: 18px; font: 400 11px/1.6 var(--mono); color: var(--muted); }
   .foot a { color: var(--muted); }
+  .foot th { color: var(--accent); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+  .foot td { padding: 5px 12px; }
 
   .steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .step { display: grid; grid-template-columns: 22px 1fr auto; gap: 12px; align-items: center; padding: 13px 16px; background: #0d1014; }

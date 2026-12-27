@@ -206,4 +206,7 @@
   .kind:hover .kind-body { border-color: #d9cff5; }
   .kind input:checked + .kind-body { border-color: var(--accent); background: #f1ecff; box-shadow: 0 12px 26px -16px rgba(124, 77, 255, .7); }
   .themes .sw { width: 22px; height: 22px; }
+  .foot { width: min(1100px, calc(100% - 32px)); margin: 0 auto; }
+  .foot th { color: var(--accent); font-weight: 700; }
+  .foot td { padding: 5px 12px; }
 }

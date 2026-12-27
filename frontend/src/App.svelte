@@ -105,18 +105,28 @@
 {#snippet credits()}
   <div class="foot">
     <table aria-label="Credits and acknowledgements">
+      <thead>
+        <tr>
+          <th class="credits">Credits</th>
+          <th class="acknowledgements">Acknowledgements</th>
+          <th class="info">Info</th>
+        </tr>
+      </thead>
       <tbody>
         <tr>
-          <td class="left_col">Free and automatic · no accounts · no tracking</td>
-          <td class="right_col">Hosted via <a href="https://github.com/kccaterworld/shasheetreader" target="_blank" rel="noopener">GitHub Pages</a> and a <a href="https://tailscale.com" target="_blank" rel="noopener">Tailscale</a> Funnel</td>
+          <td class="credits">Thank you to Troye Kim for <a href="https://github.com/crawerty/crawerty.github.io" target="_blank" rel="noopener">OnSight Music</a>, the practice suite</td>
+          <td class="acknowledgements">Scores are read with <a href="https://github.com/Audiveris/audiveris" rel="noopener">Audiveris</a> and drawn with <a href="https://github.com/rism-digital/verovio" rel="noopener">Verovio</a></td>
+          <td class="info">Free and automatic · no accounts · no tracking</td>
         </tr>
         <tr>
-          <td class="left_col">Scores are read with <a href="https://github.com/Audiveris/audiveris" rel="noopener">Audiveris</a> and drawn with <a href="https://github.com/rism-digital/verovio" rel="noopener">Verovio</a></td>
-          <td class="right_col">For questions, feedback, or bug reports, please <a href="mailto:kemalcater09@gmail.com">email me</a>.</td>
+          <td class="credits">Thank you to David Yan, <a href="https://github.com/itsanimepotato" target="_blank" rel="noopener">Ethan Cheung</a>, and Rachel Uvaydov for contributing to the library.</td>
+          <td class="acknowledgements">Hosted via <a href="https://github.com/kccaterworld/shasheetreader" target="_blank" rel="noopener">GitHub Pages</a> and a <a href="https://tailscale.com" target="_blank" rel="noopener">Tailscale</a> Funnel</td>
+          <td class="info">Controlled via a Discord bot by Kemal Cater</td>
         </tr>
         <tr>
-          <td class="left_col">Thank you to Troye Kim for <a href="https://github.com/crawerty/crawerty.github.io" target="_blank" rel="noopener">OnSight Music</a>, the practice suite</td>
-          <td class="right_col">Created by <a href="https://github.com/kccaterworld" target="_blank" rel="noopener">Kemal Cater</a> for the Stuyvesant High School Choirs</td>
+          <td class="credits">Created by <a href="https://github.com/kccaterworld" target="_blank" rel="noopener">Kemal Cater</a> for the Stuyvesant High School Choirs</td>
+          <td class="acknowledgements">Database hosted on <a href="https://www.supabase.com" target="_blank" rel="noopener">Supabase</a></td>
+          <td class="info">For questions, feedback, or bug reports, please <a href="mailto:kemalcater09@gmail.com">email me</a>.</td>
         </tr>
       </tbody>
     </table>
