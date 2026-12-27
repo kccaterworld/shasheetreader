@@ -365,9 +365,10 @@ can do that." Set up the chorus library first, with `DISCORD_USER_ID`.
 3. On **Bot**, choose **Reset Token**, copy the token, and add it as the secret
    `DISCORD_BOT_TOKEN`. Keep it secret: it's the bot's password. Turn off **Public Bot**, so only
    you can add it to a server. It needs no privileged intents.
-4. On **OAuth2**, in the URL generator, tick the scopes `bot` and `applications.commands`, then the
-   bot permissions **View Channels** and **Send Messages**. Open the URL it makes, and add the bot
-   to your server.
+4. On **Installation**, tick **Guild Install** only (not User Install: the bot posts in your
+   server's channel, and the command is a server one). Under **Default Install Settings**, give
+   Guild Install the scopes `applications.commands` and `bot`, and the permissions **View
+   Channels** and **Send Messages**. Open the **Install Link**, and add the bot to your server.
 5. In Discord, turn on Developer Mode (Settings > Advanced), right-click the channel the pings
    should go to, choose **Copy Channel ID**, and add it as the secret `DISCORD_CHANNEL_ID`. If the
    channel is private, let the bot see it.
