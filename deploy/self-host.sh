@@ -47,6 +47,9 @@ trap 'exit 130' INT TERM
 
 # --- What the server needs, set up once per computer ------------------------------------------
 
+arch=$(uname -m)
+[[ $arch == x86_64 ]] || fail "Audiveris, which reads the scores, runs only on Intel or AMD (x86_64)
+processors, and this computer's is $arch, so it can't host. See deploy/self-hosting.md."
 command -v uv >/dev/null || fail "uv is not installed: see step 3 of deploy/self-hosting.md."
 command -v node >/dev/null || fail "Node.js is not installed: see step 3 of deploy/self-hosting.md."
 node -e 'const [a, b] = process.versions.node.split(".").map(Number);
@@ -77,6 +80,8 @@ if ! have_audiveris || ! have_ocr; then
   have_audiveris || what+=("Audiveris, which reads the scores (75 MB, into tools/)")
   have_ocr || what+=("its OCR languages (50 MB, into ~/.config/AudiverisLtd)")
   list=$(printf '%s and ' "${what[@]}")
+  have_audiveris || command -v dpkg-deb >/dev/null ||
+    fail "Unpacking Audiveris needs dpkg-deb: install your distribution's dpkg package and run this again."
   interactive || fail "Missing: ${list% and }. Run deploy/self-host.sh in a terminal to download it."
   echo "Missing: ${list% and }."
   [[ $(ask "Download now? [y/N]") == [yY]* ]] || fail "Nothing downloaded."
@@ -113,6 +118,8 @@ for lib in libX11.so.6 libXext.so.6 libXi.so.6 libXrender.so.1 libXtst.so.6 liba
 done
 [[ -n $(fc-list 2>/dev/null | head -1) ]] || missing+=("a font")
 if ((${#missing[@]})); then
+  command -v apt-get >/dev/null || fail "Audiveris needs what this computer lacks (${missing[*]}).
+Install your distribution's packages for them (on Ubuntu: $JAVA_PACKAGES) and run this again."
   interactive || fail "Audiveris needs what this computer lacks (${missing[*]}). Install it with:
   sudo apt-get install -y $JAVA_PACKAGES"
   echo "Audiveris needs what this computer lacks: ${missing[*]}."

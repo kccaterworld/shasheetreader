@@ -4,7 +4,8 @@ shasheetreader's page lives at [https://kccaterworld.github.io/shasheetreader/](
 
 **You need:**
 
-- a Windows 10 or 11 computer on which you can be administrator once (to install WSL), or one running Ubuntu Linux 24.04. The script doesn't support Macs yet (ask Kemal);
+- a computer with an Intel or AMD processor. Audiveris, the program that reads the scores, has no version for ARM processors, such as Snapdragon Windows laptops or a Raspberry Pi;
+- Windows 10 or 11, on which you can be administrator once (to install WSL), or Ubuntu Linux 24.04. Other Linux distributions may work (see step 1). The script doesn't support Macs yet (ask Kemal);
 - about 3 GB of free space and an hour;
 - a free Tailscale account (step 6);
 - if the computer belongs to a school or employer, their permission to run a public server on it.
@@ -18,20 +19,19 @@ Kemal's own computers follow the same steps, except that in step 6 they already 
 
 ## 1. Install Ubuntu (Windows only)
 
-Ubuntu Linux runs inside Windows through WSL. Open PowerShell as administrator (Start menu, type
-PowerShell, right-click, Run as administrator) and run:
+Ubuntu Linux runs inside Windows through WSL. Open PowerShell as administrator (Start menu, type PowerShell, right-click, Run as administrator) and run:
 
 ```powershell
 wsl --install -d Ubuntu-24.04
 ```
 
-Restart if it asks. Then open **Ubuntu 24.04** from the Start menu. The first time, it asks you to
-make a Linux user name and password. Remember the password: the setup asks for it again, and it
-isn't your Windows password.
+Restart if it asks. Then open **Ubuntu 24.04** from the Start menu. The first time, it asks you to make a Linux user name and password. Remember the password: the setup asks for it again, and it isn't your Windows password.
 
 Every command from here on goes into this Ubuntu window. To paste into it, right-click.
 
 On a computer that runs Ubuntu itself, skip this step and open a terminal.
+
+Other Linux distributions with glibc 2.34 or newer (Debian 12 or newer, Fedora, Arch, openSUSE) should work too, but only Ubuntu 24.04 has been tried, and the commands below are Ubuntu's. On another distribution, install the same things your distribution's way: in step 2, git, curl, fontconfig, a font such as DejaVu, and the ALSA, X11, Xext, Xi, Xrender and Xtst libraries (on Fedora and Arch, also `dpkg`, which the script uses to unpack Audiveris); in step 3, Node.js 22.12 or newer instead of the NodeSource lines. Ubuntu 22.04 and Debian 12 take the step 2 line with `libasound2` in place of `libasound2t64`.
 
 ## 2. Install the basics
 
@@ -53,8 +53,7 @@ curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt install -y nodejs
 ```
 
-Close the Ubuntu window and open it again, so it finds uv. Check that `uv --version` prints a
-version, and that `node --version` prints v24 or newer.
+Close the Ubuntu window and open it again, so it finds uv. Check that `uv --version` prints a version, and that `node --version` prints v24 or newer.
 
 ## 4. Get the code
 
@@ -64,9 +63,7 @@ git clone https://github.com/kccaterworld/shasheetreader.git
 cd shasheetreader
 ```
 
-Clone it into your Linux home folder (`~`), not into a Windows folder under `/mnt/c`, which is
-much slower. Clone this repository itself, not a fork of it: the script works out from the
-repository's address which site may use the server.
+Clone it into your Linux home folder (`~`), not into a Windows folder under `/mnt/c`, which is much slower. Clone this repository itself, not a fork of it: the script works out from the repository's address which site may use the server.
 
 ## 5. Put the `.env` file in place
 
@@ -132,7 +129,7 @@ private again.
 
 ## 9. Send Kemal your address
 
-Send him the address the script printed. Once he has added it, the page at
+Send them the address the script printed. Once they have added it, the page at
 [https://kccaterworld.github.io/shasheetreader/](https://kccaterworld.github.io/shasheetreader/)
 uses your computer whenever the computers before it on the list are off.
 
@@ -149,31 +146,24 @@ deploy/self-host.sh
 `git pull` keeps your server in step with the page, which changes whenever Kemal publishes a new
 version. While the script runs:
 
-- keep the Ubuntu window open, and the computer awake and online. In Windows, set Settings >
-  System > Power to never sleep while plugged in;
-- uploads come in through your internet connection, and the reading uses your computer's
-  processor and memory. A long score can take a while, and uploads are limited to 500 MB;
-- if another computer on the list is on too, that's fine: the page uses the first one on the list
-  that answers.
+- keep the Ubuntu window open, and the computer awake and online. In Windows, set Settings > System > Power to never sleep while plugged in;
+- uploads come in through your internet connection, and the reading uses your computer's processor and memory. A long score can take a while, and uploads are limited to 500 MB;
+- if another computer on the list is on too, that's fine: the page uses the first one on the list that answers.
 
 Press Ctrl+C when you're done.
 
 ## If something goes wrong
 
-- **"Tailscale is installed but not running":** WSL needs systemd turned on. The script prints the
-  two lines to add and what to run.
-- **"Something already listens on port 8000":** an earlier run is still going, maybe in another
-  window. Close it, or run `deploy/self-host.sh 8001`.
-- **You've forgotten your Linux password:** in Windows PowerShell, run
-  `wsl -u root passwd <your Linux user name>`.
+- **"Tailscale is installed but not running":** WSL needs systemd turned on. The script prints the two lines to add and what to run.
+- **"Something already listens on port 8000":** an earlier run is still going, maybe in another window. Close it, or run `deploy/self-host.sh 8001`.
+- **You've forgotten your Linux password:** in Windows PowerShell, run `wsl -u root passwd <your Linux user name>`.
 - **Anything else:** send Kemal the last lines the script printed.
 
 ## For Kemal: the page and its list of computers
 
 ### Adding or removing a computer
 
-- **Before you send someone the `.env`:** it holds the Supabase secret key, which gives full
-  access to the shared links' table and storage, and the Brevo and Discord reporting keys. Send it
+- **Before you send someone the `.env`:** it holds the Supabase secret key, which gives full access to the shared links' table and storage, and the Brevo and Discord reporting keys. Send it
   privately, only to people you trust. If someone stops hosting, change those keys and send the
   new `.env` to the others.
 - **To add a computer:** in the repository's Settings > Secrets and variables > Actions >
