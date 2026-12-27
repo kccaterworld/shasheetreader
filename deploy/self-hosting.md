@@ -375,16 +375,33 @@ can do that." Set up the chorus library first, with `DISCORD_USER_ID`.
 6. Deploy the newest `library/index.ts` (run `library.sql` again first, as after any update).
 7. Back on **General Information**, set **Interactions Endpoint URL** to your project's
    `https://<project>.supabase.co/functions/v1/library` and save. Discord checks it straight away.
-8. Set it up once, with your owner's code (spaces as `%20`):
+8. Set it up once. From the repository folder, with `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and
+   `LIBRARY_ADMIN_CODE` in `.env`:
 
    ```bash
-   curl -X POST 'https://<project>.supabase.co/functions/v1/library?discord=setup' \
-     -H 'apikey: <SUPABASE_PUBLISHABLE_KEY>' -H 'x-library-admin: <LIBRARY_ADMIN_CODE>'
+   uv run python - setup <<'EOF'
+   import sys, urllib.error, urllib.parse, urllib.request
+   from dotenv import dotenv_values
+   env = dotenv_values(".env")
+   url = env["SUPABASE_URL"].strip().rstrip("/") + "/functions/v1/library?discord=" + sys.argv[1]
+   headers = {"apikey": env["SUPABASE_PUBLISHABLE_KEY"].strip(), "User-Agent": "shasheetreader",
+              "x-library-admin": urllib.parse.quote(env["LIBRARY_ADMIN_CODE"].strip())}
+   try:
+       print(urllib.request.urlopen(urllib.request.Request(url, method="POST", headers=headers)).read().decode())
+   except urllib.error.HTTPError as e:
+       print(e.code, e.read().decode())
+   EOF
    ```
 
    It answers `{"registered":["library"],"application":"…","connected":true}`: Discord knows the
    command, and the bot connected once, as Discord asks of a bot before it may post. Run it again
    after an update that changes the commands.
+
+If Discord says the interactions endpoint URL "could not be verified", run the same with `check`
+in place of `setup`. It says which Discord secrets are set (never their values) and whether the
+function can check Discord's signatures; `DISCORD_PUBLIC_KEY` is the app's **Public Key**, not
+its Application ID or the bot's token. Secrets take effect on the function's next request, with
+no redeploy; then save the URL in Discord again.
 
 From then on the bot sends the library's pings, with their buttons; without it, the webhook
 sends them, without buttons. Error reports still go through the webhook. The command, which only

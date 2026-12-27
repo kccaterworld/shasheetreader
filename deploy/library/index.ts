@@ -20,6 +20,7 @@
 // gzipped MusicXML within a size, and names and titles are checked and cut to length.
 
 import { decodeBase64, encodeBase64 } from 'jsr:@std/encoding@1/base64';
+import nacl from 'npm:tweetnacl@1.0.3';
 
 export interface Env {
   get(name: string): string | undefined;
@@ -812,19 +813,54 @@ export const COMMANDS = [
 
 const fromHex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
 
+/** An Ed25519 signature checked: by the runtime's WebCrypto, or, where it has no Ed25519, by
+ * tweetnacl. Which one did it, or null for a signature that doesn't hold. */
+async function ed25519(key: Uint8Array, signature: Uint8Array, message: Uint8Array): Promise<'WebCrypto' | 'tweetnacl' | null> {
+  try {
+    const verifier = await crypto.subtle.importKey('raw', key as Uint8Array<ArrayBuffer>, { name: 'Ed25519' }, false, ['verify']);
+    return (await crypto.subtle.verify('Ed25519', verifier, signature as Uint8Array<ArrayBuffer>, message as Uint8Array<ArrayBuffer>)) ? 'WebCrypto' : null;
+  } catch {
+    try {
+      return nacl.sign.detached.verify(message, signature, key) ? 'tweetnacl' : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+const DISCORD_KEY = /^[0-9a-f]{64}$/i;
+
 /** Whether Discord sent this, signed with the app's key (DISCORD_PUBLIC_KEY). */
 async function signedByDiscord(req: Request, raw: Uint8Array, env: Env): Promise<boolean> {
   const key = env.get('DISCORD_PUBLIC_KEY')?.trim() ?? '';
   const signature = req.headers.get('x-signature-ed25519') ?? '';
   const timestamp = req.headers.get('x-signature-timestamp') ?? '';
-  if (!/^[0-9a-f]{64}$/i.test(key) || !/^[0-9a-f]{128}$/i.test(signature) || !timestamp) return false;
-  try {
-    const verifier = await crypto.subtle.importKey('raw', fromHex(key), { name: 'Ed25519' }, false, ['verify']);
-    const signed = new Uint8Array([...new TextEncoder().encode(timestamp), ...raw]);
-    return await crypto.subtle.verify('Ed25519', verifier, fromHex(signature), signed);
-  } catch {
+  if (!DISCORD_KEY.test(key) || !/^[0-9a-f]{128}$/i.test(signature) || !timestamp) {
+    console.error(`discord: refused a request (${DISCORD_KEY.test(key) ? 'unsigned' : 'DISCORD_PUBLIC_KEY is not set to the app\'s public key'})`);
     return false;
   }
+  const signed = new Uint8Array([...new TextEncoder().encode(timestamp), ...raw]);
+  return (await ed25519(fromHex(key), fromHex(signature), signed)) !== null;
+}
+
+// RFC 8032's first test: an empty message, signed. Checks the runtime can check signatures.
+const RFC8032 = {
+  key: 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a',
+  signature: 'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b',
+};
+
+/** What the Discord setup has, for the owner (POST ?discord=check): which secrets are set, and
+ * whether signatures can be checked here. Says nothing of the secrets themselves. */
+async function checkDiscord(env: Env) {
+  const has = (name: string) => (env.get(name)?.trim() ? 'set' : 'missing');
+  const key = env.get('DISCORD_PUBLIC_KEY')?.trim() ?? '';
+  return {
+    DISCORD_PUBLIC_KEY: !key ? 'missing' : DISCORD_KEY.test(key) ? 'set' : "set, but it isn't a public key: copy General Information > Public Key (64 letters and digits)",
+    DISCORD_BOT_TOKEN: has('DISCORD_BOT_TOKEN'),
+    DISCORD_CHANNEL_ID: /^\d{5,25}$/.test(env.get('DISCORD_CHANNEL_ID')?.trim() ?? '') ? 'set' : has('DISCORD_CHANNEL_ID') === 'set' ? "set, but it isn't a channel ID" : 'missing',
+    DISCORD_USER_ID: /^\d{5,25}$/.test(env.get('DISCORD_USER_ID')?.trim() ?? '') ? 'set' : has('DISCORD_USER_ID') === 'set' ? "set, but it isn't a user ID" : 'missing',
+    signatures: (await ed25519(fromHex(RFC8032.key), fromHex(RFC8032.signature), new Uint8Array())) ?? 'cannot be checked here',
+  };
 }
 
 async function discord(req: Request, env: Env, send: typeof fetch, now: () => Date, later: Later): Promise<Response> {
@@ -1186,6 +1222,7 @@ async function setUpDiscord(env: Env, send: typeof fetch, gateway: typeof identi
  * POST ?accept=<n>       (owner) make a change waiting -> { entry }, entry null for a removal
  * DELETE ?change=<n>     (owner) reject a change waiting
  * POST ?discord=setup    (owner) tell Discord of the /library command, and connect the bot once
+ * POST ?discord=check    (owner) which Discord secrets are set, and whether signatures can be checked
  * POST, signed by Discord  a button or /library command from Discord (see discord())
  *
  * The owner sends their code in x-library-admin, which also stands for the chorus code.
@@ -1251,6 +1288,10 @@ export async function handle(
         if (query.get('discord') === 'setup') {
           ownerOnly(owner);
           return answer(200, await setUpDiscord(env, send, gateway));
+        }
+        if (query.get('discord') === 'check') {
+          ownerOnly(owner);
+          return answer(200, await checkDiscord(env));
         }
         const added = await add(project, await body(req), env, now(), owner, send);
         return answer(added.status, added.body);

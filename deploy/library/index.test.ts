@@ -830,3 +830,20 @@ Deno.test('Discord: the owner sets it up: the command told of, and the bot conne
   assertEquals((await (await setup(asOwner)).json()).connected, "Discord's gateway couldn't be reached.");
   assertEquals((await setup(asOwner, { ...BOT, DISCORD_BOT_TOKEN: 'wrong' })).status, 502);
 });
+
+Deno.test('Discord: the owner checks the setup, which names no secret', async () => {
+  const db = supabase();
+  const check = (changes: Record<string, string>, headers: Record<string, string> = asOwner) => call(db, request('POST', '?discord=check', undefined, headers), changes);
+  assertEquals((await check(BOT, {})).status, 403);
+  assertEquals(await (await check(BOT)).json(), {
+    DISCORD_PUBLIC_KEY: 'set',
+    DISCORD_BOT_TOKEN: 'set',
+    DISCORD_CHANNEL_ID: 'set',
+    DISCORD_USER_ID: 'set',
+    signatures: 'WebCrypto',
+  });
+  const wrong = await (await check({ ...OWNER, DISCORD_PUBLIC_KEY: '1234567890', DISCORD_CHANNEL_ID: '#library' })).json();
+  assertMatch(wrong.DISCORD_PUBLIC_KEY, /isn't a public key/);
+  assertEquals([wrong.DISCORD_BOT_TOKEN, wrong.DISCORD_CHANNEL_ID], ['missing', "set, but it isn't a channel ID"]);
+  assert(!JSON.stringify(wrong).includes('1234567890'));
+});
