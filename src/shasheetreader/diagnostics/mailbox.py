@@ -26,7 +26,7 @@ class MailboxConfig:
     port: int = 993
     user: str = ""
     password: str = ""
-    folder: str = "INBOX"
+    folder: str = "chorus bot"
     subject_prefix: str = "[choral-report]"
 
     @classmethod
