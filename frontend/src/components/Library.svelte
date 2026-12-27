@@ -9,12 +9,13 @@
   // it is off, so it opens either way. `kept`: whether scores read on this page now go into the
   // library, for the upload panel to say so; not when it is locked to those with the code.
   //
-  // Tags sort it. Anyone may ask for a tag on a score; the owner, signed in with their code on
-  // their own devices, sets tags and approves or dismisses what was asked for.
+  // Tags sort it. Anyone may add a tag, as on AO3, and ask for one to be removed, saying why; only
+  // the owner, signed in with their code on their own devices, removes tags, and sees and answers
+  // those requests.
   let { onstarted, kept = $bindable(library.available) }: { onstarted: (status: JobStatus) => void; kept?: boolean } =
     $props();
 
-  type Doing = 'open' | 'rename' | 'remove' | 'tags' | 'ask';
+  type Doing = 'open' | 'rename' | 'remove' | 'tags' | 'removal';
   type Sort = 'changed' | 'title' | 'added';
 
   let view = $state<'loading' | 'locked' | 'ready' | 'failed'>('loading');
@@ -29,12 +30,13 @@
   let code = $state('');
   let refusal = $state(''); // a code was typed, and it was the wrong one
   let busy = $state<{ id: string; doing: Doing } | null>(null);
-  let editing = $state<{ id: string; doing: 'rename' | 'tags' | 'ask' } | null>(null);
+  let editing = $state<{ id: string; doing: 'rename' | 'tags' } | null>(null);
   let title = $state('');
   let draft = $state<string[]>([]); // the owner's tags for the score being edited
   let newTag = $state('');
-  let note = $state('');
-  let asked = $state<Record<string, string>>({}); // score id -> what became of the request
+  let unwanted = $state(''); // the tag someone asks to have removed
+  let reason = $state('');
+  let asked = $state<Record<string, string>>({}); // score id -> what became of a removal asked for
   let hasCode = $state(library.code !== '');
   let signingIn = $state(false);
   let ownerCode = $state('');
@@ -156,12 +158,13 @@
 
   const open = (entry: Entry) => act(entry, 'open', async () => onstarted(await openFromLibrary(entry.id)));
 
-  function edit(entry: Entry, what: 'rename' | 'tags' | 'ask') {
+  function edit(entry: Entry, what: 'rename' | 'tags') {
     editing = { id: entry.id, doing: what };
     title = entry.title;
     draft = [...entry.tags];
     newTag = '';
-    note = '';
+    unwanted = entry.tags[0] ?? '';
+    reason = '';
     problem = '';
   }
 
@@ -196,18 +199,35 @@
     addToDraft(); // a tag typed and not yet added counts
     void act(entry, 'tags', async () => {
       replace(await library.setTags(entry.id, draft));
-      requests = requests.filter((r) => r.score_id !== entry.id || !draft.some((t) => fold(t) === fold(r.tag)));
+      requests = requests.filter((r) => r.score_id !== entry.id || draft.some((t) => fold(t) === fold(r.tag)));
       editing = null;
     });
   }
 
-  function ask(e: SubmitEvent, entry: Entry) {
+  /** Anyone's: the tag goes on straight away, and the tagger stays open for another. */
+  function addTag(e: SubmitEvent, entry: Entry) {
     e.preventDefault();
     const t = newTag.trim();
     if (!t) return;
-    void act(entry, 'ask', async () => {
-      const r = await library.requestTag(entry.id, t, note.trim());
-      asked = { ...asked, [entry.id]: r.already ? `“${t}” was asked for already.` : `Asked for “${t}”. The owner adds it if it fits.` };
+    void act(entry, 'tags', async () => {
+      const r = await library.addTag(entry.id, t);
+      replace(r.entry);
+      newTag = '';
+      if (!unwanted) unwanted = r.entry.tags[0] ?? '';
+    });
+  }
+
+  function askRemoval(e: SubmitEvent, entry: Entry) {
+    e.preventDefault();
+    const t = unwanted;
+    const why = reason.trim();
+    if (!t || !why) return;
+    void act(entry, 'removal', async () => {
+      const r = await library.askRemoval(entry.id, t, why);
+      asked = {
+        ...asked,
+        [entry.id]: r.already ? `Someone asked for “${t}” to be removed already.` : `Asked the owner to remove “${t}”.`,
+      };
       editing = null;
     });
   }
@@ -271,18 +291,18 @@
         <div class="row-buttons"><button class="btn ghost" onclick={load}>Try again</button></div>
       {:else}
         {#if owner && requests.length}
-          <div class="requests" role="region" aria-label="Tags asked for">
-            <h3>Tags asked for <span class="badge">{requests.length}</span></h3>
+          <div class="requests" role="region" aria-label="Tags asked to be removed">
+            <h3>Tags asked to be removed <span class="badge">{requests.length}</span></h3>
             <ul>
               {#each requests as r (r.id)}
                 <li>
                   <p>
                     <strong>“{r.tag}”</strong> on {titleOf(r.score_id)}
-                    {#if r.note}<small>— {r.note}</small>{/if}
+                    <small>— {r.reason}</small>
                   </p>
                   <div class="tools">
-                    <button class="btn primary" onclick={() => approve(r)} disabled={busy !== null}>Add it</button>
-                    <button class="btn ghost" onclick={() => dismiss(r)} disabled={busy !== null}>Dismiss</button>
+                    <button class="btn primary" onclick={() => approve(r)} disabled={busy !== null}>Remove it</button>
+                    <button class="btn ghost" onclick={() => dismiss(r)} disabled={busy !== null}>Keep it</button>
                   </div>
                 </li>
               {/each}
@@ -324,7 +344,7 @@
                     <button class="btn primary" disabled={busy !== null}>{doing(entry, 'rename') ? 'Saving…' : 'Save'}</button>
                     <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
                   </form>
-                {:else if editing?.id === entry.id && editing.doing === 'tags'}
+                {:else if editing?.id === entry.id && editing.doing === 'tags' && owner}
                   <form class="tagger" onsubmit={(e) => saveTags(e, entry)}>
                     <p><strong>{entry.title}</strong></p>
                     <div class="chips">
@@ -347,16 +367,34 @@
                       <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
                     </div>
                   </form>
-                {:else if editing?.id === entry.id && editing.doing === 'ask'}
-                  <form class="tagger" onsubmit={(e) => ask(e, entry)}>
-                    <p>Ask for a tag on <strong>{entry.title}</strong>. The owner adds it if it fits.</p>
-                    <input list="library-tags" placeholder="Tag, such as Hadestown or SATB" aria-label="Tag" maxlength="40" bind:value={newTag} required />
-                    <input placeholder="Why, if it helps (optional)" aria-label="Note for the owner" maxlength="300" bind:value={note} />
-                    <div class="row-buttons">
-                      <button class="btn primary" disabled={busy !== null}>{doing(entry, 'ask') ? 'Asking…' : 'Ask'}</button>
-                      <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
+                {:else if editing?.id === entry.id && editing.doing === 'tags'}
+                  <div class="tagger">
+                    <p><strong>{entry.title}</strong></p>
+                    <div class="chips">
+                      {#each entry.tags as t (t)}<span class="chip small">{t}</span>{/each}
+                      {#if !entry.tags.length}<small class="quiet">No tags yet.</small>{/if}
                     </div>
-                  </form>
+                    <form class="pair" onsubmit={(e) => addTag(e, entry)}>
+                      <input list="library-tags" placeholder="Add a tag, such as Hadestown or SATB" aria-label="Add a tag" maxlength="40"
+                        bind:value={newTag} required />
+                      <button class="btn primary" disabled={busy !== null}>{doing(entry, 'tags') ? 'Adding…' : 'Add'}</button>
+                    </form>
+                    {#if entry.tags.length}
+                      <form class="removal" onsubmit={(e) => askRemoval(e, entry)}>
+                        <p class="quiet">A tag that doesn't fit? Ask the owner to remove it, and say why.</p>
+                        <div class="removal-row">
+                          <select aria-label="Tag to remove" bind:value={unwanted}>
+                            {#each entry.tags as t (t)}<option value={t}>{t}</option>{/each}
+                          </select>
+                          <input placeholder="Why it should go" aria-label="Why the tag should go" maxlength="300" bind:value={reason} required />
+                          <button class="btn ghost" disabled={busy !== null}>{doing(entry, 'removal') ? 'Asking…' : 'Ask to remove'}</button>
+                        </div>
+                      </form>
+                    {/if}
+                    <div class="row-buttons">
+                      <button type="button" class="btn ghost" onclick={() => (editing = null)}>Done</button>
+                    </div>
+                  </div>
                 {:else}
                   <button class="open" onclick={() => open(entry)} disabled={busy !== null}>
                     <strong>{entry.title}</strong>
@@ -367,11 +405,7 @@
                     {#if asked[entry.id]}<small class="asked">{asked[entry.id]}</small>{/if}
                   </button>
                   <div class="tools">
-                    {#if owner}
-                      <button class="btn ghost" onclick={() => edit(entry, 'tags')} disabled={busy !== null}>Tags</button>
-                    {:else}
-                      <button class="btn ghost" onclick={() => edit(entry, 'ask')} disabled={busy !== null}>Ask for a tag</button>
-                    {/if}
+                    <button class="btn ghost" onclick={() => edit(entry, 'tags')} disabled={busy !== null}>Tags</button>
                     <button class="btn ghost" onclick={() => edit(entry, 'rename')} disabled={busy !== null}>Rename</button>
                     <button class="btn ghost" onclick={() => remove(entry)} disabled={busy !== null}>Remove</button>
                   </div>
@@ -404,9 +438,15 @@
     gap: 10px;
   }
   .unlock,
-  .tagger {
+  .tagger,
+  .removal {
     display: grid;
     gap: 10px;
+  }
+  .removal-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
   }
   .unlock label {
     font-size: 14px;
@@ -568,7 +608,8 @@
   }
   @media (max-width: 600px) {
     .shelf li,
-    .requests li {
+    .requests li,
+    .removal-row {
       grid-template-columns: 1fr;
     }
     .tools {

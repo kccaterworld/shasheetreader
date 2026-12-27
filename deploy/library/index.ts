@@ -31,7 +31,7 @@ const BUCKET = 'library-scores';
 const SHARED_TABLE = 'shared_scores'; // web/shares.py's
 const SHARED_BUCKET = 'shared-scores';
 const COLUMNS = 'id,title,filename,source,corrected,tags,added_at,updated_at';
-const REQUEST_COLUMNS = 'id,score_id,tag,note,requested_at';
+const REQUEST_COLUMNS = 'id,score_id,tag,reason:note,requested_at'; // the table's note is the reason
 const MAX_TAGS = 20; // on one score
 const USER_AGENT = 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)'; // Discord wants one
 const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
@@ -61,12 +61,12 @@ export interface Entry {
   updated_at: string;
 }
 
-/** A tag someone asked for, waiting for the owner. */
+/** A tag someone asked to have removed, and why, waiting for the owner. */
 export interface TagRequest {
   id: number;
   score_id: string;
   tag: string;
-  note: string;
+  reason: string;
   requested_at: string;
 }
 
@@ -258,7 +258,7 @@ async function isOwner(req: Request, env: Env): Promise<boolean> {
   const sent = req.headers.get('x-library-admin');
   if (sent === null) return false;
   const wanted = normal(env.get('LIBRARY_ADMIN_CODE') ?? '');
-  if (!wanted) throw new Refused(403, 'Tags can be set once the LIBRARY_ADMIN_CODE secret is.', 'owner');
+  if (!wanted) throw new Refused(403, 'Tags can be removed once the LIBRARY_ADMIN_CODE secret is set.', 'owner');
   let given = '';
   try {
     given = normal(decodeURIComponent(sent));
@@ -271,7 +271,7 @@ async function isOwner(req: Request, env: Env): Promise<boolean> {
 }
 
 const ownerOnly = (owner: boolean) => {
-  if (!owner) throw new Refused(403, 'Only the owner can change tags. Ask for a tag instead.', 'owner');
+  if (!owner) throw new Refused(403, 'Only the owner can remove tags. Ask for one to be removed instead.', 'owner');
 };
 
 /** The visitor, as a hash, only to count their requests. */
@@ -314,25 +314,36 @@ function tagList(value: unknown): string[] {
 const requests = (project: Project) =>
   project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?select=${REQUEST_COLUMNS}&order=requested_at.asc&limit=500`);
 
-/** Ask the owner for a tag on a score: kept for them, and pinged to them on Discord. */
-async function requestTag(project: Project, id: string, sent: Record<string, unknown>, req: Request, env: Env, now: Date, send: typeof fetch) {
+/** Anyone may add a tag, as on AO3; only the owner takes one away. */
+async function addTag(project: Project, id: string, sent: Record<string, unknown>, now: Date) {
   const wanted = tag(sent.tag);
-  const note = sent.note === undefined || sent.note === '' ? '' : text(sent.note, 'note', 300);
   const entry = await find(project, id);
-  if (entry.tags.some((t) => same(t, wanted))) throw new Refused(409, `This score is tagged “${entry.tags.find((t) => same(t, wanted))}” already.`);
+  if (entry.tags.some((t) => same(t, wanted))) return { entry, added: false };
+  if (entry.tags.length >= MAX_TAGS) throw new Refused(409, `This score has ${MAX_TAGS} tags already, the most it can have.`);
+  return { ...(await setTags(project, id, [...entry.tags, wanted], now)), added: true };
+}
+
+/** Ask the owner to remove a tag, saying why: kept for them, and pinged to them on Discord. */
+async function askRemoval(project: Project, id: string, sent: Record<string, unknown>, req: Request, env: Env, now: Date, send: typeof fetch) {
+  const named = tag(sent.tag);
+  if (typeof sent.reason !== 'string' || !sent.reason.trim()) throw new Refused(400, 'Say why the tag should be removed.');
+  const reason = text(sent.reason, 'reason', 300);
+  const entry = await find(project, id);
+  const has = entry.tags.find((t) => same(t, named));
+  if (!has) throw new Refused(409, `This score isn't tagged “${named}”.`);
   const waiting = await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?score_id=eq.${id}&select=${REQUEST_COLUMNS}`);
-  if (waiting.some((r) => same(r.tag, wanted))) return { status: 200, body: { requested: true, already: true } };
+  if (waiting.some((r) => same(r.tag, has))) return { status: 200, body: { requested: true, already: true } };
 
   const who = await visitor(req);
   const hourAgo = encodeURIComponent(new Date(now.getTime() - 3_600_000).toISOString());
   if ((await project.count(`/rest/v1/${REQUESTS}?select=id&requested_at=gte.${hourAgo}`)) >= whole(env, 'LIBRARY_REQUESTS_PER_HOUR', 30)) {
-    throw new Refused(429, 'Many tags were asked for this hour. Please try again later.');
+    throw new Refused(429, 'Many removals were asked for this hour. Please try again later.');
   }
   if ((await project.count(`/rest/v1/${REQUESTS}?select=id&visitor=eq.${who}&requested_at=gte.${hourAgo}`)) >= 5) {
-    throw new Refused(429, "You've asked for several tags this hour. Please try again later.");
+    throw new Refused(429, "You've asked for several removals this hour. Please try again later.");
   }
-  await project.rows('POST', `/rest/v1/${REQUESTS}?select=id`, { score_id: id, tag: wanted, note, visitor: who, requested_at: now.toISOString() });
-  await ping(env, entry, wanted, note, send);
+  await project.rows('POST', `/rest/v1/${REQUESTS}?select=id`, { score_id: id, tag: has, note: reason, visitor: who, requested_at: now.toISOString() });
+  await ping(env, entry, has, reason, send);
   return { status: 201, body: { requested: true, already: false } };
 }
 
@@ -376,13 +387,13 @@ async function post(name: string, send: typeof fetch, url: string, headers: Reco
   }
 }
 
-/** A tag asked for: Discord only, since the owner deals with it in the library. */
-function ping(env: Env, entry: Entry, wanted: string, note: string, send: typeof fetch) {
+/** A removal asked for: Discord only, since the owner deals with it in the library. */
+function ping(env: Env, entry: Entry, named: string, reason: string, send: typeof fetch) {
   const content = [
-    `**Tag asked for** in the chorus library: \`${plain(wanted)}\` on “${plain(entry.title)}”`,
-    note ? `> ${plain(note)}` : '',
-    'Approve or dismiss it in the library, with the owner’s code.',
-  ].filter(Boolean).join('\n');
+    `**Tag removal asked for** in the chorus library: \`${plain(named)}\` on “${plain(entry.title)}”`,
+    `> Why: ${plain(reason)}`,
+    'Remove it or keep it in the library, signed in as the owner.',
+  ].join('\n');
   return tell(env, send, content);
 }
 
@@ -405,15 +416,17 @@ function announce(env: Env, entry: Entry, send: typeof fetch) {
   });
 }
 
+/** Do as a removal request asks. */
 async function approve(project: Project, requestId: string | null, now: Date) {
   const [request] = /^\d{1,18}$/.test(requestId ?? '')
     ? await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?id=eq.${requestId}&select=${REQUEST_COLUMNS}`)
     : [];
   if (!request) throw new Refused(404, 'That request has been dealt with already.');
   const entry = await find(project, request.score_id);
-  return setTags(project, entry.id, [...entry.tags, request.tag], now);
+  return setTags(project, entry.id, entry.tags.filter((t) => !same(t, request.tag)), now);
 }
 
+/** Keep the tag a removal request was about. */
 async function dismiss(project: Project, requestId: string | null) {
   const gone = /^\d{1,18}$/.test(requestId ?? '')
     ? await project.rows('DELETE', `/rest/v1/${REQUESTS}?id=eq.${requestId}&select=id`)
@@ -421,13 +434,13 @@ async function dismiss(project: Project, requestId: string | null) {
   if (!gone.length) throw new Refused(404, 'That request has been dealt with already.');
 }
 
-/** Set a score's tags; requests for tags it now has are done with. */
+/** Set a score's tags; requests to remove tags it no longer has are done with. */
 async function setTags(project: Project, id: string, value: unknown, now: Date) {
   const tags = tagList(value);
   const [entry] = await project.rows<Entry>('PATCH', `/rest/v1/${TABLE}?id=eq.${id}&select=${COLUMNS}`, { tags, updated_at: now.toISOString() });
   if (!entry) throw new Refused(404, GONE);
   const waiting = await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?score_id=eq.${id}&select=${REQUEST_COLUMNS}`);
-  for (const r of waiting.filter((r) => tags.some((t) => same(t, r.tag)))) {
+  for (const r of waiting.filter((r) => !tags.some((t) => same(t, r.tag)))) {
     await project.rows('DELETE', `/rest/v1/${REQUESTS}?id=eq.${r.id}&select=id`);
   }
   return { entry };
@@ -545,14 +558,15 @@ async function openShared(project: Project, id: string | null, env: Env, now: Da
 /**
  * GET ?shared=<link>     a shared link's score (no chorus code needed: the link is the way in)
  * GET                    the library: { scores: [Entry], owner, requests? }, most recently
- *                        changed first; the owner also gets the tag requests waiting
+ *                        changed first; the owner also gets the removal requests waiting
  * GET ?id=<id>           one score: { entry, data }, data the MusicXML gzipped in base64
  * POST                   keep a score just read: { filename, source, title?, data } -> { entry, added };
  *                        a new one is announced to the owner, unless they added it
- * POST ?request=<id>     ask for a tag on a score: { tag, note? } -> { requested, already }
+ * POST ?tag=<id>         add a tag to a score: { tag } -> { entry, added }
+ * POST ?removal=<id>     ask the owner to remove a tag: { tag, reason } -> { requested, already }
  * PATCH ?id=<id>         { title } renames, { data } keeps corrections, { tags } (owner) -> { entry }
- * POST ?approve=<n>      (owner) add a requested tag -> { entry }
- * DELETE ?request=<n>    (owner) dismiss a request
+ * POST ?approve=<n>      (owner) remove the tag a request names -> { entry }
+ * DELETE ?request=<n>    (owner) keep the tag: the request is dismissed
  * DELETE ?id=<id>        remove a score
  *
  * The owner sends their code in x-library-admin, which also stands for the chorus code.
@@ -572,9 +586,15 @@ export async function handle(req: Request, env: Env, send: typeof fetch = fetch,
         if (id !== null) return answer(200, await open(project, entryId(id)));
         return answer(200, owner ? { scores: await list(project), owner, requests: await requests(project) } : { scores: await list(project), owner });
       case 'POST': {
-        if (query.has('request')) {
-          const asked = await requestTag(project, entryId(query.get('request')), await body(req), req, env, now(), send);
+        if (query.has('tag')) return answer(200, await addTag(project, entryId(query.get('tag')), await body(req), now()));
+        if (query.has('removal')) {
+          const asked = await askRemoval(project, entryId(query.get('removal')), await body(req), req, env, now(), send);
           return answer(asked.status, asked.body);
+        }
+        if (query.has('request')) {
+          // A page from before anyone could add tags asks for one: add it.
+          const { added } = await addTag(project, entryId(query.get('request')), await body(req), now());
+          return answer(200, { requested: true, already: !added });
         }
         if (query.has('approve')) {
           ownerOnly(owner);

@@ -14,7 +14,7 @@ create table if not exists public.library_scores (
   digest text not null check (digest ~ '^[0-9a-f]{64}$'),  -- SHA-256 of the score as first read
   bytes integer not null check (bytes > 0),                 -- the stored score, compressed
   corrected boolean not null default false,                 -- saved from the editor since
-  tags text[] not null default '{}',                        -- set by the owner only
+  tags text[] not null default '{}',                        -- anyone adds; only the owner removes
   added_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -28,7 +28,7 @@ alter table public.library_scores enable row level security;
 revoke all on public.library_scores from anon, authenticated;
 grant select, insert, update, delete on public.library_scores to service_role;
 
--- Tags asked for by people using the library, for the owner to add or turn down.
+-- Tags people asked to have removed, for the owner to remove or keep. The note is the reason.
 create table if not exists public.library_tag_requests (
   id bigint generated always as identity primary key,
   score_id text not null references public.library_scores (id) on delete cascade,

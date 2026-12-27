@@ -176,9 +176,10 @@ test('a library score opens as a MusicXML file named for its title', async () =>
   assert.equal(fileFor('  ', SCORE).name, 'score.musicxml');
 });
 
-test('tags: anyone asks, and the owner, with their code, sets, approves and dismisses', async () => {
-  const request = { id: 7, score_id: ENTRY.id, tag: 'Hadestown', note: '', requested_at: ENTRY.added_at };
+test('tags: anyone adds or asks for a removal; the owner, with their code, sets, removes and keeps', async () => {
+  const request = { id: 7, score_id: ENTRY.id, tag: 'Hadestown', reason: 'not the show', requested_at: ENTRY.added_at };
   const t = shelf(
+    [200, { entry: { ...ENTRY, tags: ['Pop'] }, added: true }],
     [201, { requested: true, already: false }],
     [200, { scores: [{ ...ENTRY, tags: undefined }], owner: true, requests: [request] }],
     [200, { entry: { ...ENTRY, tags: ['SATB'] } }],
@@ -186,10 +187,15 @@ test('tags: anyone asks, and the owner, with their code, sets, approves and dism
     [204, null],
     [403, { error: "That isn't the owner's code.", need: 'owner' }],
   );
-  assert.deepEqual(await t.library.requestTag(ENTRY.id, 'Hadestown', 'the show'), { requested: true, already: false });
-  assert.equal(t.seen[0].url, `https://ref.supabase.co/functions/v1/library?request=${ENTRY.id}`);
-  assert.deepEqual(t.seen[0].body, { tag: 'Hadestown', note: 'the show' });
-  assert.equal(t.seen[0].headers['x-library-admin'], undefined);
+  const tagged = await t.library.addTag(ENTRY.id, 'Pop');
+  assert.deepEqual([tagged.added, tagged.entry.tags], [true, ['Pop']]);
+  assert.equal(t.seen[0].url, `https://ref.supabase.co/functions/v1/library?tag=${ENTRY.id}`);
+  assert.deepEqual([t.seen[0].method, t.seen[0].body], ['POST', { tag: 'Pop' }]);
+  assert.deepEqual(await t.library.askRemoval(ENTRY.id, 'Hadestown', 'not the show'), { requested: true, already: false });
+  assert.equal(t.seen[1].url, `https://ref.supabase.co/functions/v1/library?removal=${ENTRY.id}`);
+  assert.deepEqual(t.seen[1].body, { tag: 'Hadestown', reason: 'not the show' });
+  assert.equal(t.seen[1].headers['x-library-admin'], undefined);
+  t.seen.splice(0, 1);
 
   t.library.ownerCode = ' Treble Clef ';
   const listing = await t.library.list();

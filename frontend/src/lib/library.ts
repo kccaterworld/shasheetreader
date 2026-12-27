@@ -22,12 +22,12 @@ export interface Entry {
   updated_at: string;
 }
 
-/** A tag someone asked for, waiting for the owner. */
+/** A tag someone asked to have removed, and why, waiting for the owner. */
 export interface TagRequest {
   id: number;
   score_id: string;
   tag: string;
-  note: string;
+  reason: string;
   requested_at: string;
 }
 
@@ -192,9 +192,14 @@ export class Library {
     return { scores: r.scores.map((e) => ({ ...e, tags: e.tags ?? [] })), owner: r.owner === true, requests: r.requests ?? [] };
   }
 
-  /** Ask the owner for a tag on a score. `already`: someone asked for it before. */
-  requestTag(id: string, tag: string, note: string): Promise<{ requested: boolean; already: boolean }> {
-    return this.call('POST', `?request=${encodeURIComponent(id)}`, { tag, note });
+  /** Anyone's: add a tag to a score. `added` is false when it had it already. */
+  addTag(id: string, tag: string): Promise<{ entry: Entry; added: boolean }> {
+    return this.call('POST', `?tag=${encodeURIComponent(id)}`, { tag });
+  }
+
+  /** Ask the owner to remove a tag, saying why. `already`: someone asked before. */
+  askRemoval(id: string, tag: string, reason: string): Promise<{ requested: boolean; already: boolean }> {
+    return this.call('POST', `?removal=${encodeURIComponent(id)}`, { tag, reason });
   }
 
   /** The owner's: a score's tags, as they should be. */
@@ -202,12 +207,12 @@ export class Library {
     return (await this.call<{ entry: Entry }>('PATCH', `?id=${encodeURIComponent(id)}`, { tags })).entry;
   }
 
-  /** The owner's: add a requested tag to its score. */
+  /** The owner's: remove the tag a request names. */
   async approve(request: number): Promise<Entry> {
     return (await this.call<{ entry: Entry }>('POST', `?approve=${request}`)).entry;
   }
 
-  /** The owner's: turn a request down. */
+  /** The owner's: keep the tag, turning the request down. */
   dismiss(request: number): Promise<void> {
     return this.call('DELETE', `?request=${request}`);
   }

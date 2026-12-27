@@ -293,11 +293,12 @@ Supabase dashboard:
    library then opens only for people who type the code, once on each device; capitals and extra
    spaces don't matter. Pick a few words rather than one, since anyone can try codes. Without a
    code, anyone who finds the page can open, rename and remove the library's scores.
-5. Add the secret `LIBRARY_ADMIN_CODE`, a code only you know. It's what lets you set, change and
-   remove tags; everyone else can only ask for them. Make it long: anyone can try codes.
+5. Add the secret `LIBRARY_ADMIN_CODE`, a code only you know. It's what lets you remove tags
+   and answer requests to remove them; everyone else can only add tags. Make it long: anyone can
+   try codes.
 6. Optional: to hear of new scores and tag requests, the function uses the secrets already set
    for `send-report`. With `DISCORD_WEBHOOK_URL`, it pings Discord for each new score and each
-   tag asked for. With `BREVO_API_KEY` and `REPORT_EMAIL_TO`, it also emails you each new score
+   request to remove a tag. With `BREVO_API_KEY` and `REPORT_EMAIL_TO`, it also emails you each new score
    (to send those elsewhere, add `LIBRARY_EMAIL_TO`). To be mentioned in the Discord pings, add
    `DISCORD_USER_ID`, your Discord user ID (Discord > Settings > Advanced > Developer Mode on,
    then right-click your name > Copy User ID).
@@ -309,7 +310,7 @@ one once.
 
 **After an update to the library,** run `library.sql` again first, then paste the new
 `library/index.ts` into the function and deploy it. The SQL is safe to run again and keeps every
-score. In that order, because the new function reads columns the old table doesn't have.
+score. In that order, because a new function may read columns the old table doesn't have.
 
 How the library behaves:
 
@@ -325,14 +326,17 @@ How the library behaves:
 - **Removing** a score removes it for everyone, straight away, with no undo.
 - **Without the code,** a visitor sees the box asking for it, and scores they read aren't kept.
 - **Tags** sort the library: the page shows each tag once, with a count, and picking one shows
-  only its scores. Only the owner sets them. To sign in as the owner, choose **Owner sign-in**
-  under the library and type `LIBRARY_ADMIN_CODE`; the device remembers it until you sign out.
-  The owner's code also opens the library without the chorus code.
-- **Asking for a tag:** anyone else gets **Ask for a tag** on each score, with an optional note.
-  The request waits at the top of the library for the owner, who adds it or dismisses it, and
-  pings Discord if that's set up. A failed ping doesn't lose the request. Limits: 30 requests an
-  hour in all (the secret `LIBRARY_REQUESTS_PER_HOUR` changes it), and 5 from each visitor.
-  Removing a score removes its requests.
+  only its scores. As on AO3, anyone adds tags, under **Tags** on each score, straight away and
+  without a ping, up to 20 a score.
+- **Removing a tag** is the owner's alone. Anyone else asks for it under **Tags**, picking the
+  tag and saying why; the reason is required. The request waits at the top of the library, seen
+  only by the owner, who removes the tag or keeps it, and pings Discord if that's set up. A
+  failed ping doesn't lose the request. Limits: 30 requests an hour in all (the secret
+  `LIBRARY_REQUESTS_PER_HOUR` changes it), and 5 from each visitor. Removing a score removes its
+  requests.
+- **Signing in as the owner:** choose **Owner sign-in** under the library and type
+  `LIBRARY_ADMIN_CODE`; the device remembers it until you sign out. The owner edits a score's
+  tags freely, and the owner's code also opens the library without the chorus code.
 - **New scores** are announced by Discord and email (step 6) with their title and file name,
   only the first time a score is read; one read again is found, not added. Scores added while
   signed in as the owner aren't announced. A failed ping or email doesn't lose the score.

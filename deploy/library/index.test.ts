@@ -69,7 +69,8 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
           throw new Error(`no ${op} filter here`);
         });
       const select = url.searchParams.get('select');
-      const pick = (row: Row) => (select ? Object.fromEntries(select.split(',').map((c) => [c, row[c]])) : row);
+      const pick = (row: Row) =>
+        select ? Object.fromEntries(select.split(',').map((c) => (c.includes(':') ? [c.split(':')[0], row[c.split(':')[1]]] : [c, row[c]]))) : row;
       let found = rows.filter(matches);
       const order = url.searchParams.get('order');
       if (order) {
@@ -322,84 +323,128 @@ Deno.test('the page may call it from another site', async () => {
 
 const OWNER = { LIBRARY_ADMIN_CODE: 'Treble Clef Owner', DISCORD_WEBHOOK_URL: 'https://discord.example/hook', DISCORD_USER_ID: '123456789012345678' };
 const asOwner = { 'x-library-admin': encodeURIComponent('treble  clef owner') };
-const ask = (db: ReturnType<typeof supabase>, id: string, body: unknown, headers: Record<string, string> = {}, changes: Record<string, string> = OWNER) =>
-  call(db, request('POST', `?request=${id}`, body, { 'cf-connecting-ip': '203.0.113.7', ...headers }), changes);
+const addTag = (db: ReturnType<typeof supabase>, id: string, t: unknown, headers: Record<string, string> = {}, changes: Record<string, string> = OWNER) =>
+  call(db, request('POST', `?tag=${id}`, { tag: t }, headers), changes);
+const askRemoval = (db: ReturnType<typeof supabase>, id: string, body: unknown, headers: Record<string, string> = {}, changes: Record<string, string> = OWNER) =>
+  call(db, request('POST', `?removal=${id}`, body, { 'cf-connecting-ip': '203.0.113.7', ...headers }), changes);
+async function tagged(db: ReturnType<typeof supabase>, tags: string[]) {
+  const { entry } = (await added(db)).body;
+  for (const t of tags) await addTag(db, entry.id, t);
+  return entry.id as string;
+}
 
-Deno.test('anyone may ask for a tag; it waits for the owner, who is pinged once', async () => {
+Deno.test('anyone may add a tag, once, and no one is pinged for it', async () => {
   const db = supabase();
   const { entry } = (await added(db)).body;
-  const asked = await ask(db, entry.id, { tag: '  Hadestown ', note: 'Act 1,\n opening `number`' });
+  const first = await addTag(db, entry.id, '  Hadestown ');
+  assertEquals([first.status, (await first.json()).added], [200, true]);
+  const again = await addTag(db, entry.id, 'hadestown');
+  const body = await again.json();
+  assertEquals([again.status, body.added, body.entry.tags], [200, false, ['Hadestown']]);
+  await addTag(db, entry.id, 'act  1');
+  assertEquals(db.library()[0].tags, ['act 1', 'Hadestown']);
+  assertEquals(db.pings.length, 0);
+
+  assertEquals((await addTag(db, entry.id, '')).status, 400);
+  assertEquals((await addTag(db, entry.id, ['x'])).status, 400);
+  assertEquals((await addTag(db, 'AAAAAAAAAAAAAAAA', 'x')).status, 404);
+  for (let i = 0; i < 18; i++) await addTag(db, entry.id, `t${i}`);
+  const full = await addTag(db, entry.id, 'one more');
+  assertEquals([full.status, (await full.json()).error], [409, 'This score has 20 tags already, the most it can have.']);
+  // With a chorus code, adding a tag needs it like everything else.
+  assertEquals((await addTag(db, entry.id, 'x', {}, { ...OWNER, LIBRARY_CODE: 'chorus' })).status, 403);
+});
+
+Deno.test('a page from before adds the tag it asks for', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const asked = await call(db, request('POST', `?request=${entry.id}`, { tag: 'SATB', note: 'please' }), OWNER);
+  assertEquals([asked.status, await asked.json()], [200, { requested: true, already: false }]);
+  assertEquals([db.library()[0].tags, db.requests().length, db.pings.length], [['SATB'], 0, 0]);
+});
+
+Deno.test('removing a tag is asked for, with a reason, and pings the owner once', async () => {
+  const db = supabase();
+  const id = await tagged(db, ['Hadestown', 'Pop']);
+  const noReason = await askRemoval(db, id, { tag: 'Pop' });
+  assertEquals([noReason.status, (await noReason.json()).error], [400, 'Say why the tag should be removed.']);
+  assertEquals((await askRemoval(db, id, { tag: 'Pop', reason: '   ' })).status, 400);
+  const missing = await askRemoval(db, id, { tag: 'Christmas', reason: 'wrong' });
+  assertEquals([missing.status, (await missing.json()).error], [409, "This score isn't tagged “Christmas”."]);
+
+  const asked = await askRemoval(db, id, { tag: 'pop', reason: 'It is a\n musical, `not` pop' });
   assertEquals([asked.status, await asked.json()], [201, { requested: true, already: false }]);
   const [kept] = db.requests();
-  assertEquals([kept.score_id, kept.tag, kept.note], [entry.id, 'Hadestown', "Act 1, opening `number`"]);
+  assertEquals([kept.score_id, kept.tag, kept.note], [id, 'Pop', 'It is a musical, `not` pop']);
   assertMatch(String(kept.visitor), /^[0-9a-f]{16}$/);
+  assertEquals(db.library()[0].tags, ['Hadestown', 'Pop']); // still there until the owner says
 
   assertEquals(db.pings.length, 1);
   const ping = db.pings[0];
   assertEquals(ping.headers['User-Agent'], 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)');
   assertEquals(ping.body.allowed_mentions, { parse: [], users: ['123456789012345678'] });
-  const content = String(ping.body.content);
-  assertMatch(content, /^<@123456789012345678> \*\*Tag asked for\*\*.*`Hadestown` on “My Way”/);
-  assertMatch(content, /> Act 1, opening 'number'/);
+  assertEquals(
+    ping.body.content,
+    "<@123456789012345678> **Tag removal asked for** in the chorus library: `Pop` on “My Way”\n> Why: It is a musical, 'not' pop\nRemove it or keep it in the library, signed in as the owner.",
+  );
 
-  const again = await ask(db, entry.id, { tag: 'hadestown' });
+  const again = await askRemoval(db, id, { tag: 'POP', reason: 'still' });
   assertEquals([again.status, await again.json()], [200, { requested: true, already: true }]);
   assertEquals([db.requests().length, db.pings.length], [1, 1]);
-  assertEquals((await ask(db, 'AAAAAAAAAAAAAAAA', { tag: 'x' })).status, 404);
-  assertEquals((await ask(db, entry.id, { tag: '' })).status, 400);
 });
 
-Deno.test('a request is kept when Discord is down or not set up, and asking is limited', async () => {
+Deno.test('a removal request is kept when Discord is down or not set up, and asking is limited', async () => {
   const db = supabase({ discordDown: true });
-  const { entry } = (await added(db)).body;
-  assertEquals((await ask(db, entry.id, { tag: 'one' })).status, 201);
-  assertEquals((await ask(db, entry.id, { tag: 'two' }, {}, { DISCORD_WEBHOOK_URL: '' })).status, 201);
-  for (const t of ['three', 'four', 'five']) assertEquals((await ask(db, entry.id, { tag: t })).status, 201);
-  const sixth = await ask(db, entry.id, { tag: 'six' });
+  const id = await tagged(db, ['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+  const ask = (t: string, ip = '203.0.113.7', changes: Record<string, string> = OWNER) =>
+    askRemoval(db, id, { tag: t, reason: 'no' }, { 'cf-connecting-ip': ip }, changes);
+  assertEquals((await ask('a')).status, 201);
+  assertEquals((await ask('b', undefined, { DISCORD_WEBHOOK_URL: '' })).status, 201);
+  for (const t of ['c', 'd', 'e']) assertEquals((await ask(t)).status, 201);
+  const sixth = await ask('f');
   assertEquals(sixth.status, 429);
-  assertMatch((await sixth.json()).error, /several tags this hour/);
-  assertEquals((await ask(db, entry.id, { tag: 'six' }, { 'cf-connecting-ip': '198.51.100.1' })).status, 201);
-  const busy = await ask(db, entry.id, { tag: 'seven' }, { 'cf-connecting-ip': '198.51.100.2' }, { ...OWNER, LIBRARY_REQUESTS_PER_HOUR: '6' });
-  assertEquals(busy.status, 429);
+  assertMatch((await sixth.json()).error, /several removals this hour/);
+  assertEquals((await ask('f', '198.51.100.1')).status, 201);
+  assertEquals((await ask('g', '198.51.100.2', { ...OWNER, LIBRARY_REQUESTS_PER_HOUR: '6' })).status, 429);
 });
 
-Deno.test('only the owner sets tags', async () => {
+Deno.test('only the owner removes tags, or sets them all', async () => {
   const db = supabase();
-  const { entry } = (await added(db)).body;
+  const id = await tagged(db, ['Hadestown', 'Christmas']);
   const set = (headers: Record<string, string>, changes: Record<string, string> = OWNER, tags: unknown = ['SATB', 'hadestown', 'Hadestown', ' Act  1 ']) =>
-    call(db, request('PATCH', `?id=${entry.id}`, { tags }, headers), changes);
+    call(db, request('PATCH', `?id=${id}`, { tags }, headers), changes);
 
   for (const [headers, changes] of [[{}, OWNER], [{ 'x-library-admin': 'wrong' }, OWNER], [asOwner, {}]] as const) {
     const refused = await set(headers, changes);
     assertEquals([refused.status, (await refused.json()).need], [403, 'owner']);
   }
-  assertEquals(db.library()[0].tags, []);
+  const refused = await set({});
+  assertEquals((await refused.json()).error, 'Only the owner can remove tags. Ask for one to be removed instead.');
+  assertEquals(db.library()[0].tags, ['Christmas', 'Hadestown']);
 
-  await ask(db, entry.id, { tag: 'satb' });
-  await ask(db, entry.id, { tag: 'Christmas' });
+  await askRemoval(db, id, { tag: 'Christmas', reason: 'it is not' });
+  await askRemoval(db, id, { tag: 'Hadestown', reason: 'hmm' });
   const done = await set(asOwner);
   assertEquals(done.status, 200);
   assertEquals((await done.json()).entry.tags, ['Act 1', 'hadestown', 'SATB']);
-  assertEquals(db.requests().map((r) => r.tag), ['Christmas']); // the one for SATB is done with
+  assertEquals(db.requests().map((r) => r.tag), ['Hadestown']); // Christmas is gone: done with
 
   assertEquals((await set(asOwner, OWNER, Array.from({ length: 21 }, (_, i) => `t${i}`))).status, 400);
   assertEquals((await set(asOwner, OWNER, 'SATB')).status, 400);
   // The owner's code stands for the chorus code too.
   assertEquals((await set(asOwner, { ...OWNER, LIBRARY_CODE: 'chorus' }, ['SSA'])).status, 200);
-  const tagged = await ask(db, entry.id, { tag: 'ssa' });
-  assertEquals([tagged.status, (await tagged.json()).error], [409, 'This score is tagged “SSA” already.']);
 });
 
-Deno.test('the owner sees requests, and approves or dismisses them', async () => {
+Deno.test('only the owner sees removal requests, and removes the tag or keeps it', async () => {
   const db = supabase();
-  const { entry } = (await added(db)).body;
-  await ask(db, entry.id, { tag: 'Hadestown', note: 'show' });
-  await ask(db, entry.id, { tag: 'SATB' });
+  const id = await tagged(db, ['Hadestown', 'SATB']);
+  await askRemoval(db, id, { tag: 'Hadestown', reason: 'not the show' });
+  await askRemoval(db, id, { tag: 'SATB', reason: 'it is SSAA' });
   const [first, second] = db.requests().map((r) => r.id);
 
   const seen = await (await call(db, request('GET', '', undefined, asOwner), OWNER)).json();
   assertEquals(seen.owner, true);
-  assertEquals(seen.requests.map((r: Record<string, unknown>) => [r.score_id, r.tag, r.note]), [[entry.id, 'Hadestown', 'show'], [entry.id, 'SATB', '']]);
+  assertEquals(seen.requests.map((r: Record<string, unknown>) => [r.score_id, r.tag, r.reason]), [[id, 'Hadestown', 'not the show'], [id, 'SATB', 'it is SSAA']]);
   assert(!('visitor' in seen.requests[0]));
   const notOwner = await (await call(db, request('GET'), OWNER)).json();
   assertEquals([notOwner.owner, 'requests' in notOwner], [false, false]);
@@ -408,13 +453,13 @@ Deno.test('the owner sees requests, and approves or dismisses them', async () =>
   assertEquals((await call(db, request('DELETE', `?request=${second}`), OWNER)).status, 403);
 
   const approved = await call(db, request('POST', `?approve=${first}`, undefined, asOwner), OWNER);
-  assertEquals((await approved.json()).entry.tags, ['Hadestown']);
+  assertEquals((await approved.json()).entry.tags, ['SATB']);
   assertEquals((await call(db, request('POST', `?approve=${first}`, undefined, asOwner), OWNER)).status, 404);
   assertEquals((await call(db, request('DELETE', `?request=${second}`, undefined, asOwner), OWNER)).status, 204);
   assertEquals((await call(db, request('DELETE', `?request=${second}`, undefined, asOwner), OWNER)).status, 404);
   assertEquals((await call(db, request('POST', '?approve=1;drop', undefined, asOwner), OWNER)).status, 404);
   assertEquals(db.requests().length, 0);
-  assertEquals(db.library()[0].tags, ['Hadestown']);
+  assertEquals(db.library()[0].tags, ['SATB']); // kept
 });
 
 // --- Telling the owner of new scores ------------------------------------------------------------
