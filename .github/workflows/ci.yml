@@ -1,11 +1,18 @@
-# Tests on every push and pull request; main deploys to the Hugging Face Space once they pass.
-# Deploy setup: repository variable HF_SPACE (e.g. "owner/shasheetreader") and secret HF_TOKEN
-# (a token with write access to that Space). Without HF_SPACE the deploy job is skipped.
+# Tests on every push and pull request; once they pass, main deploys to whichever of these is set
+# up (each job is skipped without its repository variable):
+# - GitHub Pages, the page alone, finding the first of your own computers that is on (see
+#   deploy/self-hosting.md): variable SERVERS, the computers' addresses in order of preference
+#   (e.g. "https://shasheet-pc.example.ts.net, https://shasheet-laptop.example.ts.net"), and
+#   Settings > Pages > Source set to "GitHub Actions". After changing SERVERS, rebuild the page
+#   with Actions > CI > Run workflow (on main).
+# - The Hugging Face Space, page and server together: variable HF_SPACE (e.g.
+#   "owner/shasheetreader") and secret HF_TOKEN (a token with write access to that Space).
 name: CI
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -42,7 +49,7 @@ jobs:
 
   deploy:
     needs: [python, frontend]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HF_SPACE != ''
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.HF_SPACE != ''
     runs-on: ubuntu-24.04
     concurrency:
       group: deploy
@@ -69,3 +76,38 @@ jobs:
               -c user.email="${GITHUB_ACTOR}@users.noreply.github.com" \
               commit -q -m "Deploy ${GITHUB_SHA::7}"
           git push -q origin HEAD
+
+  pages:
+    needs: [python, frontend]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.SERVERS != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - name: Build the page for your computers
+        run: npm run build
+        working-directory: frontend
+        env:
+          VITE_SERVERS: ${{ vars.SERVERS }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: frontend/dist
+      - id: deployment
+        uses: actions/deploy-pages@v4

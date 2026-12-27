@@ -382,7 +382,7 @@
         <p class="fine">
           Files follow the player: {order === 'performed' ? 'repeats played out' : 'as written'}, {bpm} BPM, and
           practice mixes use the mixer. The score itself:
-          <a href={`/api/jobs/${jobId}/score.musicxml`} download={`${(player.title || player.filename).replace(/\.[a-z0-9]+$/i, '')}.musicxml`}
+          <a href={api.scoreUrl(jobId)} download={`${(player.title || player.filename).replace(/\.[a-z0-9]+$/i, '')}.musicxml`}
             >MusicXML</a
           >.
         </p>

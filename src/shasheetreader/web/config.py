@@ -19,6 +19,11 @@ def _number(name: str, default: float) -> float:
         return default
 
 
+def _origins(raw: str) -> tuple[str, ...]:
+    """Origins such as "https://a.github.io, https://b.example/", each as a browser sends it."""
+    return tuple(o.strip().rstrip("/") for o in raw.replace(",", " ").split() if o.strip())
+
+
 @dataclass(frozen=True)
 class WebConfig:
     # Where each job's PDF and outputs live while its session lasts. Only folders this server
@@ -53,6 +58,9 @@ class WebConfig:
     link_opens_per_hour: int = 120
     # Corrected scores saved from the editor, per client IP: each is read again on the server.
     edits_per_hour: int = 120
+    # Pages on other sites allowed to use this API from a browser (CORS), such as the GitHub Pages
+    # front: "https://owner.github.io". None by default: only the page this server serves.
+    allowed_origins: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls) -> WebConfig:
@@ -75,6 +83,7 @@ class WebConfig:
             shares_per_hour=int(_number("SHARES_PER_HOUR", cls.shares_per_hour)),
             link_opens_per_hour=int(_number("LINK_OPENS_PER_HOUR", cls.link_opens_per_hour)),
             edits_per_hour=int(_number("EDITS_PER_HOUR", cls.edits_per_hour)),
+            allowed_origins=_origins(os.environ.get("ALLOWED_ORIGINS", "")),
         )
 
     @property

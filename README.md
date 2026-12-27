@@ -133,6 +133,7 @@ other voice keeps the level the user set. Each voice has its own MIDI channel.
 | `OMR_TIMEOUT_SECONDS` | 900 | per PDF, across its batches, at least |
 | `OMR_SECONDS_PER_PAGE` | 120 | a long PDF's limit instead, per page, where that is longer (118 pages: about 4 hours) |
 | `FORWARDED_HOPS` | 0 | trusted proxies; the client address is the Nth from the right of `X-Forwarded-For` |
+| `ALLOWED_ORIGINS` | – | other sites whose pages may use the API, such as the GitHub Pages front (`https://owner.github.io`); comma-separated |
 | `USER_REPORTS_PER_JOB` | 3 | Report error presses per score |
 | `EDITS_PER_HOUR` | 120 | corrected scores saved from the editor, per client address |
 | `AUDIVERIS_HEAP_MB` / `AUDIVERIS_BATCH_PAGES` | 1536 / 20 | engine memory and long-PDF batches |
@@ -152,6 +153,8 @@ remembered in the browser; fonts are self-hosted, so the site makes no third-par
 ```bash
 cd frontend && npm install
 npm run build        # -> frontend/dist; serve it with SHASHEETREADER_STATIC=frontend/dist
+VITE_SERVERS="https://pc.example.ts.net, https://laptop.example.ts.net" npm run build
+                     # a page that uses the first of these servers that is on (GitHub Pages)
 npm run dev          # hot reload on :5173, /api proxied to shasheetreader-web on :8000
 npm run check        # svelte-check + tsc
 npm test             # unit tests: timeline, pitch check, score editor (Node's own test runner)
@@ -207,14 +210,17 @@ lets browsers keep those for good but has them check `index.html` every time, an
 open across a deploy, which would ask for a lazily loaded file that is gone (Verovio, when its
 player opens), loads itself again once to pick up the new version.
 
-A public Space shows its files, so the deployed source (`src/`, `frontend/`) is public even though
-this repository is private; nothing else is copied.
-
 The image sets `FORWARDED_HOPS=1`, which is right if Hugging Face's proxy is the only one that
 appends to `X-Forwarded-For`. Hugging Face does not document its proxy chain, so the server logs
 how many addresses the header carried (a count only) the first time it sees each count: check the
 Space's logs after the first upload, and if the count is above one for every visitor, raise
 `FORWARDED_HOPS` to match the number of trusted proxies.
+
+**From your own computers, with the page on GitHub Pages.** The same workflow publishes the
+page alone to GitHub Pages when the repository variable `SERVERS` lists your computers'
+addresses; the reading is then done by whichever of them is on, each one served through Tailscale
+Funnel by `deploy/self-host.sh`. The page finds the first in the list that answers and says so
+when none does. Setup and details: [deploy/self-hosting.md](deploy/self-hosting.md).
 
 ### Error reporting
 

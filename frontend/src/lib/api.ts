@@ -1,3 +1,4 @@
+import { at } from './server';
 import type { Channel, JobStatus, Order, Player, ReportResult, ShareMade } from './types';
 
 export class ApiError extends Error {
@@ -47,17 +48,17 @@ export function upload(file: File, onProgress: (fraction: number) => void): Prom
       if (xhr.status === 201 && body) resolve(body);
       else reject(new ApiError(xhr.status, body?.detail ?? `The upload failed (${xhr.status}).`));
     };
-    xhr.open('POST', '/api/jobs');
+    xhr.open('POST', at('/api/jobs'));
     xhr.send(form);
   });
 }
 
-export const jobStatus = (id: string) => call<JobStatus>(`/api/jobs/${id}`);
-export const player = (id: string) => call<Player>(`/api/jobs/${id}/player`);
-export const deleteJob = (id: string) => call<void>(`/api/jobs/${id}`, { method: 'DELETE' });
+export const jobStatus = (id: string) => call<JobStatus>(at(`/api/jobs/${id}`));
+export const player = (id: string) => call<Player>(at(`/api/jobs/${id}/player`));
+export const deleteJob = (id: string) => call<void>(at(`/api/jobs/${id}`), { method: 'DELETE' });
 
 export async function musicxml(id: string): Promise<string> {
-  const response = await fetch(`/api/jobs/${id}/score.musicxml`);
+  const response = await fetch(scoreUrl(id));
   if (!response.ok) throw new ApiError(response.status, 'The score could not be loaded.');
   return response.text();
 }
@@ -65,14 +66,14 @@ export async function musicxml(id: string): Promise<string> {
 /** Keep the score as corrected in the editor: the server reads it again and every track,
  * download and new link follows. Returns the player for the corrected score. */
 export const saveScore = (id: string, xml: string) =>
-  call<Player>(`/api/jobs/${id}/score.musicxml`, {
+  call<Player>(at(`/api/jobs/${id}/score.musicxml`), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml' },
     body: xml,
   });
 
 export function report(id: string, note: string, measure: number | null, voice: string): Promise<ReportResult> {
-  return call(`/api/jobs/${id}/report`, {
+  return call(at(`/api/jobs/${id}/report`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ note, measure, voice }),
@@ -80,11 +81,11 @@ export function report(id: string, note: string, measure: number | null, voice: 
 }
 
 /** A link to this score for others; the token, kept in this browser, takes it down. */
-export const share = (id: string) => call<ShareMade>(`/api/jobs/${id}/share`, { method: 'POST' });
+export const share = (id: string) => call<ShareMade>(at(`/api/jobs/${id}/share`), { method: 'POST' });
 /** Open a shared score: a job of its own, read again in seconds. */
-export const openShared = (link: string) => call<JobStatus>(`/api/shared/${link}`, { method: 'POST' });
+export const openShared = (link: string) => call<JobStatus>(at(`/api/shared/${link}`), { method: 'POST' });
 export const takeDown = (link: string, token: string) =>
-  call<void>(`/api/shared/${link}`, {
+  call<void>(at(`/api/shared/${link}`), {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token }),
@@ -92,7 +93,7 @@ export const takeDown = (link: string, token: string) =>
 
 /** Tell the server the page is going; a reload within its grace period reclaims the job. */
 export function closing(id: string) {
-  navigator.sendBeacon?.(`/api/jobs/${id}/close`);
+  navigator.sendBeacon?.(at(`/api/jobs/${id}/close`));
 }
 
 /** Download links follow the player: order, tempo and the mixer (spec §8.1). */
@@ -108,5 +109,7 @@ export function downloadQuery(order: Order, bpm: number, featured: number, chann
 }
 
 export const midiUrl = (id: string, voice: number, kind: 'isolated' | 'predominant', query: string) =>
-  `/api/jobs/${id}/midi/${voice}/${kind}?${query}`;
-export const zipUrl = (id: string, query: string) => `/api/jobs/${id}/all.zip?${query}`;
+  at(`/api/jobs/${id}/midi/${voice}/${kind}?${query}`);
+export const zipUrl = (id: string, query: string) => at(`/api/jobs/${id}/all.zip?${query}`);
+/** The score as last saved, MusicXML. */
+export const scoreUrl = (id: string) => at(`/api/jobs/${id}/score.musicxml`);

@@ -2,8 +2,10 @@
   import Brand from './components/Brand.svelte';
   import ThemePicker from './components/ThemePicker.svelte';
   import JobView from './components/JobView.svelte';
+  import Offline from './components/Offline.svelte';
   import Upload from './components/Upload.svelte';
   import { ApiError, openShared } from './lib/api';
+  import { connect, servers } from './lib/server';
   import type { JobStatus } from './lib/types';
 
   // The job lives in the address (#/score/<id>), so a reload finds it again while it lasts. A
@@ -15,6 +17,15 @@
   let initial = $state<JobStatus | null>(null);
   let message = $state('');
 
+  // Built for GitHub Pages, the page first finds the computer that is on (lib/server.ts).
+  let reach = $state<'finding' | 'online' | 'offline'>(servers.length ? 'finding' : 'online');
+  async function find(): Promise<boolean> {
+    const on = await connect();
+    reach = on ? 'online' : 'offline';
+    return on;
+  }
+  if (servers.length) void find();
+
   $effect(() => {
     const sync = () => {
       jobId = read();
@@ -25,7 +36,7 @@
   });
 
   $effect(() => {
-    if (!link) return;
+    if (!link || reach !== 'online') return;
     const opening = link;
     openShared(opening).then(
       (status) => {
@@ -55,7 +66,37 @@
   }
 </script>
 
-{#if link && !jobId}
+{#snippet credits()}
+  <div class="foot">
+    <table aria-label="Credits and acknowledgements">
+      <tbody>
+        <tr>
+          <td colspan="2">Free and automatic · no accounts · no tracking</td>
+        </tr>
+        <tr>
+          <td class="left_col">Scores are read with <a href="https://github.com/Audiveris/audiveris" rel="noopener">Audiveris</a> and drawn with <a href="https://github.com/rism-digital/verovio" rel="noopener">Verovio</a></td>
+          <td class="right_col">For questions, feedback, or bug reports, please <a href="mailto:kemalcater09@gmail.com">email me</a>.</td>
+        </tr>
+        <tr>
+          <td class="left_col">Thank you to Troye Kim for <a href="https://github.com/crawerty/crawerty.github.io" target="_blank" rel="noopener">OnSight Music</a>, the practice suite</td>
+          <td class="right_col">Created by <a href="https://github.com/kccaterworld" target="_blank" rel="noopener">Kemal Cater</a> for the Stuyvesant High School Choirs</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+{/snippet}
+
+{#if reach === 'finding'}
+  <div class="loading" style="min-height:100vh">
+    <span class="bar indeterminate" style="width:220px"><i></i></span>Finding the score reader…
+  </div>
+{:else if reach === 'offline'}
+  <div class="page">
+    <header class="topbar"><Brand /><ThemePicker /></header>
+    <div class="stage-wrap"><Offline retry={find} shared={!!link} /></div>
+    {@render credits()}
+  </div>
+{:else if link && !jobId}
   <div class="page">
     <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap">
@@ -70,22 +111,6 @@
   <div class="page">
     <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap"><Upload onstarted={started} {message} /></div>
-    <div class="foot">
-      <table aria-label="Credits and acknowledgements">
-        <tbody>
-          <tr>
-            <td colspan="2">Free and automatic · no accounts · no tracking</td>
-          </tr>
-          <tr>
-            <td class="left_col">Scores are read with <a href="https://github.com/Audiveris/audiveris" rel="noopener">Audiveris</a> and drawn with <a href="https://github.com/rism-digital/verovio" rel="noopener">Verovio</a></td>
-            <td class="right_col">For questions, feedback, or bug reports, please <a href="mailto:kemalcater09@gmail.com">email me</a>.</td>
-          </tr>
-          <tr>
-            <td class="left_col">Thank you to Troye Kim for <a href="https://github.com/crawerty/crawerty.github.io" target="_blank" rel="noopener">OnSight Music</a>, the practice suite</td>
-            <td class="right_col">Created by <a href="https://github.com/kccaterworld" target="_blank" rel="noopener">Kemal Cater</a> for the Stuyvesant High School Choirs</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    {@render credits()}
   </div>
 {/if}

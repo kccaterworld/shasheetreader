@@ -196,6 +196,7 @@ def test_upload_reads_the_score_and_serves_the_player(make):
     assert player["voices"][0]["mix"] == {"volume": 1.0, "pan": 0.0}
     xml = client.get(f"/api/jobs/{status['id']}/score.musicxml")
     assert xml.status_code == 200 and b"Test Hymn" in xml.content
+    assert xml.headers["content-disposition"].endswith('filename="Test_Hymn.musicxml"')
 
 
 def test_player_notes_carry_lyrics_and_sound_ties_once(make):
@@ -813,6 +814,34 @@ def test_a_new_frontend_is_seen_at_once_and_its_assets_are_kept(make, tmp_path):
     assert client.get("/assets/verovio-module-gone.js").status_code == 404
 
 
+PAGES = "https://someone.github.io"
+
+
+def test_a_page_on_another_site_may_use_the_api_only_when_allowed(make):
+    """The GitHub Pages front calls the server from its own origin; no other site may."""
+    client, _ = make(allowed_origins=(PAGES,))
+    ask = {"origin": PAGES, "access-control-request-method": "PUT",
+           "access-control-request-headers": "content-type"}  # fmt: skip
+    preflight = client.options("/api/jobs/abc/score.musicxml", headers=ask)
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == PAGES
+    assert "PUT" in preflight.headers["access-control-allow-methods"]
+    assert "access-control-allow-credentials" not in preflight.headers
+    health = client.get("/api/health", headers={"origin": PAGES})
+    assert health.headers["access-control-allow-origin"] == PAGES
+
+    other = client.get("/api/health", headers={"origin": "https://elsewhere.example"})
+    assert other.status_code == 200 and "access-control-allow-origin" not in other.headers
+    refused = client.options("/api/health", headers={**ask, "origin": "https://elsewhere.example"})
+    assert "access-control-allow-origin" not in refused.headers
+
+
+def test_no_other_site_is_allowed_by_default(make):
+    client, _ = make()
+    health = client.get("/api/health", headers={"origin": PAGES})
+    assert "access-control-allow-origin" not in health.headers
+
+
 def test_report_files_name_what_the_diagnostics_cli_reads(queue):
     job = _job(queue)
     queue.run(job)
@@ -867,3 +896,14 @@ def test_finding_the_pages_in_a_video_stops_when_cancelled(queue, tmp_path):
     job.cancel.set()
     queue.run(job)
     assert job.state is State.CANCELLED and job.stage is Stage.FINDING_PAGES
+
+
+def test_allowed_origins_are_read_as_a_browser_sends_them(monkeypatch):
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://a.github.io/, https://b.example  http://c:8090")
+    assert WebConfig.from_env().allowed_origins == (
+        "https://a.github.io",
+        "https://b.example",
+        "http://c:8090",
+    )
+    monkeypatch.delenv("ALLOWED_ORIGINS")
+    assert WebConfig.from_env().allowed_origins == ()

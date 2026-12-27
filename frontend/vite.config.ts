@@ -4,6 +4,9 @@ import { defineConfig } from 'vite';
 // `npm run dev` proxies the API to `shasheetreader-web` on port 8000.
 // `npm run build` writes dist/, which the server serves when SHASHEETREADER_STATIC points at it.
 export default defineConfig({
+  // Relative, so one build works at a server's root and at GitHub Pages' /<repository>/ (the
+  // app's own routes live after the #).
+  base: './',
   plugins: [svelte()],
   server: { proxy: { '/api': 'http://127.0.0.1:8000' } },
   // Each theme (src/themes) is nested under :root[data-theme=...]; Lightning CSS flattens that for

@@ -7,7 +7,10 @@
 #
 # Usage: deploy/self-host.sh [port]
 #   port            where the server listens on this computer (default 8000)
-#   MAX_UPLOAD_MB   largest upload in MB (default 500); .env works as usual
+#   MAX_UPLOAD_MB   largest upload in MB (default 500)
+#   ALLOWED_ORIGINS the page's site allowed to use this server (default: the GitHub Pages site
+#                   of this repository's owner, such as https://kccaterworld.github.io)
+# Either may be set in the environment or in .env, as may the server's other settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -87,8 +90,21 @@ echo "Building the page..."
 (cd frontend && npm run --silent build >/dev/null)
 uv sync --quiet
 
+# A default for a setting given neither here nor in .env (the server reads .env itself, and a
+# setting exported here would hide the one there).
+default() {
+  [[ -n ${!1:-} ]] || grep -qs "^$1=" .env || export "$1=$2"
+}
+# The GitHub Pages front calls this server from https://<owner>.github.io.
+pages_site() {
+  local owner
+  owner=$(git remote get-url origin 2>/dev/null | sed -nE 's#^.*github\.com[:/]([^/]+)/.*$#\1#p')
+  [[ -n $owner ]] && printf 'https://%s.github.io' "${owner,,}"
+}
+
 export SHASHEETREADER_STATIC="$PWD/frontend/dist"
-export MAX_UPLOAD_MB="${MAX_UPLOAD_MB:-500}"
+default MAX_UPLOAD_MB 500
+default ALLOWED_ORIGINS "$(pages_site || true)"
 # Funnel replaces X-Forwarded-For with the visitor's own address (checked 2026-12-26, a forged
 # one included), so per-address limits can trust exactly that one entry.
 export FORWARDED_HOPS=1
@@ -103,5 +119,5 @@ done
 # The first time on a tailnet, Tailscale may print a link to allow Funnel or HTTPS and wait.
 tailscale funnel --bg "$port" || fail "Tailscale would not open the Funnel; its message is above."
 funnel=1
-echo "Serving until Ctrl+C (uploads up to ${MAX_UPLOAD_MB} MB)."
+echo "Serving until Ctrl+C."
 wait "$server"

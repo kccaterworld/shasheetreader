@@ -30,6 +30,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,7 +39,14 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Scope
 
-from shasheetreader.core.midi import Channel, Mix, file_names, write_isolated, write_predominant
+from shasheetreader.core.midi import (
+    Channel,
+    Mix,
+    file_names,
+    sanitize,
+    write_isolated,
+    write_predominant,
+)
 from shasheetreader.core.midi_import import MidiError, midi_to_musicxml
 from shasheetreader.core.normalize import (
     MAX_MUSICXML_BYTES,
@@ -173,6 +181,10 @@ def create_app(
     app = FastAPI(title="shasheetreader", lifespan=lifespan, docs_url="/api/docs",
                   openapi_url="/api/openapi.json", redoc_url=None)  # fmt: skip
     app.add_middleware(GZipMiddleware, minimum_size=2048)
+    if cfg.allowed_origins:  # a page on another site, such as the GitHub Pages front
+        app.add_middleware(CORSMiddleware, allow_origins=list(cfg.allowed_origins),
+                           allow_methods=["GET", "POST", "PUT", "DELETE"],
+                           allow_headers=["Content-Type"], max_age=600)  # fmt: skip
     app.state.queue = queue
     app.state.cfg = cfg
     app.state.shares = shares
@@ -323,9 +335,12 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}/score.musicxml")
     def score_musicxml(job_id: str) -> FileResponse:
-        """The recognized score for Verovio to engrave (spec §9.2), as last corrected."""
-        return FileResponse(finished(job_id).score,
-                            media_type="application/vnd.recordare.musicxml+xml")  # fmt: skip
+        """The recognized score for Verovio to engrave (spec §9.2), as last corrected. Named,
+        so it downloads as a file from a page on another site, which may not name it itself."""
+        job = finished(job_id)
+        title = job.payload.get("title") or title_from_filename(job.filename)
+        return FileResponse(job.score, media_type="application/vnd.recordare.musicxml+xml",
+                            filename=f"{sanitize(title)}.musicxml")  # fmt: skip
 
     @app.put("/api/jobs/{job_id}/score.musicxml")
     async def save_score(job_id: str, request: Request) -> dict:
