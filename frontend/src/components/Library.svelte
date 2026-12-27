@@ -1,32 +1,67 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError, openFromLibrary } from '../lib/api';
-  import { type Entry, KIND_NAMES, library, LibraryError } from '../lib/library';
+  import { type Entry, KIND_NAMES, library, LibraryError, type TagRequest } from '../lib/library';
   import type { JobStatus } from '../lib/types';
 
   // The chorus library (lib/library.ts): every score read on this page, to open again. Opening
   // one reads it again as MusicXML, on the score reader's computer, or here in the browser while
   // it is off, so it opens either way. `kept`: whether scores read on this page now go into the
   // library, for the upload panel to say so; not when it is locked to those with the code.
+  //
+  // Tags sort it. Anyone may ask for a tag on a score; the owner, signed in with their code on
+  // their own devices, sets tags and approves or dismisses what was asked for.
   let { onstarted, kept = $bindable(library.available) }: { onstarted: (status: JobStatus) => void; kept?: boolean } =
     $props();
 
+  type Doing = 'open' | 'rename' | 'remove' | 'tags' | 'ask';
+  type Sort = 'changed' | 'title' | 'added';
+
   let view = $state<'loading' | 'locked' | 'ready' | 'failed'>('loading');
   let entries = $state<Entry[]>([]);
+  let requests = $state<TagRequest[]>([]);
+  let owner = $state(false);
   let find = $state('');
+  let sort = $state<Sort>('changed');
+  let only = $state<string | null>(null); // the tag the list is narrowed to
   let failure = $state(''); // the library could not be listed
-  let problem = $state(''); // opening, renaming or removing a score failed
+  let problem = $state(''); // something done to a score failed
   let code = $state('');
   let refusal = $state(''); // a code was typed, and it was the wrong one
-  let busy = $state<{ id: string; doing: 'open' | 'rename' | 'remove' } | null>(null);
-  let renaming = $state<string | null>(null);
+  let busy = $state<{ id: string; doing: Doing } | null>(null);
+  let editing = $state<{ id: string; doing: 'rename' | 'tags' | 'ask' } | null>(null);
   let title = $state('');
+  let draft = $state<string[]>([]); // the owner's tags for the score being edited
+  let newTag = $state('');
+  let note = $state('');
+  let asked = $state<Record<string, string>>({}); // score id -> what became of the request
   let hasCode = $state(library.code !== '');
+  let signingIn = $state(false);
+  let ownerCode = $state('');
+  let ownerRefusal = $state('');
 
-  const shown = $derived.by(() => {
-    const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return entries.filter((e) => words.every((w) => `${e.title} ${e.filename}`.toLowerCase().includes(w)));
+  const fold = (s: string) => s.toLocaleLowerCase();
+  /** Every tag in use, with how many scores have it, most used first. */
+  const tags = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const e of entries) for (const t of e.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }));
   });
+  const shown = $derived.by(() => {
+    const words = fold(find.trim()).split(/\s+/).filter(Boolean);
+    const found = entries.filter(
+      (e) =>
+        (only === null || e.tags.includes(only)) &&
+        words.every((w) => fold(`${e.title} ${e.filename} ${e.tags.join(' ')}`).includes(w)),
+    );
+    const by: Record<Sort, (a: Entry, b: Entry) => number> = {
+      changed: (a, b) => b.updated_at.localeCompare(a.updated_at),
+      added: (a, b) => b.added_at.localeCompare(a.added_at),
+      title: (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' }),
+    };
+    return found.sort(by[sort]);
+  });
+  const titleOf = (id: string) => entries.find((e) => e.id === id)?.title ?? 'a score no longer here';
 
   const say = (e: unknown) =>
     e instanceof ApiError ? [e.message, e.notice].filter(Boolean).join(' ') : e instanceof Error ? e.message : String(e);
@@ -35,15 +70,27 @@
     [KIND_NAMES[e.source] ?? e.source, `added ${date(e.added_at)}`, e.corrected ? `corrected ${date(e.updated_at)}` : '']
       .filter(Boolean)
       .join(' · ');
+  const doing = (e: Entry, what: Doing) => busy?.id === e.id && busy.doing === what;
 
   async function load() {
     view = 'loading';
     failure = '';
     try {
-      entries = await library.list();
+      const listing = await library.list();
+      entries = listing.scores;
+      requests = listing.requests;
+      owner = listing.owner;
+      if (only && !entries.some((e) => e.tags.includes(only!))) only = null;
       view = 'ready';
       kept = true;
     } catch (e) {
+      if (e instanceof LibraryError && e.needsOwner && library.ownerCode) {
+        // The owner's code changed since this device kept it: carry on without it.
+        library.ownerCode = '';
+        ownerRefusal = e.message;
+        signingIn = true;
+        return load();
+      }
       if (e instanceof LibraryError && e.needsCode) {
         refusal = library.code ? e.message : '';
         view = 'locked';
@@ -74,66 +121,128 @@
     void load();
   }
 
-  /** A score gone from the library since the list was fetched: off the list too. */
-  function gone(e: unknown, entry: Entry) {
-    if (e instanceof LibraryError && e.status === 404) entries = entries.filter((x) => x.id !== entry.id);
+  async function signIn(e: SubmitEvent) {
+    e.preventDefault();
+    library.ownerCode = ownerCode;
+    ownerCode = '';
+    ownerRefusal = '';
+    await load();
+    if (owner) signingIn = false;
   }
 
-  async function open(entry: Entry) {
+  function signOut() {
+    library.ownerCode = '';
+    owner = false;
+    requests = [];
+    void load();
+  }
+
+  /** Run something done to one score; a score gone from the library since goes off the list. */
+  async function act(entry: Entry, what: Doing, work: () => Promise<void>) {
     if (busy) return;
-    busy = { id: entry.id, doing: 'open' };
+    busy = { id: entry.id, doing: what };
     problem = '';
     try {
-      onstarted(await openFromLibrary(entry.id));
+      await work();
     } catch (e) {
       problem = say(e);
-      gone(e, entry);
+      if (e instanceof LibraryError && e.status === 404) entries = entries.filter((x) => x.id !== entry.id);
     } finally {
       busy = null;
     }
   }
 
-  function startRenaming(entry: Entry) {
-    renaming = entry.id;
+  const replace = (updated: Entry) => (entries = entries.map((x) => (x.id === updated.id ? updated : x)));
+
+  const open = (entry: Entry) => act(entry, 'open', async () => onstarted(await openFromLibrary(entry.id)));
+
+  function edit(entry: Entry, what: 'rename' | 'tags' | 'ask') {
+    editing = { id: entry.id, doing: what };
     title = entry.title;
+    draft = [...entry.tags];
+    newTag = '';
+    note = '';
     problem = '';
   }
 
-  async function rename(e: SubmitEvent, entry: Entry) {
+  function rename(e: SubmitEvent, entry: Entry) {
     e.preventDefault();
     const wanted = title.trim();
-    if (!wanted || wanted === entry.title) {
-      renaming = null;
-      return;
-    }
-    busy = { id: entry.id, doing: 'rename' };
-    try {
-      const renamed = await library.rename(entry.id, wanted);
-      entries = entries.map((x) => (x.id === entry.id ? renamed : x));
-      renaming = null;
-    } catch (err) {
-      problem = say(err);
-      gone(err, entry);
-    } finally {
-      busy = null;
-    }
+    if (!wanted || wanted === entry.title) return void (editing = null);
+    void act(entry, 'rename', async () => {
+      replace(await library.rename(entry.id, wanted));
+      editing = null;
+    });
   }
 
-  async function remove(entry: Entry) {
-    if (busy || !confirm(`Remove “${entry.title}” from the chorus library? It goes for everyone using this page.`)) return;
-    busy = { id: entry.id, doing: 'remove' };
-    problem = '';
-    try {
+  function remove(entry: Entry) {
+    if (!confirm(`Remove “${entry.title}” from the chorus library? It goes for everyone using this page.`)) return;
+    void act(entry, 'remove', async () => {
       await library.remove(entry.id);
       entries = entries.filter((x) => x.id !== entry.id);
-    } catch (e) {
-      problem = say(e);
-      gone(e, entry);
-    } finally {
-      busy = null;
-    }
+      requests = requests.filter((r) => r.score_id !== entry.id);
+    });
+  }
+
+  function addToDraft(e?: Event) {
+    e?.preventDefault();
+    const t = newTag.trim().replace(/\s+/g, ' ');
+    if (t && !draft.some((x) => fold(x) === fold(t))) draft = [...draft, t];
+    newTag = '';
+  }
+
+  function saveTags(e: SubmitEvent, entry: Entry) {
+    e.preventDefault();
+    addToDraft(); // a tag typed and not yet added counts
+    void act(entry, 'tags', async () => {
+      replace(await library.setTags(entry.id, draft));
+      requests = requests.filter((r) => r.score_id !== entry.id || !draft.some((t) => fold(t) === fold(r.tag)));
+      editing = null;
+    });
+  }
+
+  function ask(e: SubmitEvent, entry: Entry) {
+    e.preventDefault();
+    const t = newTag.trim();
+    if (!t) return;
+    void act(entry, 'ask', async () => {
+      const r = await library.requestTag(entry.id, t, note.trim());
+      asked = { ...asked, [entry.id]: r.already ? `“${t}” was asked for already.` : `Asked for “${t}”. The owner adds it if it fits.` };
+      editing = null;
+    });
+  }
+
+  async function approve(r: TagRequest) {
+    const entry = entries.find((e) => e.id === r.score_id);
+    if (!entry) return;
+    await act(entry, 'tags', async () => {
+      replace(await library.approve(r.id));
+      requests = requests.filter((x) => x.id !== r.id);
+    });
+  }
+
+  async function dismiss(r: TagRequest) {
+    const entry = entries.find((e) => e.id === r.score_id);
+    if (!entry) return;
+    await act(entry, 'tags', async () => {
+      try {
+        await library.dismiss(r.id);
+      } finally {
+        requests = requests.filter((x) => x.id !== r.id); // gone either way: dealt with already
+      }
+    });
   }
 </script>
+
+{#snippet ownerSignIn()}
+  {#if signingIn}
+    <form class="pair" onsubmit={signIn}>
+      <input type="password" autocomplete="off" placeholder="The owner's code" aria-label="The owner's code" bind:value={ownerCode} required />
+      <button class="btn ghost">Sign in</button>
+    </form>
+    {#if ownerRefusal}<p class="error" role="alert">{ownerRefusal}</p>{/if}
+  {/if}
+{/snippet}
 
 {#if library.available}
   <section class="panel library" aria-labelledby="library-title">
@@ -153,53 +262,136 @@
           </div>
           {#if refusal}<p class="error" role="alert">{refusal}</p>{/if}
         </form>
+        <p class="quiet">
+          {#if !signingIn}<button class="link" onclick={() => (signingIn = true)}>Owner sign-in</button>{/if}
+        </p>
+        {@render ownerSignIn()}
       {:else if view === 'failed'}
         <p class="error" role="alert">{failure}</p>
         <div class="row-buttons"><button class="btn ghost" onclick={load}>Try again</button></div>
       {:else}
+        {#if owner && requests.length}
+          <div class="requests" role="region" aria-label="Tags asked for">
+            <h3>Tags asked for <span class="badge">{requests.length}</span></h3>
+            <ul>
+              {#each requests as r (r.id)}
+                <li>
+                  <p>
+                    <strong>“{r.tag}”</strong> on {titleOf(r.score_id)}
+                    {#if r.note}<small>— {r.note}</small>{/if}
+                  </p>
+                  <div class="tools">
+                    <button class="btn primary" onclick={() => approve(r)} disabled={busy !== null}>Add it</button>
+                    <button class="btn ghost" onclick={() => dismiss(r)} disabled={busy !== null}>Dismiss</button>
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+
         {#if entries.length}
-          <input class="find" type="search" placeholder="Find a score" aria-label="Find a score" bind:value={find} />
+          <div class="controls">
+            <input class="find" type="search" placeholder="Find a score" aria-label="Find a score" bind:value={find} />
+            <select bind:value={sort} aria-label="Sort by">
+              <option value="changed">Recently changed</option>
+              <option value="title">Title, A to Z</option>
+              <option value="added">Recently added</option>
+            </select>
+          </div>
+          {#if tags.length}
+            <div class="chips" role="group" aria-label="Show only scores tagged">
+              {#each tags as [t, n] (t)}
+                <button class={['chip', { on: only === t }]} aria-pressed={only === t} onclick={() => (only = only === t ? null : t)}
+                  >{t} <span>{n}</span></button
+                >
+              {/each}
+            </div>
+          {/if}
         {/if}
         {#if problem}<p class="error" role="alert">{problem}</p>{/if}
         {#if !entries.length}
           <p class="quiet">Nothing here yet. Every score read on this page is kept here, to open again later.</p>
         {:else if !shown.length}
-          <p class="quiet">No score here matches “{find.trim()}”.</p>
+          <p class="quiet">No score here matches{find.trim() ? ` “${find.trim()}”` : ''}{only ? ` with the tag “${only}”` : ''}.</p>
         {:else}
           <ul class="shelf">
             {#each shown as entry (entry.id)}
               <li>
-                {#if renaming === entry.id}
+                {#if editing?.id === entry.id && editing.doing === 'rename'}
                   <form class="pair rename" onsubmit={(e) => rename(e, entry)}>
                     <input aria-label="New title for {entry.title}" bind:value={title} maxlength="300" required />
-                    <button class="btn primary" disabled={busy !== null}>{busy?.id === entry.id ? 'Saving…' : 'Save'}</button>
-                    <button type="button" class="btn ghost" onclick={() => (renaming = null)}>Cancel</button>
+                    <button class="btn primary" disabled={busy !== null}>{doing(entry, 'rename') ? 'Saving…' : 'Save'}</button>
+                    <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
+                  </form>
+                {:else if editing?.id === entry.id && editing.doing === 'tags'}
+                  <form class="tagger" onsubmit={(e) => saveTags(e, entry)}>
+                    <p><strong>{entry.title}</strong></p>
+                    <div class="chips">
+                      {#each draft as t (t)}
+                        <span class="chip on"
+                          >{t}<button type="button" aria-label="Take off {t}" onclick={() => (draft = draft.filter((x) => x !== t))}
+                            >×</button
+                          ></span
+                        >
+                      {/each}
+                      {#if !draft.length}<small class="quiet">No tags.</small>{/if}
+                    </div>
+                    <div class="pair">
+                      <input list="library-tags" placeholder="Add a tag" aria-label="Add a tag" maxlength="40" bind:value={newTag}
+                        onkeydown={(e) => e.key === 'Enter' && newTag.trim() && addToDraft(e)} />
+                      <button type="button" class="btn ghost" onclick={() => addToDraft()}>Add</button>
+                    </div>
+                    <div class="row-buttons">
+                      <button class="btn primary" disabled={busy !== null}>{doing(entry, 'tags') ? 'Saving…' : 'Save tags'}</button>
+                      <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
+                    </div>
+                  </form>
+                {:else if editing?.id === entry.id && editing.doing === 'ask'}
+                  <form class="tagger" onsubmit={(e) => ask(e, entry)}>
+                    <p>Ask for a tag on <strong>{entry.title}</strong>. The owner adds it if it fits.</p>
+                    <input list="library-tags" placeholder="Tag, such as Hadestown or SATB" aria-label="Tag" maxlength="40" bind:value={newTag} required />
+                    <input placeholder="Why, if it helps (optional)" aria-label="Note for the owner" maxlength="300" bind:value={note} />
+                    <div class="row-buttons">
+                      <button class="btn primary" disabled={busy !== null}>{doing(entry, 'ask') ? 'Asking…' : 'Ask'}</button>
+                      <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
+                    </div>
                   </form>
                 {:else}
                   <button class="open" onclick={() => open(entry)} disabled={busy !== null}>
                     <strong>{entry.title}</strong>
-                    <small>
-                      {busy?.id === entry.id && busy.doing === 'open'
-                        ? 'Opening…'
-                        : busy?.id === entry.id && busy.doing === 'remove'
-                          ? 'Removing…'
-                          : details(entry)}
-                    </small>
+                    <small>{doing(entry, 'open') ? 'Opening…' : doing(entry, 'remove') ? 'Removing…' : details(entry)}</small>
+                    {#if entry.tags.length}
+                      <span class="tags">{#each entry.tags as t (t)}<span class="chip small">{t}</span>{/each}</span>
+                    {/if}
+                    {#if asked[entry.id]}<small class="asked">{asked[entry.id]}</small>{/if}
                   </button>
                   <div class="tools">
-                    <button class="btn ghost" onclick={() => startRenaming(entry)} disabled={busy !== null}>Rename</button>
+                    {#if owner}
+                      <button class="btn ghost" onclick={() => edit(entry, 'tags')} disabled={busy !== null}>Tags</button>
+                    {:else}
+                      <button class="btn ghost" onclick={() => edit(entry, 'ask')} disabled={busy !== null}>Ask for a tag</button>
+                    {/if}
+                    <button class="btn ghost" onclick={() => edit(entry, 'rename')} disabled={busy !== null}>Rename</button>
                     <button class="btn ghost" onclick={() => remove(entry)} disabled={busy !== null}>Remove</button>
                   </div>
                 {/if}
               </li>
             {/each}
           </ul>
+          <datalist id="library-tags">{#each tags as [t] (t)}<option value={t}></option>{/each}</datalist>
         {/if}
         <p class="quiet">
           Opening a score makes its practice tracks afresh. Corrections saved in the editor are kept here, for
           everyone.
           {#if hasCode}<button class="link" onclick={forget}>Forget the chorus code on this device</button>{/if}
+          {#if owner}
+            <span class="owner">Signed in as the owner.</span> <button class="link" onclick={signOut}>Sign out</button>
+          {:else if !signingIn}
+            <button class="link" onclick={() => (signingIn = true)}>Owner sign-in</button>
+          {/if}
         </p>
+        {#if !owner}{@render ownerSignIn()}{/if}
       {/if}
     </div>
   </section>
@@ -211,7 +403,8 @@
     align-items: center;
     gap: 10px;
   }
-  .unlock {
+  .unlock,
+  .tagger {
     display: grid;
     gap: 10px;
   }
@@ -223,21 +416,103 @@
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
   }
-  .rename {
+  .rename,
+  .tagger {
     grid-column: 1 / -1;
+  }
+  .rename {
     grid-template-columns: minmax(0, 1fr) auto auto;
   }
-  input {
+  .controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  input,
+  select {
     width: 100%;
     padding: 9px 11px;
     border: 1px solid var(--line);
     border-radius: var(--radius-in, 10px);
     background: var(--field, var(--surface-2));
   }
+  select {
+    width: auto;
+  }
+  .chips,
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: var(--field, var(--surface-2));
+    font-size: 13px;
+    line-height: 1.3;
+    cursor: pointer;
+  }
+  .chip span {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .chip.on {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .chip.small {
+    padding: 1px 8px;
+    font-size: 12px;
+    cursor: inherit;
+  }
+  .chip button {
+    padding: 0 2px;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .requests {
+    display: grid;
+    gap: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-in, 10px);
+  }
+  .requests h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+  }
+  .requests ul {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .requests li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    font-size: 14px;
+  }
+  .requests small {
+    color: var(--muted);
+  }
   .shelf {
     display: grid;
     gap: 8px;
-    max-height: 440px;
+    max-height: 520px;
     margin: 0;
     padding: 0;
     overflow-y: auto;
@@ -255,7 +530,8 @@
   }
   .open {
     display: grid;
-    gap: 3px;
+    gap: 4px;
+    justify-items: start;
     min-width: 0;
     padding: 0;
     border: 0;
@@ -279,7 +555,11 @@
     line-height: 1.5;
     color: var(--muted);
   }
-  .quiet .link {
+  .open .asked {
+    color: var(--accent);
+  }
+  .quiet .link,
+  .quiet .owner {
     margin-left: 6px;
   }
   .tools {
@@ -287,8 +567,12 @@
     gap: 6px;
   }
   @media (max-width: 600px) {
-    .shelf li {
+    .shelf li,
+    .requests li {
       grid-template-columns: 1fr;
+    }
+    .tools {
+      flex-wrap: wrap;
     }
   }
 </style>

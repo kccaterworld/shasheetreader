@@ -8,6 +8,11 @@
 // with the project's secret key. With the LIBRARY_CODE secret set, only those who know the code
 // can use the library; without it, anyone who finds the page can.
 //
+// Tags sort the library. Only the owner sets them: the LIBRARY_ADMIN_CODE secret is their code.
+// Anyone using the library may ask for a tag on a score; the request waits for the owner, who
+// gets a Discord ping (DISCORD_WEBHOOK_URL, the one error reports use; DISCORD_USER_ID to be
+// mentioned), and approves or dismisses it in the library.
+//
 // Shared links (src/shasheetreader/web/shares.py) open through here too, so a link works with no
 // computer on. As on a server, a link's id is the only way to its score.
 //
@@ -21,10 +26,14 @@ export interface Env {
 }
 
 const TABLE = 'library_scores';
+const REQUESTS = 'library_tag_requests';
 const BUCKET = 'library-scores';
 const SHARED_TABLE = 'shared_scores'; // web/shares.py's
 const SHARED_BUCKET = 'shared-scores';
-const COLUMNS = 'id,title,filename,source,corrected,added_at,updated_at';
+const COLUMNS = 'id,title,filename,source,corrected,tags,added_at,updated_at';
+const REQUEST_COLUMNS = 'id,score_id,tag,note,requested_at';
+const MAX_TAGS = 20; // on one score
+const USER_AGENT = 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)'; // Discord wants one
 const MAX_BODY = 9_000_000; // a score in base64, and its names
 const MAX_SCORE = 6 * 1024 * 1024; // compressed; a long choral score is well under 1 MB
 const MAX_XML = 64 * 1024 * 1024; // what a score may unpack to
@@ -35,7 +44,7 @@ const GONE_LINK = 'This link has expired or was taken down.'; // web/app.py's GO
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'apikey, authorization, content-type, x-client-info, x-library-code',
+  'Access-Control-Allow-Headers': 'apikey, authorization, content-type, x-client-info, x-library-code, x-library-admin',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
 };
 
@@ -46,13 +55,24 @@ export interface Entry {
   filename: string;
   source: (typeof SOURCES)[number];
   corrected: boolean;
+  tags: string[];
   added_at: string;
   updated_at: string;
 }
 
-/** Why a request was turned down; `need` tells the page to ask for the chorus code. */
+/** A tag someone asked for, waiting for the owner. */
+export interface TagRequest {
+  id: number;
+  score_id: string;
+  tag: string;
+  note: string;
+  requested_at: string;
+}
+
+/** Why a request was turned down; `need` tells the page to ask for the chorus code, or says
+ * that only the owner may do this. */
 class Refused extends Error {
-  constructor(readonly status: number, message: string, readonly need?: 'code') {
+  constructor(readonly status: number, message: string, readonly need?: 'code' | 'owner') {
     super(message);
   }
 }
@@ -232,6 +252,34 @@ async function checkCode(req: Request, env: Env) {
   if (a !== b) throw new Refused(403, "That isn't the chorus code.", 'code');
 }
 
+/** Whether the owner sent their code; a wrong one is refused outright. */
+async function isOwner(req: Request, env: Env): Promise<boolean> {
+  const sent = req.headers.get('x-library-admin');
+  if (sent === null) return false;
+  const wanted = normal(env.get('LIBRARY_ADMIN_CODE') ?? '');
+  if (!wanted) throw new Refused(403, 'Tags can be set once the LIBRARY_ADMIN_CODE secret is.', 'owner');
+  let given = '';
+  try {
+    given = normal(decodeURIComponent(sent));
+  } catch {
+    /* not URI-encoded: no code */
+  }
+  const [a, b] = await Promise.all([given, wanted].map((s) => digest(new TextEncoder().encode(s))));
+  if (!given || a !== b) throw new Refused(403, "That isn't the owner's code.", 'owner');
+  return true;
+}
+
+const ownerOnly = (owner: boolean) => {
+  if (!owner) throw new Refused(403, 'Only the owner can change tags. Ask for a tag instead.', 'owner');
+};
+
+/** The visitor, as a hash, only to count their requests. */
+async function visitor(req: Request): Promise<string> {
+  const address =
+    req.headers.get('cf-connecting-ip') ?? req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? 'unknown';
+  return (await digest(new TextEncoder().encode(address))).slice(0, 16);
+}
+
 function checkKey(req: Request, env: Env) {
   const publishable = keys(env, 'SUPABASE_PUBLISHABLE_KEYS', 'SUPABASE_ANON_KEY');
   if (publishable.length && !publishable.includes(req.headers.get('apikey') ?? '')) {
@@ -243,6 +291,100 @@ const whole = (env: Env, name: string, fallback: number) => {
   const value = Number(env.get(name));
   return Number.isFinite(value) && value > 0 ? value : fallback;
 };
+
+// --- Tags -------------------------------------------------------------------------------------
+
+/** A tag as kept: one line, up to 40 characters. */
+const tag = (value: unknown) => text(value, 'tag', 40);
+const same = (a: string, b: string) => a.toLocaleLowerCase() === b.toLocaleLowerCase();
+
+/** A score's tags, each once (whatever its capitals), in alphabetical order. */
+function tagList(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new Refused(400, 'tags must be a list');
+  const tags: string[] = [];
+  for (const item of value) {
+    const t = tag(item);
+    if (!tags.some((x) => same(x, t))) tags.push(t);
+  }
+  if (tags.length > MAX_TAGS) throw new Refused(400, `A score can have at most ${MAX_TAGS} tags.`);
+  return tags.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+const requests = (project: Project) =>
+  project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?select=${REQUEST_COLUMNS}&order=requested_at.asc&limit=500`);
+
+/** Ask the owner for a tag on a score: kept for them, and pinged to them on Discord. */
+async function requestTag(project: Project, id: string, sent: Record<string, unknown>, req: Request, env: Env, now: Date, send: typeof fetch) {
+  const wanted = tag(sent.tag);
+  const note = sent.note === undefined || sent.note === '' ? '' : text(sent.note, 'note', 300);
+  const entry = await find(project, id);
+  if (entry.tags.some((t) => same(t, wanted))) throw new Refused(409, `This score is tagged “${entry.tags.find((t) => same(t, wanted))}” already.`);
+  const waiting = await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?score_id=eq.${id}&select=${REQUEST_COLUMNS}`);
+  if (waiting.some((r) => same(r.tag, wanted))) return { status: 200, body: { requested: true, already: true } };
+
+  const who = await visitor(req);
+  const hourAgo = encodeURIComponent(new Date(now.getTime() - 3_600_000).toISOString());
+  if ((await project.count(`/rest/v1/${REQUESTS}?select=id&requested_at=gte.${hourAgo}`)) >= whole(env, 'LIBRARY_REQUESTS_PER_HOUR', 30)) {
+    throw new Refused(429, 'Many tags were asked for this hour. Please try again later.');
+  }
+  if ((await project.count(`/rest/v1/${REQUESTS}?select=id&visitor=eq.${who}&requested_at=gte.${hourAgo}`)) >= 5) {
+    throw new Refused(429, "You've asked for several tags this hour. Please try again later.");
+  }
+  await project.rows('POST', `/rest/v1/${REQUESTS}?select=id`, { score_id: id, tag: wanted, note, visitor: who, requested_at: now.toISOString() });
+  await ping(env, entry, wanted, note, send);
+  return { status: 201, body: { requested: true, already: false } };
+}
+
+/** Tell the owner on Discord. A ping that fails is logged: the request waits in the library anyway. */
+async function ping(env: Env, entry: Entry, wanted: string, note: string, send: typeof fetch) {
+  const hook = env.get('DISCORD_WEBHOOK_URL');
+  if (!hook) return;
+  const user = /^\d{5,25}$/.test(env.get('DISCORD_USER_ID') ?? '') ? env.get('DISCORD_USER_ID')! : '';
+  const plain = (s: string) => s.replaceAll('`', "'"); // the user's words stay inside the quotes
+  const content = [
+    `${user ? `<@${user}> ` : ''}**Tag asked for** in the chorus library: \`${plain(wanted)}\` on “${plain(entry.title)}”`,
+    note ? `> ${plain(note)}` : '',
+    'Approve or dismiss it in the library, with the owner’s code.',
+  ].filter(Boolean).join('\n');
+  try {
+    const response = await send(hook, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
+      body: JSON.stringify({ content, allowed_mentions: { parse: [], users: user ? [user] : [] } }),
+    });
+    if (!response.ok) console.error(`discord ${response.status}: ${(await response.text()).slice(0, 200)}`);
+  } catch (e) {
+    console.error(`discord: ${e}`);
+  }
+}
+
+async function approve(project: Project, requestId: string | null, now: Date) {
+  const [request] = /^\d{1,18}$/.test(requestId ?? '')
+    ? await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?id=eq.${requestId}&select=${REQUEST_COLUMNS}`)
+    : [];
+  if (!request) throw new Refused(404, 'That request has been dealt with already.');
+  const entry = await find(project, request.score_id);
+  return setTags(project, entry.id, [...entry.tags, request.tag], now);
+}
+
+async function dismiss(project: Project, requestId: string | null) {
+  const gone = /^\d{1,18}$/.test(requestId ?? '')
+    ? await project.rows('DELETE', `/rest/v1/${REQUESTS}?id=eq.${requestId}&select=id`)
+    : [];
+  if (!gone.length) throw new Refused(404, 'That request has been dealt with already.');
+}
+
+/** Set a score's tags; requests for tags it now has are done with. */
+async function setTags(project: Project, id: string, value: unknown, now: Date) {
+  const tags = tagList(value);
+  const [entry] = await project.rows<Entry>('PATCH', `/rest/v1/${TABLE}?id=eq.${id}&select=${COLUMNS}`, { tags, updated_at: now.toISOString() });
+  if (!entry) throw new Refused(404, GONE);
+  const waiting = await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?score_id=eq.${id}&select=${REQUEST_COLUMNS}`);
+  for (const r of waiting.filter((r) => tags.some((t) => same(t, r.tag)))) {
+    await project.rows('DELETE', `/rest/v1/${REQUESTS}?id=eq.${r.id}&select=id`);
+  }
+  return { entry };
+}
 
 // --- The library ------------------------------------------------------------------------------
 
@@ -287,7 +429,7 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
   const id = newId();
   await project.put(BUCKET, stored(id), gz, false);
   const at = now.toISOString();
-  const row = { id, title, filename: name, source: from, digest: sum, bytes: gz.byteLength, corrected: false, added_at: at, updated_at: at };
+  const row = { id, title, filename: name, source: from, digest: sum, bytes: gz.byteLength, corrected: false, tags: [], added_at: at, updated_at: at };
   try {
     const [entry] = await project.rows<Entry>('POST', `/rest/v1/${TABLE}?select=${COLUMNS}`, row);
     return { status: 201, body: { entry, added: true } };
@@ -297,8 +439,14 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
   }
 }
 
-/** Rename a score, or keep its corrections: the corrected score takes the place of the old. */
-async function change(project: Project, id: string, sent: Record<string, unknown>, now: Date) {
+/** Rename a score, or keep its corrections: the corrected score takes the place of the old. Its
+ * tags, only the owner. */
+async function change(project: Project, id: string, sent: Record<string, unknown>, now: Date, owner: boolean) {
+  if (sent.tags !== undefined) {
+    ownerOnly(owner);
+    await find(project, id);
+    return setTags(project, id, sent.tags, now);
+  }
   const changes: Record<string, unknown> = {};
   if (sent.title !== undefined) changes.title = text(sent.title, 'title', 300);
   let gz: Uint8Array | null = null;
@@ -306,7 +454,7 @@ async function change(project: Project, id: string, sent: Record<string, unknown
     gz = (await unpack(sent.data)).gz;
     Object.assign(changes, { bytes: gz.byteLength, corrected: true, updated_at: now.toISOString() });
   }
-  if (!Object.keys(changes).length) throw new Refused(400, 'send a title or the corrected score');
+  if (!Object.keys(changes).length) throw new Refused(400, 'send a title, tags or the corrected score');
   await find(project, id);
   if (gz) await project.put(BUCKET, stored(id), gz, true);
   const [entry] = await project.rows<Entry>('PATCH', `/rest/v1/${TABLE}?id=eq.${id}&select=${COLUMNS}`, changes);
@@ -346,12 +494,18 @@ async function openShared(project: Project, id: string | null, env: Env, now: Da
 // --- Requests ---------------------------------------------------------------------------------
 
 /**
- * GET ?shared=<link>   a shared link's score (no chorus code needed: the link is the way in)
- * GET                  the library: { scores: [Entry] }, most recently changed first
- * GET ?id=<id>         one score: { entry, data }, data the MusicXML gzipped in base64
- * POST                 keep a score just read: { filename, source, title?, data } -> { entry, added }
- * PATCH ?id=<id>       { title } renames, { data } keeps corrections -> { entry }
- * DELETE ?id=<id>      remove it
+ * GET ?shared=<link>     a shared link's score (no chorus code needed: the link is the way in)
+ * GET                    the library: { scores: [Entry], owner, requests? }, most recently
+ *                        changed first; the owner also gets the tag requests waiting
+ * GET ?id=<id>           one score: { entry, data }, data the MusicXML gzipped in base64
+ * POST                   keep a score just read: { filename, source, title?, data } -> { entry, added }
+ * POST ?request=<id>     ask for a tag on a score: { tag, note? } -> { requested, already }
+ * PATCH ?id=<id>         { title } renames, { data } keeps corrections, { tags } (owner) -> { entry }
+ * POST ?approve=<n>      (owner) add a requested tag -> { entry }
+ * DELETE ?request=<n>    (owner) dismiss a request
+ * DELETE ?id=<id>        remove a score
+ *
+ * The owner sends their code in x-library-admin, which also stands for the chorus code.
  */
 export async function handle(req: Request, env: Env, send: typeof fetch = fetch, now = () => new Date()): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -360,19 +514,32 @@ export async function handle(req: Request, env: Env, send: typeof fetch = fetch,
     const query = new URL(req.url).searchParams;
     const project = new Project(env, send);
     if (req.method === 'GET' && query.has('shared')) return answer(200, await openShared(project, query.get('shared'), env, now()));
-    await checkCode(req, env);
+    const owner = await isOwner(req, env);
+    if (!owner) await checkCode(req, env);
     const id = query.get('id');
     switch (req.method) {
       case 'GET':
-        return answer(200, id === null ? { scores: await list(project) } : await open(project, entryId(id)));
+        if (id !== null) return answer(200, await open(project, entryId(id)));
+        return answer(200, owner ? { scores: await list(project), owner, requests: await requests(project) } : { scores: await list(project), owner });
       case 'POST': {
+        if (query.has('request')) {
+          const asked = await requestTag(project, entryId(query.get('request')), await body(req), req, env, now(), send);
+          return answer(asked.status, asked.body);
+        }
+        if (query.has('approve')) {
+          ownerOnly(owner);
+          return answer(200, await approve(project, query.get('approve'), now()));
+        }
         const added = await add(project, await body(req), env, now());
         return answer(added.status, added.body);
       }
       case 'PATCH':
-        return answer(200, await change(project, entryId(id), await body(req), now()));
+        return answer(200, await change(project, entryId(id), await body(req), now(), owner));
       case 'DELETE':
-        await remove(project, entryId(id));
+        if (query.has('request')) {
+          ownerOnly(owner);
+          await dismiss(project, query.get('request'));
+        } else await remove(project, entryId(id));
         return new Response(null, { status: 204, headers: CORS });
       default:
         return answer(405, { error: 'not a request the library takes' });

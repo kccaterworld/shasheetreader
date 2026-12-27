@@ -297,7 +297,9 @@ fresh each time, and corrections saved in the editor replace the kept score. Onl
 read is kept, never the uploaded file, and each score once, found by its digest. The page talks
 to a Supabase Edge Function (`deploy/library/index.ts`), which alone reaches the library's private
 table and bucket (`deploy/library.sql`). An optional `LIBRARY_CODE` secret limits the library to
-people who know the code. The same function opens shared links while no computer is on. Setup:
+people who know the code. Scores carry tags to sort them by: only the owner, with the
+`LIBRARY_ADMIN_CODE` secret, sets them, and anyone else can ask for one, which pings the owner on
+Discord. The same function opens shared links while no computer is on. Setup:
 [deploy/self-hosting.md](deploy/self-hosting.md#the-chorus-library-once).
 
 ### Diagnostics CLI

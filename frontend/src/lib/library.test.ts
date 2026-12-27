@@ -9,6 +9,7 @@ const ENTRY: Entry = {
   filename: 'Ave.pdf',
   source: 'pdf',
   corrected: false,
+  tags: [],
   added_at: '2026-12-27T12:00:00.000Z',
   updated_at: '2026-12-27T12:00:00.000Z',
 };
@@ -67,8 +68,8 @@ test('scores travel gzipped in base64, and come back as they went', async () => 
 });
 
 test('the function is asked with the publishable key, and the chorus code once typed', async () => {
-  const t = shelf([200, { scores: [ENTRY] }], [200, { scores: [] }]);
-  assert.deepEqual(await t.library.list(), [ENTRY]);
+  const t = shelf([200, { scores: [ENTRY], owner: false }], [200, { scores: [] }]);
+  assert.deepEqual(await t.library.list(), { scores: [ENTRY], owner: false, requests: [] });
   assert.equal(t.seen[0].url, 'https://ref.supabase.co/functions/v1/library');
   assert.equal(t.seen[0].method, 'GET');
   assert.deepEqual(t.seen[0].headers, { apikey: 'sb_publishable_x' });
@@ -173,4 +174,35 @@ test('a library score opens as a MusicXML file named for its title', async () =>
   assert.equal(file.type, 'application/vnd.recordare.musicxml+xml');
   assert.equal(await file.text(), SCORE);
   assert.equal(fileFor('  ', SCORE).name, 'score.musicxml');
+});
+
+test('tags: anyone asks, and the owner, with their code, sets, approves and dismisses', async () => {
+  const request = { id: 7, score_id: ENTRY.id, tag: 'Hadestown', note: '', requested_at: ENTRY.added_at };
+  const t = shelf(
+    [201, { requested: true, already: false }],
+    [200, { scores: [{ ...ENTRY, tags: undefined }], owner: true, requests: [request] }],
+    [200, { entry: { ...ENTRY, tags: ['SATB'] } }],
+    [200, { entry: { ...ENTRY, tags: ['Hadestown', 'SATB'] } }],
+    [204, null],
+    [403, { error: "That isn't the owner's code.", need: 'owner' }],
+  );
+  assert.deepEqual(await t.library.requestTag(ENTRY.id, 'Hadestown', 'the show'), { requested: true, already: false });
+  assert.equal(t.seen[0].url, `https://ref.supabase.co/functions/v1/library?request=${ENTRY.id}`);
+  assert.deepEqual(t.seen[0].body, { tag: 'Hadestown', note: 'the show' });
+  assert.equal(t.seen[0].headers['x-library-admin'], undefined);
+
+  t.library.ownerCode = ' Treble Clef ';
+  const listing = await t.library.list();
+  assert.equal(t.seen[1].headers['x-library-admin'], 'Treble%20Clef');
+  assert.deepEqual([listing.owner, listing.requests, listing.scores[0].tags], [true, [request], []]);
+
+  assert.deepEqual((await t.library.setTags(ENTRY.id, ['SATB'])).tags, ['SATB']);
+  assert.deepEqual([t.seen[2].method, t.seen[2].body], ['PATCH', { tags: ['SATB'] }]);
+  assert.deepEqual((await t.library.approve(7)).tags, ['Hadestown', 'SATB']);
+  assert.deepEqual([t.seen[3].method, t.seen[3].url.endsWith('?approve=7')], ['POST', true]);
+  await t.library.dismiss(7);
+  assert.deepEqual([t.seen[4].method, t.seen[4].url.endsWith('?request=7')], ['DELETE', true]);
+  await assert.rejects(t.library.list(), (e: LibraryError) => e.needsOwner && !e.needsCode);
+  t.library.ownerCode = '';
+  assert.equal(t.codes.items.has('shasheetreader:library-owner'), false);
 });

@@ -1,8 +1,8 @@
 // The chorus library: every score read on the page, kept in the Supabase project as MusicXML to
 // open again (deploy/library/index.ts). Opening one reads it again as a MusicXML file, on the
 // computer that is on or here in the browser, so its tracks are made fresh each time. A score
-// corrected in the editor is kept corrected. The same function opens shared links while no
-// computer is on.
+// corrected in the editor is kept corrected. Tags sort it: anyone may ask for one, and only the
+// owner, with their code, sets them. The same function opens shared links while no computer is on.
 import { configured, project, publishableKey } from './supabase.ts';
 
 /** What a score in the library was read from. */
@@ -17,8 +17,25 @@ export interface Entry {
   filename: string;
   source: Kind;
   corrected: boolean; // saved from the editor since it was read
+  tags: string[];
   added_at: string;
   updated_at: string;
+}
+
+/** A tag someone asked for, waiting for the owner. */
+export interface TagRequest {
+  id: number;
+  score_id: string;
+  tag: string;
+  note: string;
+  requested_at: string;
+}
+
+/** The library as listed: the owner also gets the requests waiting for them. */
+export interface Listing {
+  scores: Entry[];
+  owner: boolean;
+  requests: TagRequest[];
 }
 
 export interface SharedScore {
@@ -29,14 +46,17 @@ export interface SharedScore {
 }
 
 /** `needsCode`: the library is only for those with the chorus code, and this one had none, or
- * the wrong one. `status` 0: the library could not be reached. */
+ * the wrong one. `needsOwner`: only the owner may do this, or the owner's code was wrong.
+ * `status` 0: the library could not be reached. */
 export class LibraryError extends Error {
   readonly status: number;
   readonly needsCode: boolean;
-  constructor(status: number, message: string, needsCode = false) {
+  readonly needsOwner: boolean;
+  constructor(status: number, message: string, need: string | null = null) {
     super(message);
     this.status = status;
-    this.needsCode = needsCode;
+    this.needsCode = need === 'code';
+    this.needsOwner = need === 'owner';
   }
 }
 
@@ -64,6 +84,7 @@ function storage(kind: 'localStorage' | 'sessionStorage'): Store | null {
 }
 
 const CODE = 'shasheetreader:library-code';
+const OWNER = 'shasheetreader:library-owner';
 const HELD = (jobId: string) => `shasheetreader:library-of:${jobId}`;
 const UNREACHABLE = 'The chorus library could not be reached. Check your connection and try again.';
 
@@ -105,9 +126,25 @@ export class Library {
     }
   }
   set code(value: string) {
+    this.remember(CODE, value);
+  }
+
+  /** The owner's code, on the owner's own devices: with it, they set tags. */
+  get ownerCode(): string {
     try {
-      if (value.trim()) this.codes?.setItem(CODE, value.trim());
-      else this.codes?.removeItem(CODE);
+      return this.codes?.getItem(OWNER) ?? '';
+    } catch {
+      return '';
+    }
+  }
+  set ownerCode(value: string) {
+    this.remember(OWNER, value);
+  }
+
+  private remember(key: string, value: string) {
+    try {
+      if (value.trim()) this.codes?.setItem(key, value.trim());
+      else this.codes?.removeItem(key);
     } catch {
       /* not kept: asked for again next time */
     }
@@ -119,6 +156,7 @@ export class Library {
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     // Headers carry Latin-1 only, and a code may be in any language.
     if (this.code) headers['x-library-code'] = encodeURIComponent(this.code);
+    if (this.ownerCode) headers['x-library-admin'] = encodeURIComponent(this.ownerCode);
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), this.ms);
     try {
@@ -137,7 +175,7 @@ export class Library {
       }
       if (!response.ok) {
         const message = typeof answer?.error === 'string' ? answer.error : `Something went wrong in the chorus library (${response.status}).`;
-        throw new LibraryError(response.status, message, answer?.need === 'code');
+        throw new LibraryError(response.status, message, typeof answer?.need === 'string' ? answer.need : null);
       }
       return answer as T;
     } catch (e) {
@@ -148,9 +186,30 @@ export class Library {
     }
   }
 
-  /** Every score, most recently changed first. */
-  async list(): Promise<Entry[]> {
-    return (await this.call<{ scores: Entry[] }>('GET')).scores;
+  /** Every score, most recently changed first; for the owner, the tag requests too. */
+  async list(): Promise<Listing> {
+    const r = await this.call<Partial<Listing> & { scores: Entry[] }>('GET');
+    return { scores: r.scores.map((e) => ({ ...e, tags: e.tags ?? [] })), owner: r.owner === true, requests: r.requests ?? [] };
+  }
+
+  /** Ask the owner for a tag on a score. `already`: someone asked for it before. */
+  requestTag(id: string, tag: string, note: string): Promise<{ requested: boolean; already: boolean }> {
+    return this.call('POST', `?request=${encodeURIComponent(id)}`, { tag, note });
+  }
+
+  /** The owner's: a score's tags, as they should be. */
+  async setTags(id: string, tags: string[]): Promise<Entry> {
+    return (await this.call<{ entry: Entry }>('PATCH', `?id=${encodeURIComponent(id)}`, { tags })).entry;
+  }
+
+  /** The owner's: add a requested tag to its score. */
+  async approve(request: number): Promise<Entry> {
+    return (await this.call<{ entry: Entry }>('POST', `?approve=${request}`)).entry;
+  }
+
+  /** The owner's: turn a request down. */
+  dismiss(request: number): Promise<void> {
+    return this.call('DELETE', `?request=${request}`);
   }
 
   async open(id: string): Promise<{ entry: Entry; xml: string }> {

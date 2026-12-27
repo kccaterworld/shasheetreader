@@ -293,11 +293,21 @@ Supabase dashboard:
    library then opens only for people who type the code, once on each device; capitals and extra
    spaces don't matter. Pick a few words rather than one, since anyone can try codes. Without a
    code, anyone who finds the page can open, rename and remove the library's scores.
-5. If `.env` sets `SHARE_DAYS`, add it as a secret too, so a link expires at the same time
+5. Add the secret `LIBRARY_ADMIN_CODE`, a code only you know. It's what lets you set, change and
+   remove tags; everyone else can only ask for them. Make it long: anyone can try codes.
+6. Optional: for a Discord ping when someone asks for a tag, the function uses the
+   `DISCORD_WEBHOOK_URL` secret already set for `send-report`. To be mentioned in it, add
+   `DISCORD_USER_ID`, your Discord user ID (Discord > Settings > Advanced > Developer Mode on,
+   then right-click your name > Copy User ID).
+7. If `.env` sets `SHARE_DAYS`, add it as a secret too, so a link expires at the same time
    whichever way it's opened.
 
-Nothing on GitHub changes. To change the code later, change the secret; everyone types the new
+Nothing on GitHub changes. To change a code later, change the secret; everyone types the new
 one once.
+
+**After an update to the library,** run `library.sql` again first, then paste the new
+`library/index.ts` into the function and deploy it. The SQL is safe to run again and keeps every
+score. In that order, because the new function reads columns the old table doesn't have.
 
 How the library behaves:
 
@@ -312,6 +322,15 @@ How the library behaves:
   in the free plan's 1 GB of storage.
 - **Removing** a score removes it for everyone, straight away, with no undo.
 - **Without the code,** a visitor sees the box asking for it, and scores they read aren't kept.
+- **Tags** sort the library: the page shows each tag once, with a count, and picking one shows
+  only its scores. Only the owner sets them. To sign in as the owner, choose **Owner sign-in**
+  under the library and type `LIBRARY_ADMIN_CODE`; the device remembers it until you sign out.
+  The owner's code also opens the library without the chorus code.
+- **Asking for a tag:** anyone else gets **Ask for a tag** on each score, with an optional note.
+  The request waits at the top of the library for the owner, who adds it or dismisses it, and
+  pings Discord if that's set up. A failed ping doesn't lose the request. Limits: 30 requests an
+  hour in all (the secret `LIBRARY_REQUESTS_PER_HOUR` changes it), and 5 from each visitor.
+  Removing a score removes its requests.
 
 ### How it works
 

@@ -32,14 +32,20 @@ const env = (changes: Record<string, string | undefined> = {}): Env => {
 type Row = Record<string, unknown>;
 
 /** The parts of Supabase's PostgREST and Storage APIs the function uses, in memory. */
-function supabase(options: { failInsert?: boolean; down?: boolean } = {}) {
-  const tables: Record<string, Row[]> = { library_scores: [], shared_scores: [] };
+function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?: boolean } = {}) {
+  const tables: Record<string, Row[]> = { library_scores: [], shared_scores: [], library_tag_requests: [] };
   const objects = new Map<string, Uint8Array>();
+  const pings: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
+  let serial = 0;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const send = (async (input: string, init: RequestInit = {}) => {
     const url = new URL(input);
     const method = init.method ?? 'GET';
     const headers = init.headers as Record<string, string>;
+    if (url.host === 'discord.example') {
+      pings.push({ headers, body: JSON.parse(String(init.body)) });
+      return new Response(null, { status: options.discordDown ? 500 : 204 });
+    }
     if (headers.apikey !== 'sb_secret_x') return json({ message: 'Invalid API key' }, 401);
     if (options.down) return json({ message: 'unavailable' }, 503);
 
@@ -73,6 +79,7 @@ function supabase(options: { failInsert?: boolean; down?: boolean } = {}) {
         case 'POST': {
           if (options.failInsert) return json({ message: 'insert failed' }, 500);
           const row = JSON.parse(String(init.body));
+          if (name === 'library_tag_requests') row.id = ++serial; // Postgres numbers them
           rows.push(row);
           return json([pick(row)], 201);
         }
@@ -104,7 +111,7 @@ function supabase(options: { failInsert?: boolean; down?: boolean } = {}) {
     }
     return json({ message: `no ${method} ${url.pathname}` }, 404);
   }) as typeof fetch;
-  return { tables, objects, send, library: () => tables.library_scores };
+  return { tables, objects, pings, send, library: () => tables.library_scores, requests: () => tables.library_tag_requests };
 }
 
 const FUNCTION = 'https://ref.supabase.co/functions/v1/library';
@@ -133,13 +140,13 @@ Deno.test('a score read is kept, listed, and opens as it was', async () => {
   assertEquals(body.added, true);
   const entry: Entry = body.entry;
   assertMatch(entry.id, /^[A-Za-z0-9_-]{16}$/);
-  assertEquals([entry.title, entry.filename, entry.source, entry.corrected], ['My Way', 'My Way.pdf', 'pdf', false]);
+  assertEquals([entry.title, entry.filename, entry.source, entry.corrected, entry.tags], ['My Way', 'My Way.pdf', 'pdf', false, []]);
   assertEquals(entry.added_at, NOW.toISOString());
   assertEquals(db.library()[0].digest, await sha256(SCORE));
   assert(db.objects.has(`library-scores/${entry.id}.musicxml.gz`));
 
   const listed = await (await call(db, request('GET'))).json();
-  assertEquals(listed.scores, [entry]);
+  assertEquals(listed, { scores: [entry], owner: false });
 
   const opened = await (await call(db, request('GET', `?id=${entry.id}`))).json();
   assertEquals(opened.entry, entry);
@@ -303,4 +310,103 @@ Deno.test('the page may call it from another site', async () => {
   assertMatch(response.headers.get('access-control-allow-methods')!, /PATCH.*DELETE/);
   const listed = await call(supabase(), request('GET'));
   assertEquals(listed.headers.get('access-control-allow-origin'), '*');
+});
+
+// --- Tags -----------------------------------------------------------------------------------
+
+const OWNER = { LIBRARY_ADMIN_CODE: 'Treble Clef Owner', DISCORD_WEBHOOK_URL: 'https://discord.example/hook', DISCORD_USER_ID: '123456789012345678' };
+const asOwner = { 'x-library-admin': encodeURIComponent('treble  clef owner') };
+const ask = (db: ReturnType<typeof supabase>, id: string, body: unknown, headers: Record<string, string> = {}, changes: Record<string, string> = OWNER) =>
+  call(db, request('POST', `?request=${id}`, body, { 'cf-connecting-ip': '203.0.113.7', ...headers }), changes);
+
+Deno.test('anyone may ask for a tag; it waits for the owner, who is pinged once', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const asked = await ask(db, entry.id, { tag: '  Hadestown ', note: 'Act 1,\n opening `number`' });
+  assertEquals([asked.status, await asked.json()], [201, { requested: true, already: false }]);
+  const [kept] = db.requests();
+  assertEquals([kept.score_id, kept.tag, kept.note], [entry.id, 'Hadestown', "Act 1, opening `number`"]);
+  assertMatch(String(kept.visitor), /^[0-9a-f]{16}$/);
+
+  assertEquals(db.pings.length, 1);
+  const ping = db.pings[0];
+  assertEquals(ping.headers['User-Agent'], 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)');
+  assertEquals(ping.body.allowed_mentions, { parse: [], users: ['123456789012345678'] });
+  const content = String(ping.body.content);
+  assertMatch(content, /^<@123456789012345678> \*\*Tag asked for\*\*.*`Hadestown` on “My Way”/);
+  assertMatch(content, /> Act 1, opening 'number'/);
+
+  const again = await ask(db, entry.id, { tag: 'hadestown' });
+  assertEquals([again.status, await again.json()], [200, { requested: true, already: true }]);
+  assertEquals([db.requests().length, db.pings.length], [1, 1]);
+  assertEquals((await ask(db, 'AAAAAAAAAAAAAAAA', { tag: 'x' })).status, 404);
+  assertEquals((await ask(db, entry.id, { tag: '' })).status, 400);
+});
+
+Deno.test('a request is kept when Discord is down or not set up, and asking is limited', async () => {
+  const db = supabase({ discordDown: true });
+  const { entry } = (await added(db)).body;
+  assertEquals((await ask(db, entry.id, { tag: 'one' })).status, 201);
+  assertEquals((await ask(db, entry.id, { tag: 'two' }, {}, { DISCORD_WEBHOOK_URL: '' })).status, 201);
+  for (const t of ['three', 'four', 'five']) assertEquals((await ask(db, entry.id, { tag: t })).status, 201);
+  const sixth = await ask(db, entry.id, { tag: 'six' });
+  assertEquals(sixth.status, 429);
+  assertMatch((await sixth.json()).error, /several tags this hour/);
+  assertEquals((await ask(db, entry.id, { tag: 'six' }, { 'cf-connecting-ip': '198.51.100.1' })).status, 201);
+  const busy = await ask(db, entry.id, { tag: 'seven' }, { 'cf-connecting-ip': '198.51.100.2' }, { ...OWNER, LIBRARY_REQUESTS_PER_HOUR: '6' });
+  assertEquals(busy.status, 429);
+});
+
+Deno.test('only the owner sets tags', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const set = (headers: Record<string, string>, changes: Record<string, string> = OWNER, tags: unknown = ['SATB', 'hadestown', 'Hadestown', ' Act  1 ']) =>
+    call(db, request('PATCH', `?id=${entry.id}`, { tags }, headers), changes);
+
+  for (const [headers, changes] of [[{}, OWNER], [{ 'x-library-admin': 'wrong' }, OWNER], [asOwner, {}]] as const) {
+    const refused = await set(headers, changes);
+    assertEquals([refused.status, (await refused.json()).need], [403, 'owner']);
+  }
+  assertEquals(db.library()[0].tags, []);
+
+  await ask(db, entry.id, { tag: 'satb' });
+  await ask(db, entry.id, { tag: 'Christmas' });
+  const done = await set(asOwner);
+  assertEquals(done.status, 200);
+  assertEquals((await done.json()).entry.tags, ['Act 1', 'hadestown', 'SATB']);
+  assertEquals(db.requests().map((r) => r.tag), ['Christmas']); // the one for SATB is done with
+
+  assertEquals((await set(asOwner, OWNER, Array.from({ length: 21 }, (_, i) => `t${i}`))).status, 400);
+  assertEquals((await set(asOwner, OWNER, 'SATB')).status, 400);
+  // The owner's code stands for the chorus code too.
+  assertEquals((await set(asOwner, { ...OWNER, LIBRARY_CODE: 'chorus' }, ['SSA'])).status, 200);
+  const tagged = await ask(db, entry.id, { tag: 'ssa' });
+  assertEquals([tagged.status, (await tagged.json()).error], [409, 'This score is tagged “SSA” already.']);
+});
+
+Deno.test('the owner sees requests, and approves or dismisses them', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  await ask(db, entry.id, { tag: 'Hadestown', note: 'show' });
+  await ask(db, entry.id, { tag: 'SATB' });
+  const [first, second] = db.requests().map((r) => r.id);
+
+  const seen = await (await call(db, request('GET', '', undefined, asOwner), OWNER)).json();
+  assertEquals(seen.owner, true);
+  assertEquals(seen.requests.map((r: Record<string, unknown>) => [r.score_id, r.tag, r.note]), [[entry.id, 'Hadestown', 'show'], [entry.id, 'SATB', '']]);
+  assert(!('visitor' in seen.requests[0]));
+  const notOwner = await (await call(db, request('GET'), OWNER)).json();
+  assertEquals([notOwner.owner, 'requests' in notOwner], [false, false]);
+
+  assertEquals((await call(db, request('POST', `?approve=${first}`), OWNER)).status, 403);
+  assertEquals((await call(db, request('DELETE', `?request=${second}`), OWNER)).status, 403);
+
+  const approved = await call(db, request('POST', `?approve=${first}`, undefined, asOwner), OWNER);
+  assertEquals((await approved.json()).entry.tags, ['Hadestown']);
+  assertEquals((await call(db, request('POST', `?approve=${first}`, undefined, asOwner), OWNER)).status, 404);
+  assertEquals((await call(db, request('DELETE', `?request=${second}`, undefined, asOwner), OWNER)).status, 204);
+  assertEquals((await call(db, request('DELETE', `?request=${second}`, undefined, asOwner), OWNER)).status, 404);
+  assertEquals((await call(db, request('POST', '?approve=1;drop', undefined, asOwner), OWNER)).status, 404);
+  assertEquals(db.requests().length, 0);
+  assertEquals(db.library()[0].tags, ['Hadestown']);
 });
