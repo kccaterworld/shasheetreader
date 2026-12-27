@@ -175,7 +175,7 @@
       <p class="notice" role="status">
         The score reader is off right now, so PDFs and videos can't be read. MusicXML and MIDI files still open, here in
         your browser. Once the server has been switched on, it may take a few minutes for the page to update.
-        <br />
+        <br /><br />
         <button class="btn ghost" style="margin-left:6px" onclick={check} disabled={checking}
           >{checking ? 'Checking…' : 'Check again'}</button
         ><SwitchOn wanted="upload" />
