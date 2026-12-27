@@ -2,6 +2,8 @@
   // A shared link, opened while no computer that reads scores is on: it needs one, since the
   // shared score is kept with the computers' database. The page asks again every 30 seconds
   // (App.svelte), and at a press.
+  import SwitchOn from './SwitchOn.svelte';
+
   let { retry }: { retry: () => Promise<boolean> } = $props();
 
   let checking = $state(false);
@@ -29,6 +31,7 @@
     </div>
     <div class="row-buttons">
       <button class="btn primary" onclick={check} disabled={checking}>{checking ? 'Checking…' : 'Try again'}</button>
+      <SwitchOn wanted="link" />
     </div>
   </div>
 </div>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ApiError, upload } from '../lib/api';
   import { warm } from '../lib/local';
+  import SwitchOn from './SwitchOn.svelte';
   import type { JobStatus, Source } from '../lib/types';
 
   type Kind = Exclude<Source, 'shared'>; // what can be uploaded
@@ -172,7 +173,7 @@
         your browser.
         <button class="btn ghost" style="margin-left:6px" onclick={check} disabled={checking}
           >{checking ? 'Checking…' : 'Check again'}</button
-        >
+        ><SwitchOn wanted="upload" />
       </p>
     {/if}
     {#if message}<p class="error" role="status">{message}</p>{/if}

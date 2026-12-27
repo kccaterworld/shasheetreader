@@ -221,8 +221,10 @@ page alone to GitHub Pages when the repository variable `SERVERS` lists your com
 addresses; the reading is then done by whichever of them is on, each one served through Tailscale
 Funnel by `deploy/self-host.sh`. The page finds the first in the list that answers. When none
 does, MusicXML and MIDI files still open: the server's own Python reads them in the browser,
-under Pyodide (`web/browser.py`); only scans, shared links and reports wait for a computer. Setup
-and details: [deploy/self-hosting.md](deploy/self-hosting.md).
+under Pyodide (`web/browser.py`); only scans, shared links and reports wait for a computer. A
+button can then ask you over Discord to switch one on, through a function in the Supabase project
+that holds the webhook (`deploy/switch-on.sql`). Setup and details:
+[deploy/self-hosting.md](deploy/self-hosting.md).
 
 ### Error reporting
 

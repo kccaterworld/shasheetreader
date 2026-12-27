@@ -187,6 +187,40 @@ Press Ctrl+C when you're done.
 3. Push to `main`, or run the workflow by hand. Once the tests pass, the `pages` job builds the
    page with those addresses and publishes it. Without `SERVERS`, the job is skipped.
 
+### The "Ask for it to be switched on" button, once
+
+When no computer is on, the page can offer a button that sends you a Discord message asking you to
+switch one on. The page is public, so it can't hold the Discord webhook: anyone could read it there
+and post anything to your channel. The webhook stays in the Supabase project instead, and the page
+calls a function there that sends a fixed message, at most one every 15 minutes however often
+it's pressed. Until this is set up, the page shows no button.
+
+1. In the Supabase dashboard, open the SQL editor and put the webhook in the Vault. It can be the
+   reporting one from `.env`, or one for a channel of its own:
+
+   ```sql
+   select vault.create_secret('https://discord.com/api/webhooks/...', 'switch_on_webhook');
+   ```
+
+2. Optional, so that Discord notifies you whatever the channel's notification settings are: turn
+   on Developer Mode (Discord Settings > Advanced), right-click your name, Copy User ID, and run:
+
+   ```sql
+   select vault.create_secret('<your user id>', 'switch_on_discord_user');
+   ```
+
+3. Paste [`switch-on.sql`](switch-on.sql) into the SQL editor and run it.
+4. In Project Settings > API Keys, copy the **publishable** key (`sb_publishable_...`), never the
+   secret one. Then add two repository variables, as for `SERVERS`: `SUPABASE_URL`, the same
+   address as in `.env`, and `SUPABASE_PUBLISHABLE_KEY`.
+5. Run the workflow, and the button appears on the page when no computer is on.
+
+The publishable key is public by design. With it, the page can call this one function and nothing
+else: the shared links' table and storage have row-level security with no policies, so the key
+can't reach them. To change the webhook later, edit `switch_on_webhook` in Project Settings >
+Vault. A Supabase project on the free plan pauses after a week without use; then the button says
+the request didn't go through.
+
 ### How it works
 
 - **One fixed address for the page.** When the page opens, it asks every computer on the list at
@@ -196,7 +230,8 @@ Press Ctrl+C when you're done.
 - **When none is on,** MusicXML and MIDI files still open, read in the browser (see [When no
   computer is on](#when-no-computer-is-on)); PDFs and videos wait. The page checks again every 30
   seconds and has a Check again button. A shared link opened then waits on a page saying the
-  score reader is off, and opens as soon as a computer is back.
+  score reader is off, and opens as soon as a computer is back. Both can ask you to switch a
+  computer on (see the button above).
 - **The page picks a computer once, when it opens.** If that computer goes off while someone is
   using it, their requests fail until they reload. A score being read, or open in the player,
   lives in that computer's memory, so it's lost anyway, just as on a restart. Shared links
@@ -254,6 +289,7 @@ problem reports need a computer.
 | Reading PDFs and videos | No: Audiveris is a Java program with no browser version |
 | Shared links, opening or making | No: they need the computers' Supabase key (they could move to Supabase's own functions) |
 | Problem reports | No: they need the Brevo and Discord keys |
+| Asking for a computer to be switched on | Yes, once [set up](#the-ask-for-it-to-be-switched-on-button-once): Supabase sends the Discord message |
 
 - **On the page:** the upload page says the score reader is off, offers MusicXML and MIDI, and
   keeps looking for a computer. Once one answers, new files go to it; a score already open in the
