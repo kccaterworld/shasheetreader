@@ -85,20 +85,19 @@ on. The computers would only read scans.
 ## Testing one computer first
 
 The test answers three questions: can the computer be reached from the internet, how fast are
-uploads, and do visitor addresses arrive.
+uploads, and do visitor addresses arrive. The last is answered: see "Things to know".
 
-### 1. Install Tailscale, once per computer
+### 1. Tailscale, once per computer
 
-Install it inside WSL, not Windows: that needs no Windows admin rights. It needs your WSL
-password, which belongs to your Linux account. If you've forgotten it, reset it from Windows with
-`wsl -u root passwd <your Linux user name>`.
+`deploy/self-host.sh` sets this up itself the first time, run in a WSL terminal:
 
-```bash
-curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up --hostname=shasheet-pc   # the laptop: shasheet-laptop
-```
+- it installs Tailscale (after asking);
+- it signs the computer in under a name you choose, such as `shasheet-pc` or `shasheet-laptop`;
+- it lets your Linux user open Funnels.
 
-The second command prints a link; sign in there with your Tailscale account.
+These steps ask for your WSL password, which belongs to your Linux account, not Windows admin. If
+you've forgotten it, reset it from Windows with `wsl -u root passwd <your Linux user name>`. In
+WSL, Tailscale needs systemd; the script says how to turn it on if it's off.
 
 ### 2. Turn on HTTPS, once per tailnet
 
@@ -106,15 +105,7 @@ On the Tailscale website's DNS page (https://login.tailscale.com/admin/dns), tur
 HTTPS certificates. This is your Tailscale account, not a computer's admin rights. It's done for
 yours (2026-12-26), so the laptop can skip it.
 
-### 3. Let your Linux user open Funnels, once per computer
-
-In a WSL terminal:
-
-```bash
-sudo tailscale set --operator=$USER
-```
-
-### 4. Go public
+### 3. Go public
 
 ```bash
 deploy/self-host.sh          # or: deploy/self-host.sh 8001, if port 8000 is taken
@@ -129,7 +120,7 @@ The script does the rest:
 The computer is public only while the script runs. Ctrl+C closes the Funnel and stops the
 server.
 
-### 5. Check
+### 4. Check
 
 - **It's public:** open the address on your phone with Wi-Fi off, and the upload page appears.
 - **Speed:** upload a score video over mobile data and time it. The first player loads slowly
@@ -138,14 +129,13 @@ server.
 - **Sharing:** make a share link and open it on another device. Links made during the test point
   at the test address, not the future Pages address.
 
-### 6. The laptop
+### 5. The laptop
 
-Do steps 1 and 3 there, with `--hostname=shasheet-laptop`; step 2 is already done for the whole
-tailnet. Then `deploy/self-host.sh` gives the laptop its own address.
+Run `deploy/self-host.sh` there in a WSL terminal and name it `shasheet-laptop` when asked. Step 2
+is already done for the whole tailnet.
 
-### 7. What to report back
+### 6. What to report back
 
-- The N from the server log.
 - How the upload speed felt.
 - Whether the phone reached the page.
 
