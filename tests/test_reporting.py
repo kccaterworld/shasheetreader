@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from shasheetreader.omr.base import OmrFailedError, OmrResult, OmrWarning, WarningKind
+from shasheetreader.reporting import transport
 from shasheetreader.reporting.channels import BREVO_URL
 from shasheetreader.reporting.config import ReportingConfig
 from shasheetreader.reporting.report import ErrorReport, UserNote, build_bundle
@@ -19,7 +20,7 @@ from shasheetreader.reporting.service import (
     report_for_user,
 )
 from shasheetreader.reporting.throttle import ReportThrottle
-from shasheetreader.reporting.transport import HttpResponse
+from shasheetreader.reporting.transport import HttpResponse, UrllibHttp
 
 CONFIG = ReportingConfig(
     brevo_api_key="key", recipient="dev@example.com", discord_webhook_url="https://discord/hook"
@@ -206,3 +207,32 @@ def test_config_from_env(monkeypatch):
     assert cfg.email_enabled and not cfg.discord_enabled
     assert cfg.reports_per_hour == 7
     assert cfg.dedupe_hours == 24  # bad value falls back to the default
+
+
+def test_every_request_names_itself(monkeypatch):
+    """Discord's Cloudflare answers Python's default User-Agent with 403 "error code: 1010"."""
+    sent = []
+
+    class Answer:
+        status = 204
+
+        def read(self):
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout):
+        sent.append(request)
+        return Answer()
+
+    monkeypatch.setattr(transport.urllib.request, "urlopen", urlopen)
+    http = UrllibHttp()
+    assert http.post_json("https://discord.example/hook", {"content": "hi"}, {}).ok
+    assert http.send("GET", "https://supabase.example/rest", headers={"apikey": "k"}).ok
+    for request in sent:
+        assert request.get_header("User-agent") == transport.USER_AGENT
+    assert sent[1].get_header("Apikey") == "k"

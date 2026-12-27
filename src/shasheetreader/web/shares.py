@@ -183,7 +183,7 @@ class SupabaseStore:
         self.http = http or UrllibHttp(timeout_s=20)
         # New secret keys (sb_secret_...) go in apikey only; they are not JWTs. A legacy
         # service_role key is a JWT, which Storage also wants as the bearer token.
-        self.headers = {"apikey": secret_key, "User-Agent": "shasheetreader"}
+        self.headers = {"apikey": secret_key}
         if secret_key.startswith("eyJ"):
             self.headers["Authorization"] = f"Bearer {secret_key}"
 

@@ -3,6 +3,9 @@
 Brevo and Discord are plain JSON POSTs; shared links (web/shares.py) use any method with raw
 bytes. Calls block, so run them off the event loop (`asyncio.to_thread`) when FastAPI sends a
 report.
+
+Every request names itself: Cloudflare, in front of Discord and Supabase, refuses Python's
+default User-Agent ("Python-urllib/3.x") with 403 "error code: 1010".
 """
 
 from __future__ import annotations
@@ -12,6 +15,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Protocol
+
+USER_AGENT = "shasheetreader (+https://github.com/kccaterworld/shasheetreader)"
 
 
 @dataclass(frozen=True)
@@ -45,7 +50,9 @@ class UrllibHttp:
     def post_json(self, url: str, payload: dict, headers: dict[str, str]) -> HttpResponse:
         data = json.dumps(payload).encode()
         request = urllib.request.Request(  # noqa: S310 - fixed https endpoints from config
-            url, data=data, headers={"Content-Type": "application/json", **headers}
+            url,
+            data=data,
+            headers={"User-Agent": USER_AGENT, "Content-Type": "application/json", **headers},
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
@@ -63,7 +70,7 @@ class UrllibHttp:
         headers: dict[str, str] | None = None,
     ) -> RawResponse:
         request = urllib.request.Request(  # noqa: S310 - the operator's configured https endpoint
-            url, data=data, headers=headers or {}, method=method
+            url, data=data, headers={"User-Agent": USER_AGENT, **(headers or {})}, method=method
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
