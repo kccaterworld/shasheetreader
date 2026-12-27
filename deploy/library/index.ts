@@ -358,8 +358,8 @@ async function askRemoval(project: Project, id: string, sent: Record<string, unk
   if ((await project.count(`/rest/v1/${REQUESTS}?select=id&visitor=eq.${who}&requested_at=gte.${hourAgo}`)) >= 5) {
     throw new Refused(429, "You've asked for several removals this hour. Please try again later.");
   }
-  await project.rows('POST', `/rest/v1/${REQUESTS}?select=id`, { score_id: id, tag: has, note: reason, visitor: who, requested_at: now.toISOString() });
-  await ping(env, entry, has, reason, send);
+  const [kept] = await project.rows<{ id: number }>('POST', `/rest/v1/${REQUESTS}?select=id`, { score_id: id, tag: has, note: reason, visitor: who, requested_at: now.toISOString() });
+  await ping(env, entry, has, reason, kept.id, send);
   return { status: 201, body: { requested: true, already: false } };
 }
 
@@ -368,15 +368,20 @@ const plain = (s: string) => s.replaceAll('`', "'");
 
 /**
  * Tell the owner on Discord, mentioning DISCORD_USER_ID, and by email when `mail` is given and
- * Brevo is set up. A message that fails is logged: what it tells of is kept in the library anyway.
+ * Brevo is set up. With the Discord app's bot set up (DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID), the
+ * bot sends it, with any buttons; otherwise the webhook, without them. A message that fails is
+ * logged: what it tells of is kept in the library anyway.
  */
-async function tell(env: Env, send: typeof fetch, content: string, mail?: { subject: string; text: string }) {
+async function tell(env: Env, send: typeof fetch, content: string, mail?: { subject: string; text: string }, components?: unknown[]) {
   const tries: Promise<void>[] = [];
+  const user = /^\d{5,25}$/.test(env.get('DISCORD_USER_ID')?.trim() ?? '') ? env.get('DISCORD_USER_ID')!.trim() : '';
+  const message = { content: `${user ? `<@${user}> ` : ''}${content}`, allowed_mentions: { parse: [], users: user ? [user] : [] } };
+  const bot = env.get('DISCORD_BOT_TOKEN')?.trim();
+  const channel = env.get('DISCORD_CHANNEL_ID')?.trim() ?? '';
   const hook = env.get('DISCORD_WEBHOOK_URL');
-  if (hook) {
-    const user = /^\d{5,25}$/.test(env.get('DISCORD_USER_ID') ?? '') ? env.get('DISCORD_USER_ID')! : '';
-    tries.push(post('discord', send, hook, {}, { content: `${user ? `<@${user}> ` : ''}${content}`, allowed_mentions: { parse: [], users: user ? [user] : [] } }));
-  }
+  if (bot && /^\d{5,25}$/.test(channel)) {
+    tries.push(post('discord', send, `${DISCORD_API}/channels/${channel}/messages`, { Authorization: `Bot ${bot}` }, { ...message, components: components ?? [] }));
+  } else if (hook) tries.push(post('discord', send, hook, {}, message));
   const key = env.get('BREVO_API_KEY');
   const to = env.get('LIBRARY_EMAIL_TO') || env.get('REPORT_EMAIL_TO');
   if (mail && key && to) {
@@ -404,13 +409,13 @@ async function post(name: string, send: typeof fetch, url: string, headers: Reco
 }
 
 /** A removal asked for: Discord only, since the owner deals with it in the library. */
-function ping(env: Env, entry: Entry, named: string, reason: string, send: typeof fetch) {
+function ping(env: Env, entry: Entry, named: string, reason: string, request: number, send: typeof fetch) {
   const content = [
     `**Tag removal asked for** in the chorus library: \`${plain(named)}\` on “${plain(entry.title)}”`,
     `> Why: ${plain(reason)}`,
     'Remove it or keep it in the library, signed in as the owner.',
   ].join('\n');
-  return tell(env, send, content);
+  return tell(env, send, content, undefined, tagButtons(request));
 }
 
 const KINDS: Record<Entry['source'], string> = { pdf: 'a PDF', video: 'a score video', musicxml: 'a MusicXML file', midi: 'a MIDI file' };
@@ -643,7 +648,7 @@ function tellOfChange(env: Env, entry: Entry, change: Change, send: typeof fetch
     rename: `**Rename asked** (change ${change.id}): ${score} to “${plain(change.title ?? '')}”. Accept or reject it in the library, signed in as the owner.`,
     remove: `**Removal asked** (change ${change.id}) for ${score}\n> Why: ${plain(change.reason)}\nAccept or reject it in the library, signed in as the owner.`,
   }[change.kind];
-  return tell(env, send, content);
+  return tell(env, send, content, undefined, changeButtons(change));
 }
 
 async function findChange(project: Project, changeId: string | null): Promise<Change> {
@@ -710,6 +715,457 @@ async function openShared(project: Project, id: string | null, env: Env, now: Da
   return { title: row.title, filename: row.filename, source: row.source, warnings: row.warnings ?? [], data: encodeBase64(gz) };
 }
 
+// --- Discord: buttons on the owner's pings, and the /library command ---------------------------
+//
+// Discord sends what the owner does in Discord here, signed with the app's key: a button pressed
+// on a ping, a /library command, or what they're typing into one, to suggest. Only the owner's
+// Discord account (DISCORD_USER_ID) is obeyed. Discord wants an answer within three seconds, so
+// buttons and commands are answered at once, "working on it", and finished after.
+
+const DISCORD_API = 'https://discord.com/api/v10';
+const EPHEMERAL = 64; // a reply only the owner sees
+const MAX_MESSAGE = 1900; // Discord takes 2,000 characters
+
+/** Work to finish after answering; Supabase's runtime keeps the function alive for it. */
+export type Later = (work: Promise<unknown>) => void;
+
+interface Option {
+  name: string;
+  type: number;
+  value?: string | number;
+  focused?: boolean;
+  options?: Option[];
+}
+
+interface Interaction {
+  type: number;
+  application_id: string;
+  token: string;
+  data?: { name?: string; custom_id?: string; options?: Option[] };
+  member?: { user?: { id?: string } };
+  user?: { id?: string };
+  message?: { content?: string };
+}
+
+/** What a button or command ends with: the message's new text, and its buttons, if any. */
+interface Reply {
+  content: string;
+  components?: unknown[];
+}
+
+const button = (label: string, custom_id: string, style: number) => ({ type: 2, label, custom_id, style });
+const buttons = (...row: unknown[]) => [{ type: 1, components: row }];
+const GREEN = 3;
+const RED = 4;
+const GREY = 2;
+
+/** The buttons a ping comes with, for what waits for the owner. */
+const changeButtons = (change: Change) => buttons(button('Accept', `change:accept:${change.id}`, GREEN), button('Reject', `change:reject:${change.id}`, RED));
+const tagButtons = (request: number) => buttons(button('Remove the tag', `tag:remove:${request}`, RED), button('Keep it', `tag:keep:${request}`, GREY));
+
+const SCORE = (description: string) => ({ type: 3, name: 'score', description, required: true, autocomplete: true });
+const ITEM = { type: 3, name: 'item', description: 'What waits, from /library pending', required: true, autocomplete: true };
+
+/** The /library command, as Discord is told of it (POST ?discord=setup). Only server admins
+ * see it; only the owner's account is obeyed. */
+export const COMMANDS = [
+  {
+    name: 'library',
+    description: 'The chorus library',
+    type: 1,
+    default_member_permissions: '0',
+    contexts: [0],
+    options: [
+      { type: 1, name: 'pending', description: 'What waits for you: changes sent, and tags asked to be removed' },
+      { type: 1, name: 'accept', description: 'Accept a change, or remove a tag as asked', options: [ITEM] },
+      { type: 1, name: 'reject', description: 'Reject a change, or keep a tag', options: [ITEM] },
+      { type: 1, name: 'find', description: 'Find scores by words in their title or tags', options: [{ type: 3, name: 'words', description: 'Words to find', required: true }] },
+      {
+        type: 1,
+        name: 'list',
+        description: 'List the scores, A to Z, or those with a tag',
+        options: [{ type: 3, name: 'tag', description: 'Only scores with this tag', autocomplete: true }],
+      },
+      { type: 1, name: 'recent', description: 'The scores added last' },
+      { type: 1, name: 'tags', description: 'Every tag, and how many scores have it' },
+      { type: 1, name: 'stats', description: 'How the library stands' },
+      {
+        type: 1,
+        name: 'rename',
+        description: 'Rename a score',
+        options: [SCORE('The score to rename'), { type: 3, name: 'title', description: 'Its new title', required: true, max_length: 300 }],
+      },
+      { type: 1, name: 'remove', description: 'Remove a score for everyone (you confirm first)', options: [SCORE('The score to remove')] },
+      {
+        type: 1,
+        name: 'tag',
+        description: "Add a tag to a score, or remove one",
+        options: [
+          SCORE('The score to tag'),
+          { type: 3, name: 'add', description: 'A tag to add', max_length: 40 },
+          { type: 3, name: 'remove', description: 'A tag to remove', autocomplete: true },
+        ],
+      },
+    ],
+  },
+];
+
+const fromHex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
+
+/** Whether Discord sent this, signed with the app's key (DISCORD_PUBLIC_KEY). */
+async function signedByDiscord(req: Request, raw: Uint8Array, env: Env): Promise<boolean> {
+  const key = env.get('DISCORD_PUBLIC_KEY')?.trim() ?? '';
+  const signature = req.headers.get('x-signature-ed25519') ?? '';
+  const timestamp = req.headers.get('x-signature-timestamp') ?? '';
+  if (!/^[0-9a-f]{64}$/i.test(key) || !/^[0-9a-f]{128}$/i.test(signature) || !timestamp) return false;
+  try {
+    const verifier = await crypto.subtle.importKey('raw', fromHex(key), { name: 'Ed25519' }, false, ['verify']);
+    const signed = new Uint8Array([...new TextEncoder().encode(timestamp), ...raw]);
+    return await crypto.subtle.verify('Ed25519', verifier, fromHex(signature), signed);
+  } catch {
+    return false;
+  }
+}
+
+async function discord(req: Request, env: Env, send: typeof fetch, now: () => Date, later: Later): Promise<Response> {
+  const raw = new Uint8Array(await req.arrayBuffer());
+  if (raw.byteLength > 100_000 || !(await signedByDiscord(req, raw, env))) return new Response('invalid request signature', { status: 401 });
+  const interaction = JSON.parse(new TextDecoder().decode(raw)) as Interaction;
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  if (interaction.type === 1) return reply({ type: 1 }); // Discord checking the address
+
+  const owner = env.get('DISCORD_USER_ID')?.trim();
+  const who = interaction.member?.user?.id ?? interaction.user?.id;
+  if (!owner || who !== owner) {
+    if (interaction.type === 4) return reply({ type: 8, data: { choices: [] } });
+    return reply({ type: 4, data: { content: "Only the library's owner can do that.", flags: EPHEMERAL } });
+  }
+  const project = new Project(env, send);
+  if (interaction.type === 4) return reply({ type: 8, data: { choices: await suggest(project, interaction) } });
+
+  const finish = async (work: () => Promise<Reply>) => {
+    let out: Reply;
+    try {
+      out = await work();
+    } catch (e) {
+      if (!(e instanceof Refused)) console.error(e);
+      out = { content: e instanceof Refused ? e.message : 'Something went wrong in the library. Please try again.' };
+    }
+    await answerLater(send, interaction, out);
+  };
+  if (interaction.type === 3) {
+    later(finish(() => press(project, interaction, now())));
+    return reply({ type: 6 }); // the message with the button is changed after
+  }
+  if (interaction.type === 2) {
+    later(finish(() => command(project, env, interaction, now())));
+    return reply({ type: 5, data: { flags: EPHEMERAL } }); // "thinking…", answered after
+  }
+  return reply({ type: 4, data: { content: "That isn't something the library does.", flags: EPHEMERAL } });
+}
+
+/** Change the message answered "working on it" into the answer. */
+async function answerLater(send: typeof fetch, interaction: Interaction, out: Reply) {
+  if (!/^\d{5,25}$/.test(interaction.application_id) || !/^[\w.-]{10,500}$/.test(interaction.token)) return;
+  const content = out.content.length > 2000 ? `${out.content.slice(0, 1990)}…` : out.content;
+  try {
+    const response = await send(`${DISCORD_API}/webhooks/${interaction.application_id}/${interaction.token}/messages/@original`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
+      body: JSON.stringify({ content, components: out.components ?? [], allowed_mentions: { parse: [] } }),
+    });
+    if (!response.ok) console.error(`discord answer ${response.status}: ${(await response.text()).slice(0, 200)}`);
+  } catch (e) {
+    console.error(`discord answer: ${e}`);
+  }
+}
+
+/** A button on a ping, or on the "remove it?" question. The ping keeps its words, says what
+ * became of it, and loses its buttons. */
+async function press(project: Project, interaction: Interaction, now: Date): Promise<Reply> {
+  const [, kind, act, id] = /^(change|tag|score):(accept|reject|remove|keep|cancel):([\w-]{1,20})$/.exec(interaction.data?.custom_id ?? '') ?? [];
+  const before = (interaction.message?.content ?? '').replace(/^<@\d+> /, '');
+  const after = (said: string) => ({ content: `${before}\n\n${said}`.trim(), components: [] });
+  try {
+    if (kind === 'change' && act === 'accept') {
+      const { entry } = await accept(project, id, now);
+      return after(entry ? `✅ Accepted: “${plain(entry.title)}” is changed.` : '✅ Accepted: the score is removed.');
+    }
+    if (kind === 'change' && act === 'reject') {
+      await reject(project, id);
+      return after('❌ Rejected.');
+    }
+    if (kind === 'tag' && act === 'remove') {
+      await approve(project, id, now);
+      return after('✅ The tag is removed.');
+    }
+    if (kind === 'tag' && act === 'keep') {
+      await dismiss(project, id);
+      return after('❌ The tag is kept.');
+    }
+    if (kind === 'score' && act === 'remove') {
+      const entry = await find(project, entryId(id));
+      await remove(project, entry.id);
+      return { content: `Removed “${plain(entry.title)}” from the library.`, components: [] };
+    }
+    if (kind === 'score' && act === 'cancel') return { content: 'Left as it is.', components: [] };
+  } catch (e) {
+    if (e instanceof Refused && e.status === 404) return after(`Already dealt with: ${e.message}`);
+    throw e;
+  }
+  return after("That button isn't one the library knows.");
+}
+
+/** What a /library command's options were given, by name. */
+function given(interaction: Interaction): { sub: string; options: Record<string, string>; focused: string | null } {
+  const sub = interaction.data?.options?.[0];
+  const options: Record<string, string> = {};
+  let focused: string | null = null;
+  for (const o of sub?.options ?? []) {
+    options[o.name] = String(o.value ?? '').trim();
+    if (o.focused) focused = o.name;
+  }
+  return { sub: sub?.name ?? '', options, focused };
+}
+
+const ago = (iso: string, now: Date) => {
+  const minutes = Math.max(0, Math.round((now.getTime() - Date.parse(iso)) / 60_000));
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`;
+  return `${Math.round(minutes / 1440)} days ago`;
+};
+
+/** Lines, as many as fit in one message, and how many more there were. */
+function fit(head: string, lines: string[], more = 'more'): string {
+  let out = head;
+  for (let i = 0; i < lines.length; i++) {
+    if (out.length + lines[i].length + 1 > MAX_MESSAGE) return `${out}\n…and ${lines.length - i} ${more}.`;
+    out += `\n${lines[i]}`;
+  }
+  return out;
+}
+
+const SHORT_KINDS: Record<Entry['source'], string> = { pdf: 'PDF', video: 'video', musicxml: 'MusicXML', midi: 'MIDI' };
+const line = (e: Entry) => `• **${plain(e.title)}**${e.tags.length ? ` — ${e.tags.map(plain).join(', ')}` : ''} (${SHORT_KINDS[e.source]}${e.corrected ? ', corrected' : ''})`;
+const words = (s: string) => s.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+const matching = (entries: Entry[], query: string) =>
+  entries.filter((e) => words(query).every((w) => `${e.title} ${e.filename} ${e.tags.join(' ')}`.toLocaleLowerCase().includes(w)));
+const byTitle = (a: Entry, b: Entry) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' });
+
+/** The score a command names: its id, picked from the suggestions, or words only one title has. */
+async function named(project: Project, value: string): Promise<Entry> {
+  if (ID.test(value)) {
+    const [entry] = await project.rows<Entry>('GET', `/rest/v1/${TABLE}?id=eq.${value}&select=${COLUMNS}`);
+    if (entry) return entry;
+  }
+  const found = matching(await list(project), value);
+  if (found.length === 1) return found[0];
+  throw new Refused(404, found.length ? `${found.length} scores match “${value}”: pick one from the list as you type.` : `No score matches “${value}”.`);
+}
+
+/** What waits, as items to accept or reject: c12 a change, t7 a tag asked to be removed. */
+async function waiting(project: Project, now: Date) {
+  const [scores, sent, asked] = await Promise.all([list(project), changes(project), requests(project)]);
+  const title = (id: string) => plain(scores.find((e) => e.id === id)?.title ?? 'a score no longer here');
+  const items = [
+    ...sent.map((c) => ({
+      key: `c${c.id}`,
+      text: {
+        correct: `Corrections to “${title(c.score_id)}”`,
+        rename: `Rename “${title(c.score_id)}” to “${plain(c.title ?? '')}”`,
+        remove: `Remove “${title(c.score_id)}”${c.reason ? ` — ${plain(c.reason)}` : ''}`,
+      }[c.kind],
+      at: c.requested_at,
+    })),
+    ...asked.map((r) => ({ key: `t${r.id}`, text: `Remove the tag “${plain(r.tag)}” from “${title(r.score_id)}” — ${plain(r.reason)}`, at: r.requested_at })),
+  ];
+  return items.map((i) => ({ ...i, when: ago(i.at, now) }));
+}
+
+async function suggest(project: Project, interaction: Interaction) {
+  const { sub, options, focused } = given(interaction);
+  const typed = focused ? options[focused] : '';
+  const cut = (s: string) => (s.length > 100 ? `${s.slice(0, 99)}…` : s);
+  if (focused === 'item') {
+    return (await waiting(project, new Date()))
+      .filter((i) => `${i.key} ${i.text}`.toLocaleLowerCase().includes(typed.toLocaleLowerCase()))
+      .slice(0, 25)
+      .map((i) => ({ name: cut(`${i.key}: ${i.text}`), value: i.key }));
+  }
+  if (focused === 'score') {
+    return matching(await list(project), typed).sort(byTitle).slice(0, 25).map((e) => ({ name: cut(e.title), value: e.id }));
+  }
+  if (focused === 'tag' || (sub === 'tag' && focused === 'remove')) {
+    const tags = sub === 'tag' && options.score ? (await named(project, options.score).catch(() => null))?.tags ?? [] : [...new Set((await list(project)).flatMap((e) => e.tags))];
+    return tags
+      .filter((t) => t.toLocaleLowerCase().includes(typed.toLocaleLowerCase()))
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+      .slice(0, 25)
+      .map((t) => ({ name: t, value: t }));
+  }
+  return [];
+}
+
+/** An item from /library pending: a change, or a tag asked to be removed. A bare number is a
+ * change. */
+function item(value: string): { change: string } | { request: string } {
+  const found = /^(c|t)?(\d{1,18})$/i.exec(value.trim());
+  if (!found) throw new Refused(404, `“${value}” isn't waiting: see /library pending.`);
+  return found[1]?.toLowerCase() === 't' ? { request: found[2] } : { change: found[2] };
+}
+
+async function command(project: Project, env: Env, interaction: Interaction, now: Date): Promise<Reply> {
+  const { sub, options } = given(interaction);
+  switch (sub) {
+    case 'pending': {
+      const items = await waiting(project, now);
+      if (!items.length) return { content: 'Nothing is waiting for you.' };
+      return { content: fit(`**${items.length} waiting** — answer with /library accept or reject:`, items.map((i) => `**${i.key}** ${i.text} · ${i.when}`)) };
+    }
+    case 'accept':
+    case 'reject': {
+      const what = item(options.item ?? '');
+      if ('request' in what) {
+        if (sub === 'accept') {
+          const { entry } = await approve(project, what.request, now);
+          return { content: `✅ The tag is removed from “${plain(entry.title)}”.` };
+        }
+        await dismiss(project, what.request);
+        return { content: '❌ The tag is kept.' };
+      }
+      if (sub === 'reject') {
+        await reject(project, what.change);
+        return { content: `❌ Change ${what.change} is rejected.` };
+      }
+      const { entry } = await accept(project, what.change, now);
+      return { content: entry ? `✅ Change ${what.change} is accepted: “${plain(entry.title)}” is changed.` : `✅ Change ${what.change} is accepted: the score is removed.` };
+    }
+    case 'find': {
+      const found = matching(await list(project), options.words ?? '').sort(byTitle);
+      if (!found.length) return { content: `No score matches “${plain(options.words ?? '')}”.` };
+      return { content: fit(`**${found.length} found:**`, found.map(line)) };
+    }
+    case 'list': {
+      const all = (await list(project)).sort(byTitle);
+      const tag = options.tag ?? '';
+      const shown = tag ? all.filter((e) => e.tags.some((t) => same(t, tag))) : all;
+      if (!shown.length) return { content: tag ? `No score is tagged “${plain(tag)}”.` : 'The library is empty.' };
+      return { content: fit(tag ? `**${shown.length} tagged “${plain(tag)}”:**` : `**${shown.length} scores:**`, shown.map(line), 'more: narrow it with /library find') };
+    }
+    case 'recent': {
+      const all = (await list(project)).sort((a, b) => b.added_at.localeCompare(a.added_at)).slice(0, 15);
+      if (!all.length) return { content: 'The library is empty.' };
+      return { content: fit('**Added last:**', all.map((e) => `${line(e)} · ${ago(e.added_at, now)}`)) };
+    }
+    case 'tags': {
+      const counts = new Map<string, number>();
+      for (const e of await list(project)) for (const t of e.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+      if (!counts.size) return { content: 'No score has a tag yet.' };
+      const sorted = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      return { content: fit(`**${counts.size} tags:**`, sorted.map(([t, n]) => `• ${plain(t)} — ${n}`)) };
+    }
+    case 'stats':
+      return { content: await stats(project, env, now) };
+    case 'rename': {
+      const entry = await named(project, options.score ?? '');
+      const renamed = await apply(project, entry.id, { title: text(options.title, 'title', 300) }, now);
+      return { content: `Renamed “${plain(entry.title)}” to “${plain(renamed.title)}”.` };
+    }
+    case 'remove': {
+      const entry = await named(project, options.score ?? '');
+      return {
+        content: `Remove **${plain(entry.title)}** from the library, for everyone? There's no undo.`,
+        components: buttons(button('Remove it', `score:remove:${entry.id}`, RED), button('Cancel', `score:cancel:${entry.id}`, GREY)),
+      };
+    }
+    case 'tag': {
+      const entry = await named(project, options.score ?? '');
+      if (!options.add && !options.remove) return { content: `“${plain(entry.title)}” is tagged: ${entry.tags.map(plain).join(', ') || 'nothing yet'}.` };
+      let tags = entry.tags;
+      if (options.remove) tags = tags.filter((t) => !same(t, options.remove));
+      if (options.add) tags = [...tags, tag(options.add)];
+      const { entry: tagged } = await setTags(project, entry.id, tags, now);
+      return { content: `“${plain(tagged.title)}” is tagged: ${tagged.tags.map(plain).join(', ') || 'nothing'}.` };
+    }
+  }
+  return { content: "That isn't something the library does." };
+}
+
+/** How the library stands, for /library stats. */
+async function stats(project: Project, env: Env, now: Date): Promise<string> {
+  type Row = { bytes: number; source: Entry['source']; corrected: boolean; tags: string[]; added_at: string };
+  const [rows, sent, asked, shared] = await Promise.all([
+    project.rows<Row>('GET', `/rest/v1/${TABLE}?select=bytes,source,corrected,tags,added_at&limit=5000`),
+    changes(project),
+    requests(project),
+    project.count(`/rest/v1/${SHARED_TABLE}?select=id`).catch(() => null),
+  ]);
+  const since = (days: number) => rows.filter((r) => now.getTime() - Date.parse(r.added_at) < days * 86_400_000).length;
+  const sources = SOURCES.map((s) => [s, rows.filter((r) => r.source === s).length] as const).filter(([, n]) => n);
+  const counts = new Map<string, number>();
+  for (const r of rows) for (const t of r.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+  const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const bytes = rows.reduce((sum, r) => sum + (r.bytes ?? 0), 0);
+  const kinds = (k: Change['kind']) => sent.filter((c) => c.kind === k).length;
+  const max = whole(env, 'LIBRARY_MAX_SCORES', 2000);
+  return [
+    `**The chorus library**`,
+    `Scores: ${rows.length} of ${max}, ${rows.filter((r) => r.corrected).length} corrected · ${sources.map(([s, n]) => `${n} ${SHORT_KINDS[s]}`).join(', ') || 'none'}`,
+    `Added: ${since(1)} today, ${since(7)} this week, ${since(30)} this month`,
+    `Tags: ${counts.size} in use, ${rows.filter((r) => !(r.tags ?? []).length).length} scores without one${top.length ? ` · most used: ${top.map(([t, n]) => `${plain(t)} (${n})`).join(', ')}` : ''}`,
+    `Waiting for you: ${sent.length} changes (${kinds('correct')} corrections, ${kinds('rename')} renames, ${kinds('remove')} removals), ${asked.length} tags asked to be removed`,
+    `Stored: ${(bytes / 1_048_576).toFixed(1)} MB of scores, compressed`,
+    shared === null ? '' : `Shared links kept: ${shared}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** Connect the bot to Discord's gateway once, as Discord asks of a bot before it may post: say
+ * who it is, wait for Discord's "ready", and leave. */
+export function identify(token: string, ms = 10_000, at = 'wss://gateway.discord.gg/?v=10&encoding=json'): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(at);
+    const done = (problem?: string) => {
+      clearTimeout(timer);
+      socket.onclose = null;
+      socket.close();
+      if (problem) reject(new Error(problem));
+      else resolve();
+    };
+    const timer = setTimeout(() => done("Discord's gateway didn't answer in time."), ms);
+    socket.onmessage = (event) => {
+      const message = JSON.parse(String(event.data));
+      if (message.op === 10) {
+        socket.send(JSON.stringify({ op: 2, d: { token, intents: 0, properties: { os: 'linux', browser: 'shasheetreader', device: 'shasheetreader' } } }));
+      } else if (message.t === 'READY') done();
+      else if (message.op === 9) done("Discord's gateway didn't take the bot token.");
+    };
+    socket.onclose = (event) => done(`Discord's gateway closed (${event.code}${event.code === 4004 ? ': the bot token is wrong' : ''}).`);
+    socket.onerror = () => done("Discord's gateway couldn't be reached.");
+  });
+}
+
+/** Set Discord up (owner, POST ?discord=setup): tell it of the /library command, and connect the
+ * bot once, so it may post the pings with buttons. */
+async function setUpDiscord(env: Env, send: typeof fetch, gateway: typeof identify) {
+  const token = env.get('DISCORD_BOT_TOKEN')?.trim();
+  if (!token) throw new Refused(503, 'Set the DISCORD_BOT_TOKEN secret first.');
+  const headers = { Authorization: `Bot ${token}`, 'Content-Type': 'application/json', 'User-Agent': USER_AGENT };
+  const me = await send(`${DISCORD_API}/applications/@me`, { headers });
+  if (!me.ok) throw new Refused(502, `Discord didn't take the bot token (${me.status}). Check DISCORD_BOT_TOKEN.`);
+  const { id } = (await me.json()) as { id: string };
+  const put = await send(`${DISCORD_API}/applications/${id}/commands`, { method: 'PUT', headers, body: JSON.stringify(COMMANDS) });
+  if (!put.ok) throw new Refused(502, `Discord didn't take the commands (${put.status}): ${(await put.text()).slice(0, 200)}`);
+  let connected: true | string = true;
+  try {
+    await gateway(token);
+  } catch (e) {
+    connected = e instanceof Error ? e.message : String(e);
+  }
+  return { registered: COMMANDS.map((c) => c.name), application: id, connected };
+}
+
 // --- Requests ---------------------------------------------------------------------------------
 
 /**
@@ -729,11 +1185,29 @@ async function openShared(project: Project, id: string | null, env: Env, now: Da
  * DELETE ?request=<n>    (owner) keep the tag: the request is dismissed
  * POST ?accept=<n>       (owner) make a change waiting -> { entry }, entry null for a removal
  * DELETE ?change=<n>     (owner) reject a change waiting
+ * POST ?discord=setup    (owner) tell Discord of the /library command, and connect the bot once
+ * POST, signed by Discord  a button or /library command from Discord (see discord())
  *
  * The owner sends their code in x-library-admin, which also stands for the chorus code.
  */
-export async function handle(req: Request, env: Env, send: typeof fetch = fetch, now = () => new Date()): Promise<Response> {
+export async function handle(
+  req: Request,
+  env: Env,
+  send: typeof fetch = fetch,
+  now = () => new Date(),
+  later: Later = (p) => void p,
+  gateway: typeof identify = identify,
+): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+  // Discord, signed with the app's key rather than carrying the project's.
+  if (req.method === 'POST' && req.headers.has('x-signature-ed25519')) {
+    try {
+      return await discord(req, env, send, now, later);
+    } catch (e) {
+      console.error(e);
+      return new Response('the library failed', { status: 500 });
+    }
+  }
   try {
     checkKey(req, env);
     const query = new URL(req.url).searchParams;
@@ -774,6 +1248,10 @@ export async function handle(req: Request, env: Env, send: typeof fetch = fetch,
           ownerOnly(owner);
           return answer(200, await accept(project, query.get('accept'), now()));
         }
+        if (query.get('discord') === 'setup') {
+          ownerOnly(owner);
+          return answer(200, await setUpDiscord(env, send, gateway));
+        }
         const added = await add(project, await body(req), env, now(), owner, send);
         return answer(added.status, added.body);
       }
@@ -802,4 +1280,6 @@ export async function handle(req: Request, env: Env, send: typeof fetch = fetch,
 }
 
 // On Supabase, serve. The tests import handle() instead, with LIBRARY_TEST set.
-if (!Deno.env.get('LIBRARY_TEST')) Deno.serve((req) => handle(req, Deno.env));
+// Supabase's runtime keeps a function alive for work given to EdgeRuntime.waitUntil.
+const runtime = (globalThis as { EdgeRuntime?: { waitUntil(work: Promise<unknown>): void } }).EdgeRuntime;
+if (!Deno.env.get('LIBRARY_TEST')) Deno.serve((req) => handle(req, Deno.env, fetch, () => new Date(), (work) => runtime?.waitUntil(work)));

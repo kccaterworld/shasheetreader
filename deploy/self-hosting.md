@@ -351,6 +351,60 @@ How the library behaves:
   only the first time a score is read; one read again is found, not added. Scores added while
   signed in as the owner aren't announced. A failed ping or email doesn't lose the score.
 
+### Answering from Discord (optional)
+
+With a Discord app of your own, the pings for changes and tag requests come with **Accept** and
+**Reject** buttons, and a `/library` command answers and changes the library from Discord. Only
+your Discord account (`DISCORD_USER_ID`) is obeyed; anyone else gets "Only the library's owner
+can do that." Set up the chorus library first, with `DISCORD_USER_ID`.
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications), choose
+   **New Application**, and name it (say, Chorus library).
+2. On **General Information**, copy the **Public Key**. In Supabase, Edge Functions > Secrets, add
+   it as `DISCORD_PUBLIC_KEY`.
+3. On **Bot**, choose **Reset Token**, copy the token, and add it as the secret
+   `DISCORD_BOT_TOKEN`. Keep it secret: it's the bot's password. Turn off **Public Bot**, so only
+   you can add it to a server. It needs no privileged intents.
+4. On **OAuth2**, in the URL generator, tick the scopes `bot` and `applications.commands`, then the
+   bot permissions **View Channels** and **Send Messages**. Open the URL it makes, and add the bot
+   to your server.
+5. In Discord, turn on Developer Mode (Settings > Advanced), right-click the channel the pings
+   should go to, choose **Copy Channel ID**, and add it as the secret `DISCORD_CHANNEL_ID`. If the
+   channel is private, let the bot see it.
+6. Deploy the newest `library/index.ts` (run `library.sql` again first, as after any update).
+7. Back on **General Information**, set **Interactions Endpoint URL** to your project's
+   `https://<project>.supabase.co/functions/v1/library` and save. Discord checks it straight away.
+8. Set it up once, with your owner's code (spaces as `%20`):
+
+   ```bash
+   curl -X POST 'https://<project>.supabase.co/functions/v1/library?discord=setup' \
+     -H 'apikey: <SUPABASE_PUBLISHABLE_KEY>' -H 'x-library-admin: <LIBRARY_ADMIN_CODE>'
+   ```
+
+   It answers `{"registered":["library"],"application":"…","connected":true}`: Discord knows the
+   command, and the bot connected once, as Discord asks of a bot before it may post. Run it again
+   after an update that changes the commands.
+
+From then on the bot sends the library's pings, with their buttons; without it, the webhook
+sends them, without buttons. Error reports still go through the webhook. The command, which only
+server admins see, has these parts; replies are seen only by you:
+
+| Command | Does |
+| --- | --- |
+| `/library pending` | Lists what waits: changes (`c12`) and tags asked to be removed (`t7`) |
+| `/library accept item` / `reject item` | Answers one; pick it from the list as you type |
+| `/library find words` | Scores with those words in their title or tags |
+| `/library list [tag]` | Every score, A to Z, or those with a tag |
+| `/library recent` | The scores added last |
+| `/library tags` | Every tag, and how many scores have it |
+| `/library stats` | Scores, sources, corrections, tags, what waits, storage, shared links |
+| `/library rename score title` | Renames a score, straight away |
+| `/library tag score [add] [remove]` | Adds or removes a tag, straight away |
+| `/library remove score` | Removes a score, once you confirm |
+
+Scores and tags are suggested as you type. A button pressed or a command sent twice finds the
+change dealt with already, and says so.
+
 ### How it works
 
 - **One fixed address for the page.** When the page opens, it asks every computer on the list at

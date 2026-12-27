@@ -1,7 +1,7 @@
 // deno test deploy/library/ (with LIBRARY_TEST=1, so importing doesn't serve)
 import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1';
 import { decodeBase64, encodeBase64 } from 'jsr:@std/encoding@1/base64';
-import { type Entry, type Env, handle } from './index.ts';
+import { COMMANDS, type Entry, type Env, handle } from './index.ts';
 
 const SCORE = '<?xml version="1.0"?>\n<!DOCTYPE score-partwise>\n<score-partwise version="4.0"><part-list/></score-partwise>';
 const OTHER = SCORE.replace('<part-list/>', '<part-list><score-part id="P1"/></part-list>');
@@ -37,6 +37,7 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
   const objects = new Map<string, Uint8Array>();
   const pings: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
   const emails: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
+  const discord: { method: string; path: string; headers: Record<string, string>; body: Record<string, unknown> | unknown[] | null }[] = [];
   let serial = 0;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const send = (async (input: string, init: RequestInit = {}) => {
@@ -46,6 +47,11 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
     if (url.host === 'discord.example') {
       pings.push({ headers, body: JSON.parse(String(init.body)) });
       return new Response(null, { status: options.discordDown ? 500 : 204 });
+    }
+    if (url.host === 'discord.com') {
+      discord.push({ method, path: url.pathname, headers, body: init.body ? JSON.parse(String(init.body)) : null });
+      if (url.pathname === '/api/v10/applications/@me') return json({ id: '424242424242' }, headers.Authorization === 'Bot bot-token' ? 200 : 401);
+      return json({ id: '1' });
     }
     if (url.host === 'brevo.example') {
       if (options.brevoDown) throw new TypeError('connection refused');
@@ -128,6 +134,7 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
     objects,
     pings,
     emails,
+    discord,
     send,
     library: () => tables.library_scores,
     requests: () => tables.library_tag_requests,
@@ -640,4 +647,186 @@ Deno.test('changes are limited, and kept when Discord is down', async () => {
   assertEquals((await edit(db, ids[10], { title: 'x' }, '198.51.100.1', { ...OWNER, LIBRARY_CHANGES_PER_HOUR: '10' })).status, 429);
   assertEquals((await edit(db, ids[10], { title: 'x' }, '198.51.100.1')).status, 202);
   assertEquals(db.changes().length, 11);
+});
+
+// --- Discord ------------------------------------------------------------------------------------
+
+const keys = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+const toHex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+const BOT = {
+  ...OWNER,
+  DISCORD_PUBLIC_KEY: toHex(await crypto.subtle.exportKey('raw', keys.publicKey)),
+  DISCORD_BOT_TOKEN: 'bot-token',
+  DISCORD_CHANNEL_ID: '555555555555',
+};
+const ME = '123456789012345678';
+
+/** What Discord sends: signed with the app's key, and answered later where it says so. */
+async function fromDiscord(db: ReturnType<typeof supabase>, interaction: Record<string, unknown>, options: { sign?: boolean; who?: string } = {}) {
+  const body = JSON.stringify({ application_id: '424242424242', token: 'interaction-token-abc', member: { user: { id: options.who ?? ME } }, ...interaction });
+  const timestamp = '1766836800';
+  const signature = options.sign === false ? '00'.repeat(64) : toHex(await crypto.subtle.sign('Ed25519', keys.privateKey, new TextEncoder().encode(timestamp + body)));
+  const req = new Request(FUNCTION, { method: 'POST', headers: { 'x-signature-ed25519': signature, 'x-signature-timestamp': timestamp, 'Content-Type': 'application/json' }, body });
+  const work: Promise<unknown>[] = [];
+  const response = await handle(req, env(BOT), db.send, () => NOW, (p) => work.push(p));
+  await Promise.all(work);
+  const answered = db.discord.filter((d) => d.method === 'PATCH').at(-1);
+  return { status: response.status, body: response.status === 200 ? await response.json() : await response.text(), answered: answered?.body as Record<string, unknown> | undefined };
+}
+const slash = (sub: string, options: Record<string, string | number> = {}, focused?: string) => ({
+  type: focused ? 4 : 2,
+  data: { name: 'library', options: [{ type: 1, name: sub, options: Object.entries(options).map(([name, value]) => ({ name, type: 3, value, ...(name === focused ? { focused: true } : {}) })) }] },
+});
+const press = (custom_id: string, content = 'the ping') => ({ type: 3, data: { custom_id, component_type: 2 }, message: { content: `<@${ME}> ${content}` } });
+
+Deno.test('Discord: only what Discord signed is heard, and only the owner obeyed', async () => {
+  const db = supabase();
+  assertEquals((await fromDiscord(db, { type: 1 }, { sign: false })).status, 401);
+  assertEquals((await fromDiscord(db, { type: 1 })).body, { type: 1 });
+  // Without the app's key, nothing Discord sends is taken.
+  const req = new Request(FUNCTION, { method: 'POST', headers: { 'x-signature-ed25519': '00'.repeat(64), 'x-signature-timestamp': '1' }, body: '{"type":1}' });
+  assertEquals((await handle(req, env(OWNER), db.send)).status, 401);
+
+  const stranger = await fromDiscord(db, slash('stats'), { who: '999999999999' });
+  assertEquals(stranger.body, { type: 4, data: { content: "Only the library's owner can do that.", flags: 64 } });
+  assertEquals((await fromDiscord(db, slash('find', { words: '' }, 'words'), { who: '999999999999' })).body, { type: 8, data: { choices: [] } });
+  assertEquals(db.discord.length, 0);
+});
+
+Deno.test('Discord: with the bot set up, pings come from it, with buttons', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  db.discord.length = 0;
+  await edit(db, entry.id, { title: 'New' }, undefined, BOT);
+  await askRemoval(db, entry.id, { tag: 'x', reason: 'r' }, {}, BOT).catch(() => {});
+  await addTag(db, entry.id, 'Pop', {}, BOT);
+  await askRemoval(db, entry.id, { tag: 'Pop', reason: 'not pop' }, {}, BOT);
+  const [change, request] = [db.changes()[0], db.requests()[0]];
+  const sent = db.discord.filter((d) => d.method === 'POST');
+  assertEquals(sent.map((d) => d.path), ['/api/v10/channels/555555555555/messages', '/api/v10/channels/555555555555/messages']);
+  assertEquals(sent[0].headers.Authorization, 'Bot bot-token');
+  const ids = (d: (typeof sent)[0]) => ((d.body as { components: { components: { custom_id: string }[] }[] }).components[0].components.map((c) => c.custom_id));
+  assertEquals(ids(sent[0]), [`change:accept:${change.id}`, `change:reject:${change.id}`]);
+  assertEquals(ids(sent[1]), [`tag:remove:${request.id}`, `tag:keep:${request.id}`]);
+  assertEquals((sent[0].body as Record<string, unknown>).allowed_mentions, { parse: [], users: [ME] });
+  assertEquals(db.pings.length, 0); // not the webhook as well
+});
+
+Deno.test('Discord: the buttons on a ping accept, reject, remove the tag or keep it', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const rename = (await (await edit(db, entry.id, { title: 'Renamed' }, undefined, BOT)).json()).change;
+  const correction = (await (await edit(db, entry.id, { data: await packed(OTHER) }, undefined, BOT)).json()).change;
+
+  const pressed = await fromDiscord(db, press(`change:accept:${rename.id}`, '**Rename asked**'));
+  assertEquals(pressed.body, { type: 6 });
+  assertEquals(db.discord.at(-1)!.path, '/api/v10/webhooks/424242424242/interaction-token-abc/messages/@original');
+  assertEquals(pressed.answered, { content: '**Rename asked**\n\n✅ Accepted: “Renamed” is changed.', components: [], allowed_mentions: { parse: [] } });
+  assertEquals(db.library()[0].title, 'Renamed');
+  const again = await fromDiscord(db, press(`change:accept:${rename.id}`));
+  assertEquals(again.answered!.content, 'the ping\n\nAlready dealt with: That change has been dealt with already.');
+
+  assertEquals((await fromDiscord(db, press(`change:reject:${correction.id}`))).answered!.content, 'the ping\n\n❌ Rejected.');
+  assertEquals([db.changes().length, db.library()[0].corrected], [0, false]);
+
+  await addTag(db, entry.id, 'Pop', {}, BOT);
+  await addTag(db, entry.id, 'Hymn', {}, BOT);
+  await askRemoval(db, entry.id, { tag: 'Pop', reason: 'no' }, {}, BOT);
+  await askRemoval(db, entry.id, { tag: 'Hymn', reason: 'no' }, {}, BOT);
+  const [pop, hymn] = db.requests();
+  assertEquals((await fromDiscord(db, press(`tag:remove:${pop.id}`))).answered!.content, 'the ping\n\n✅ The tag is removed.');
+  assertEquals((await fromDiscord(db, press(`tag:keep:${hymn.id}`))).answered!.content, 'the ping\n\n❌ The tag is kept.');
+  assertEquals([db.library()[0].tags, db.requests().length], [['Hymn'], 0]);
+  assertMatch(String((await fromDiscord(db, press('drop:table:x'))).answered!.content), /isn't one the library knows/);
+});
+
+Deno.test('Discord: /library pending, accept and reject', async () => {
+  const db = supabase();
+  assertEquals((await fromDiscord(db, slash('pending'))).answered!.content, 'Nothing is waiting for you.');
+  const { entry } = (await added(db, SCORE, { title: 'Ave' })).body;
+  const sent = await fromDiscord(db, slash('pending'));
+  assertEquals(sent.body, { type: 5, data: { flags: 64 } });
+  const change = (await (await edit(db, entry.id, { title: 'Ave Maria' }, undefined, BOT)).json()).change;
+  await addTag(db, entry.id, 'Pop', {}, BOT);
+  await askRemoval(db, entry.id, { tag: 'Pop', reason: 'a hymn' }, {}, BOT);
+  const request = db.requests()[0];
+  const listed = String((await fromDiscord(db, slash('pending'))).answered!.content);
+  assertMatch(listed, new RegExp(`^\\*\\*2 waiting\\*\\*.*\\n\\*\\*c${change.id}\\*\\* Rename “Ave” to “Ave Maria” · 0 min ago\\n\\*\\*t${request.id}\\*\\* Remove the tag “Pop” from “Ave” — a hymn`));
+
+  const choices = (await fromDiscord(db, slash('accept', { item: 'ren' }, 'item'))).body;
+  assertEquals(choices, { type: 8, data: { choices: [{ name: `c${change.id}: Rename “Ave” to “Ave Maria”`, value: `c${change.id}` }] } });
+  assertEquals((await fromDiscord(db, slash('accept', { item: `c${change.id}` }))).answered!.content, `✅ Change ${change.id} is accepted: “Ave Maria” is changed.`);
+  assertEquals((await fromDiscord(db, slash('reject', { item: `t${request.id}` }))).answered!.content, '❌ The tag is kept.');
+  assertEquals((await fromDiscord(db, slash('accept', { item: `c${change.id}` }))).answered!.content, 'That change has been dealt with already.');
+  assertMatch(String((await fromDiscord(db, slash('accept', { item: 'nonsense' }))).answered!.content), /isn't waiting/);
+});
+
+Deno.test('Discord: /library find, list, recent, tags and stats', async () => {
+  const db = supabase();
+  const ave = (await added(db, SCORE, { title: 'Ave Maria', filename: 'ave.pdf' })).body.entry;
+  const way = (await added(db, OTHER, { title: 'My Way', source: 'musicxml', filename: 'way.musicxml' }, {})).body.entry;
+  await addTag(db, ave.id, 'Hymn', {}, BOT);
+  await addTag(db, way.id, 'Pop', {}, BOT);
+  await addTag(db, ave.id, 'SATB', {}, BOT);
+
+  assertEquals((await fromDiscord(db, slash('find', { words: 'maria' }))).answered!.content, '**1 found:**\n• **Ave Maria** — Hymn, SATB (PDF)');
+  assertEquals((await fromDiscord(db, slash('find', { words: 'requiem' }))).answered!.content, 'No score matches “requiem”.');
+  assertEquals((await fromDiscord(db, slash('list'))).answered!.content, '**2 scores:**\n• **Ave Maria** — Hymn, SATB (PDF)\n• **My Way** — Pop (MusicXML)');
+  assertEquals((await fromDiscord(db, slash('list', { tag: 'pop' }))).answered!.content, '**1 tagged “pop”:**\n• **My Way** — Pop (MusicXML)');
+  assertEquals((await fromDiscord(db, slash('list', { tag: 's' }, 'tag'))).body, { type: 8, data: { choices: [{ name: 'SATB', value: 'SATB' }] } });
+  assertMatch(String((await fromDiscord(db, slash('recent'))).answered!.content), /^\*\*Added last:\*\*\n• \*\*/);
+  assertEquals((await fromDiscord(db, slash('tags'))).answered!.content, '**3 tags:**\n• Hymn — 1\n• Pop — 1\n• SATB — 1');
+  const stats = String((await fromDiscord(db, slash('stats'))).answered!.content);
+  assertMatch(stats, /Scores: 2 of 2000, 0 corrected · 1 PDF, 1 MusicXML/);
+  assertMatch(stats, /Added: 2 today, 2 this week, 2 this month/);
+  assertMatch(stats, /Tags: 3 in use, 0 scores without one · most used: /);
+  assertMatch(stats, /Waiting for you: 0 changes \(0 corrections, 0 renames, 0 removals\), 0 tags asked to be removed/);
+  assertMatch(stats, /Shared links kept: 0/);
+
+  // A long list fits in one message, saying how many more there were.
+  for (let i = 0; i < 60; i++) await added(db, SCORE.replace('version="4.0"', `version="5.${i}"`), { title: `A rather long title for a score, number ${i}` }, { LIBRARY_ADDS_PER_HOUR: '999' });
+  const long = String((await fromDiscord(db, slash('list'))).answered!.content);
+  assert(long.length <= 2000);
+  assertMatch(long, /…and \d+ more: narrow it with \/library find\.$/);
+});
+
+Deno.test('Discord: /library rename, tag and remove, by a score picked as you type', async () => {
+  const db = supabase();
+  const ave = (await added(db, SCORE, { title: 'Ave Maria' })).body.entry;
+  await added(db, OTHER, { title: 'Ave Verum' });
+  assertEquals((await fromDiscord(db, slash('rename', { score: 'ave' }, 'score'))).body.data.choices.map((c: { name: string }) => c.name), ['Ave Maria', 'Ave Verum']);
+  assertMatch(String((await fromDiscord(db, slash('rename', { score: 'ave', title: 'x' }))).answered!.content), /2 scores match “ave”/);
+  assertEquals((await fromDiscord(db, slash('rename', { score: ave.id, title: 'Ave Maria (Biebl)' }))).answered!.content, 'Renamed “Ave Maria” to “Ave Maria (Biebl)”.');
+  assertEquals((await fromDiscord(db, slash('tag', { score: 'biebl', add: 'SATB' }))).answered!.content, '“Ave Maria (Biebl)” is tagged: SATB.');
+  await fromDiscord(db, slash('tag', { score: ave.id, add: 'Hymn' }));
+  assertEquals((await fromDiscord(db, slash('tag', { score: ave.id, remove: 'h' }, 'remove'))).body.data.choices, [{ name: 'Hymn', value: 'Hymn' }]);
+  assertEquals((await fromDiscord(db, slash('tag', { score: ave.id, remove: 'hymn' }))).answered!.content, '“Ave Maria (Biebl)” is tagged: SATB.');
+  assertEquals(db.changes().length, 0); // the owner's own: straight away
+
+  const asked = (await fromDiscord(db, slash('remove', { score: ave.id }))).answered!;
+  assertEquals(asked.content, "Remove **Ave Maria (Biebl)** from the library, for everyone? There's no undo.");
+  assertEquals(db.library().length, 2);
+  assertEquals((await fromDiscord(db, press(`score:cancel:${ave.id}`))).answered!.content, 'Left as it is.');
+  assertEquals((await fromDiscord(db, press(`score:remove:${ave.id}`))).answered!.content, 'Removed “Ave Maria (Biebl)” from the library.');
+  assertEquals(db.library().map((r) => r.title), ['Ave Verum']);
+});
+
+Deno.test('Discord: the owner sets it up: the command told of, and the bot connected once', async () => {
+  const db = supabase();
+  const tokens: string[] = [];
+  let gatewayDown = false;
+  const gateway = (token: string) => (tokens.push(token), gatewayDown ? Promise.reject(new Error("Discord's gateway couldn't be reached.")) : Promise.resolve());
+  const setup = (headers: Record<string, string>, changes: Record<string, string> = BOT) =>
+    handle(request('POST', '?discord=setup', undefined, headers), env(changes), db.send, () => NOW, (p) => void p, gateway);
+  assertEquals((await setup({})).status, 403);
+  assertEquals((await setup(asOwner, OWNER)).status, 503);
+  const done = await setup(asOwner);
+  assertEquals([done.status, await done.json()], [200, { registered: ['library'], application: '424242424242', connected: true }]);
+  const put = db.discord.at(-1)!;
+  assertEquals([put.method, put.path, put.headers.Authorization], ['PUT', '/api/v10/applications/424242424242/commands', 'Bot bot-token']);
+  assertEquals(put.body, JSON.parse(JSON.stringify(COMMANDS)));
+  assertEquals(tokens, ['bot-token']);
+  gatewayDown = true;
+  assertEquals((await (await setup(asOwner)).json()).connected, "Discord's gateway couldn't be reached.");
+  assertEquals((await setup(asOwner, { ...BOT, DISCORD_BOT_TOKEN: 'wrong' })).status, 502);
 });
