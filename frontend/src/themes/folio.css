@@ -185,7 +185,7 @@
   .kind:hover .kind-body { border-color: var(--accent); }
   .kind input:checked + .kind-body { background: var(--rule); color: var(--surface); border-color: var(--rule); box-shadow: none; }
   .kind input:checked + .kind-body small { color: #cfc8ba; }
-  .foot { width: min(1100px, calc(100% - 64px)); margin: 0 auto; font: 500 11px/1.8 var(--mono); text-transform: uppercase; letter-spacing: .04em; }
+  .foot { background: var(--surface); border-top: 3px double var(--rule); font: 500 11px/1.8 var(--mono); text-transform: uppercase; letter-spacing: .04em; }
   .foot th { padding-bottom: 8px; border-bottom: 1px solid var(--rule); color: var(--rule); font-weight: 600; }
   .foot td { padding: 8px 10px 0; }
   .loading { font: 500 12px/1 var(--mono); text-transform: uppercase; }

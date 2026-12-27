@@ -186,7 +186,8 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .facts li::before { content: ""; width: 6px; height: 6px; margin-top: 7px; border-radius: 50%; background: var(--accent); }
 .error { padding: 12px 14px; border-left: 3px solid var(--danger, #d14343); background: var(--danger-bg, rgba(209, 67, 67, .1));
   color: var(--danger-text, inherit); font-size: 14px; line-height: 1.5; }
-.foot { padding: 18px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.foot { width: 100%; padding: 24px 18px; background: var(--surface-2); border-top: 1px solid var(--line);
+  font-size: 12px; line-height: 1.6; color: var(--muted); }
 .foot a { color: var(--muted); }
 .foot table { width: min(1100px, 100%); margin: 0 auto; table-layout: fixed; border-collapse: collapse; }
 .foot th, .foot td { width: 33.333%; padding: 4px 10px; text-align: left; vertical-align: top; }
