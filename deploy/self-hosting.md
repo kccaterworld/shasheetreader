@@ -248,6 +248,7 @@ Nothing on GitHub changes: the page already knows where to send. To see whether 
 through, open the function's Logs in the dashboard; a failure to email or ping is logged there.
 
 Anyone can call the function, since the page is public, so it trusts nothing it's sent:
+
 - **Limits** (`send-report.sql`): the same failure once a day, at most 20 reports an hour in all,
   and at most 5 an hour from one visitor, counted by a hash of their address. A user's own report
   is never taken for a duplicate.
