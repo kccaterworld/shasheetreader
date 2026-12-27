@@ -152,12 +152,21 @@ version. While the script runs:
 
 Press Ctrl+C when you're done.
 
+The server's messages are also kept in `logs/server.log` in the `shasheetreader` folder, so you
+can look back after closing the window. Older ones are in `server.log.1` to `server.log.5`, and
+the oldest are deleted as new ones come. These files hold links to people's scores: don't
+post them anywhere public. To keep no log file, add a line `LOG_FILE=` to `.env`.
+
 ## If something goes wrong
 
 - **"Tailscale is installed but not running":** WSL needs systemd turned on. The script prints the two lines to add and what to run.
 - **"Something already listens on port 8000":** an earlier run is still going, maybe in another window. Close it, or run `deploy/self-host.sh 8001`.
 - **You've forgotten your Linux password:** in Windows PowerShell, run `wsl -u root passwd <your Linux user name>`.
-- **Anything else:** send Kemal the last lines the script printed.
+- **Lots of 404s for files like `/.env` or `/wp-config.php`:** these are bots that try every
+  new site on the internet for leaked passwords. The server answers only with the page and
+  its API, so they find nothing. You can ignore them.
+- **Anything else:** send Kemal the last lines the script printed, or the lines in
+  `logs/server.log` from around the time it went wrong.
 
 ## For Kemal: the page and its list of computers
 

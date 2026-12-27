@@ -134,6 +134,7 @@ other voice keeps the level the user set. Each voice has its own MIDI channel.
 | `OMR_SECONDS_PER_PAGE` | 120 | a long PDF's limit instead, per page, where that is longer (118 pages: about 4 hours) |
 | `FORWARDED_HOPS` | 0 | trusted proxies; the client address is the Nth from the right of `X-Forwarded-For` |
 | `ALLOWED_ORIGINS` | – | other sites whose pages may use the API, such as the GitHub Pages front (`https://owner.github.io`); comma-separated |
+| `LOG_FILE` | – | also write the log here, each line with its time; rotated at 1 MB, keeping 5 older files. `deploy/self-host.sh` sets `logs/server.log` |
 | `USER_REPORTS_PER_JOB` | 3 | Report error presses per score |
 | `EDITS_PER_HOUR` | 120 | corrected scores saved from the editor, per client address |
 | `AUDIVERIS_HEAP_MB` / `AUDIVERIS_BATCH_PAGES` | 1536 / 20 | engine memory and long-PDF batches |

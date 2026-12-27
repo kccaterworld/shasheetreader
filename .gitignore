@@ -31,6 +31,7 @@ real-pdfs/
 eval/corpus/real/
 real-videos/
 errors/
+logs/
 eval/corpus/mutopia-video-*/
 out/
 eval/corpus/sr-sources/

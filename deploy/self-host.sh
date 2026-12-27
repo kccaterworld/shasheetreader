@@ -11,7 +11,9 @@
 #   MAX_UPLOAD_MB   largest upload in MB (default 500)
 #   ALLOWED_ORIGINS the page's site allowed to use this server (default: the GitHub Pages site
 #                   of this repository's owner, such as https://kccaterworld.github.io)
-# Either may be set in the environment or in .env, as may the server's other settings.
+#   LOG_FILE        where the server's log is also kept, each line with its time (default
+#                   logs/server.log; empty for none). It holds links to people's scores.
+# Each may be set in the environment or in .env, as may the server's other settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -200,6 +202,8 @@ pages_site() {
 export SHASHEETREADER_STATIC="$PWD/frontend/dist"
 default MAX_UPLOAD_MB 500
 default ALLOWED_ORIGINS "$(pages_site || true)"
+# The terminal keeps only its last lines, and none once closed: this keeps the rest.
+default LOG_FILE "$PWD/logs/server.log"
 # Funnel replaces X-Forwarded-For with the visitor's own address (checked 2026-12-26, a forged
 # one included), so per-address limits can trust exactly that one entry.
 export FORWARDED_HOPS=1
