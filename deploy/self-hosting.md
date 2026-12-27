@@ -271,6 +271,48 @@ Anyone can call the function, since the page is public, so it trusts nothing it'
 
 If you change a Brevo or Discord key, change it in the function's secrets too.
 
+### The chorus library, once
+
+The page can keep every score read on it in a library in the Supabase project. It keeps the
+score as read, in MusicXML, never the PDF, video or file that was uploaded. The library is listed
+under the upload box, and anyone using the page can open a score from it again, with or without a
+computer on. It's read again as a MusicXML file, so its tracks are made fresh each time.
+Corrections saved in the editor replace the kept score. The same function also opens shared
+links while no computer is on. Until this is set up, the page shows no library.
+
+It needs the two repository variables from the button above (`SUPABASE_URL` and
+`SUPABASE_PUBLISHABLE_KEY`), and the shared links' table from `supabase.sql`. Then, in the
+Supabase dashboard:
+
+1. Open the SQL editor, paste [`library.sql`](library.sql), and run it.
+2. Open Edge Functions, and deploy a new function with the editor. Name it `library` exactly,
+   replace the example code with the whole of [`library/index.ts`](library/index.ts), and deploy
+   it.
+3. In the function's settings, turn off **Verify JWT** and save, as for `send-report`.
+4. Recommended: in Edge Functions > Secrets, add `LIBRARY_CODE`, a code for the chorus. The
+   library then opens only for people who type the code, once on each device; capitals and extra
+   spaces don't matter. Pick a few words rather than one, since anyone can try codes. Without a
+   code, anyone who finds the page can open, rename and remove the library's scores.
+5. If `.env` sets `SHARE_DAYS`, add it as a secret too, so a link expires at the same time
+   whichever way it's opened.
+
+Nothing on GitHub changes. To change the code later, change the secret; everyone types the new
+one once.
+
+How the library behaves:
+
+- **One copy of each score.** A score read again is found by its digest (the SHA-256 of the
+  MusicXML as first read), even after corrections. If the library has that score corrected, the
+  new reading isn't kept, and the player offers to open the corrected one instead.
+- **Corrections:** the last one saved wins. Two people correcting the same score at the same time
+  can overwrite each other.
+- **Only MusicXML,** gzipped, up to 6 MB compressed and 64 MB unpacked.
+- **Limits:** 2,000 scores in all, and 60 new ones an hour. Add the secrets `LIBRARY_MAX_SCORES`
+  and `LIBRARY_ADDS_PER_HOUR` to change them. A score takes tens to hundreds of KB, so 2,000 fit
+  in the free plan's 1 GB of storage.
+- **Removing** a score removes it for everyone, straight away, with no undo.
+- **Without the code,** a visitor sees the box asking for it, and scores they read aren't kept.
+
 ### How it works
 
 - **One fixed address for the page.** When the page opens, it asks every computer on the list at
@@ -327,8 +369,8 @@ ALLOWED_ORIGINS=http://127.0.0.1:8090 uv run shasheetreader-web --port 8001
 ## When no computer is on
 
 The page still opens MusicXML and MIDI files: it reads them in the browser, with the server's own
-Python running under Pyodide (Python compiled for browsers). Reading scans and shared links need
-a computer.
+Python running under Pyodide (Python compiled for browsers). Reading scans and making shared
+links need a computer.
 
 | Feature | Without a computer |
 | --- | --- |
@@ -337,7 +379,9 @@ a computer.
 | Saving corrections | Yes, read again in the browser |
 | Downloads (MIDI, zip, MusicXML) | Yes, made in the browser: the same files a computer makes |
 | Reading PDFs and videos | No: Audiveris is a Java program with no browser version |
-| Shared links, opening or making | No: they need the computers' Supabase key (they could move to Supabase's own functions) |
+| The chorus library | Yes, once [set up](#the-chorus-library-once): listed, opened and read in the browser, scans read earlier included |
+| Opening shared links | Yes, once the [library](#the-chorus-library-once) is set up: its function hands the page the score |
+| Making shared links | No: a computer makes them, with the project's secret key |
 | Problem reports | Yes, once [set up](#error-reports-while-no-computer-is-on-once): a Supabase function holds the keys and sends them |
 | Asking for a computer to be switched on | Yes, once [set up](#the-ask-for-it-to-be-switched-on-button-once): Supabase sends the Discord message |
 
@@ -345,8 +389,9 @@ a computer.
   keeps looking for a computer. Once one answers, new files go to it; a score already open in the
   browser stays there. A score opened in the browser says so in the player, without the Share
   button.
-- **Nothing is uploaded,** unless something goes wrong: then the score goes with the error report,
-  and the page says so, as it does with a computer. The score stays in the browser tab. A reload
+- **Nothing is uploaded,** except the score as read, to the chorus library if it's set up, and an
+  error report if something goes wrong. In that case the score goes with the report, and the page
+  says so, as it does with a computer. The file itself stays in the browser tab. A reload
   finds it again, from the tab's session storage, if it fits there (a few MB), and sends no report
   again.
 - **What loads:** Pyodide, and the two packages the score code needs besides the standard library

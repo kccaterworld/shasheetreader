@@ -96,7 +96,8 @@ process**: the job queue lives in memory. One worker reads one scan (PDF or vide
 Audiveris's per-page log lines drive the progress bar. A second worker takes scores that need no
 engine (MusicXML, MIDI, shared links), which take seconds, so they never wait behind a scan.
 Nothing is kept: a job's folder (PDF, engine output, MIDI) is deleted when its page stops asking
-about it, and leftovers are cleared at start. Only a [shared link](#shared-links) keeps a score.
+about it, and leftovers are cleared at start. Only a [shared link](#shared-links) keeps a score,
+and the [chorus library](#the-chorus-library), which the page keeps itself.
 
 FastAPI, uvicorn and python-multipart (for uploads) are the only dependencies the server adds.
 
@@ -222,10 +223,12 @@ page alone to GitHub Pages when the repository variable `SERVERS` lists your com
 addresses; the reading is then done by whichever of them is on, each one served through Tailscale
 Funnel by `deploy/self-host.sh`. The page finds the first in the list that answers. When none
 does, MusicXML and MIDI files still open: the server's own Python reads them in the browser,
-under Pyodide (`web/browser.py`); only scans and shared links wait for a computer. A button can
-then ask you over Discord to switch one on (`deploy/switch-on.sql`), and error reports still go
-out through a Supabase function that holds the email and Discord keys (`deploy/send-report/`).
-Setup and details: [deploy/self-hosting.md](deploy/self-hosting.md).
+under Pyodide (`web/browser.py`); only scans, and making shared links, wait for a computer. A
+button can then ask you over Discord to switch one on (`deploy/switch-on.sql`), and error reports
+still go out through a Supabase function that holds the email and Discord keys
+(`deploy/send-report/`). Another function keeps the [chorus library](#the-chorus-library) and
+opens shared links (`deploy/library/`). Setup and details:
+[deploy/self-hosting.md](deploy/self-hosting.md).
 
 ### Error reporting
 
@@ -284,6 +287,18 @@ made or opened).
 | `SHARE_DAYS` | 180 | a link nobody opens for this long is removed |
 | `SHARES_PER_HOUR` | 10 | links made, per client address |
 | `LINK_OPENS_PER_HOUR` | 120 | links opened, per client address (a choir may share one address) |
+
+### The chorus library
+
+The page built for GitHub Pages can keep every score read on it in a library in the same
+Supabase project, listed under the upload box. Anyone using the page can open a score from it
+again, with or without a computer on: it's read again as a MusicXML file, so its tracks are made
+fresh each time, and corrections saved in the editor replace the kept score. Only the score as
+read is kept, never the uploaded file, and each score once, found by its digest. The page talks
+to a Supabase Edge Function (`deploy/library/index.ts`), which alone reaches the library's private
+table and bucket (`deploy/library.sql`). An optional `LIBRARY_CODE` secret limits the library to
+people who know the code. The same function opens shared links while no computer is on. Setup:
+[deploy/self-hosting.md](deploy/self-hosting.md#the-chorus-library-once).
 
 ### Diagnostics CLI
 

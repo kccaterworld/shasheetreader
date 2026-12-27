@@ -1,0 +1,262 @@
+// The chorus library: every score read on the page, kept in the Supabase project as MusicXML to
+// open again (deploy/library/index.ts). Opening one reads it again as a MusicXML file, on the
+// computer that is on or here in the browser, so its tracks are made fresh each time. A score
+// corrected in the editor is kept corrected. The same function opens shared links while no
+// computer is on.
+import { configured, project, publishableKey } from './supabase.ts';
+
+/** What a score in the library was read from. */
+export type Kind = 'pdf' | 'video' | 'musicxml' | 'midi';
+const KINDS: string[] = ['pdf', 'video', 'musicxml', 'midi'] satisfies Kind[];
+
+export const KIND_NAMES: Record<Kind, string> = { pdf: 'PDF scan', video: 'Video scan', musicxml: 'MusicXML', midi: 'MIDI' };
+
+export interface Entry {
+  id: string;
+  title: string;
+  filename: string;
+  source: Kind;
+  corrected: boolean; // saved from the editor since it was read
+  added_at: string;
+  updated_at: string;
+}
+
+export interface SharedScore {
+  title: string;
+  filename: string;
+  source: string;
+  xml: string;
+}
+
+/** `needsCode`: the library is only for those with the chorus code, and this one had none, or
+ * the wrong one. `status` 0: the library could not be reached. */
+export class LibraryError extends Error {
+  readonly status: number;
+  readonly needsCode: boolean;
+  constructor(status: number, message: string, needsCode = false) {
+    super(message);
+    this.status = status;
+    this.needsCode = needsCode;
+  }
+}
+
+/** What happened to a score just read: kept; already kept and corrected since, so this reading
+ * isn't (it would undo the corrections); not one to keep here; or not kept, and why. */
+export type Keeping =
+  | { kept: 'yes'; entry: Entry }
+  | { kept: 'corrected'; entry: Entry }
+  | { kept: 'no' }
+  | { kept: 'failed'; message: string };
+
+/** Where a browser keeps things; none under Node, or when the browser refuses. */
+export interface Store {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function storage(kind: 'localStorage' | 'sessionStorage'): Store | null {
+  try {
+    return (globalThis as unknown as Record<string, Store | undefined>)[kind] ?? null;
+  } catch {
+    return null; // storage turned off
+  }
+}
+
+const CODE = 'shasheetreader:library-code';
+const HELD = (jobId: string) => `shasheetreader:library-of:${jobId}`;
+const UNREACHABLE = 'The chorus library could not be reached. Check your connection and try again.';
+
+export class Library {
+  readonly where: string;
+  readonly key: string;
+  private readonly request: typeof fetch;
+  private readonly codes: Store | null;
+  private readonly jobs: Store | null;
+  private readonly ms: number;
+
+  constructor(
+    where: string,
+    key: string,
+    request: typeof fetch = (input, init) => fetch(input, init),
+    codes: Store | null = storage('localStorage'),
+    jobs: Store | null = storage('sessionStorage'),
+    ms = 30_000,
+  ) {
+    this.where = where;
+    this.key = key;
+    this.request = request;
+    this.codes = codes;
+    this.jobs = jobs;
+    this.ms = ms;
+  }
+
+  /** Whether this page was built with a library to use. */
+  get available(): boolean {
+    return this.where !== '' && this.key !== '';
+  }
+
+  /** The chorus code, kept in this browser once it has been typed. */
+  get code(): string {
+    try {
+      return this.codes?.getItem(CODE) ?? '';
+    } catch {
+      return '';
+    }
+  }
+  set code(value: string) {
+    try {
+      if (value.trim()) this.codes?.setItem(CODE, value.trim());
+      else this.codes?.removeItem(CODE);
+    } catch {
+      /* not kept: asked for again next time */
+    }
+  }
+
+  private async call<T>(method: string, query = '', body?: unknown): Promise<T> {
+    if (!this.available) throw new LibraryError(503, 'This page has no chorus library.');
+    const headers: Record<string, string> = { apikey: this.key };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    // Headers carry Latin-1 only, and a code may be in any language.
+    if (this.code) headers['x-library-code'] = encodeURIComponent(this.code);
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), this.ms);
+    try {
+      const response = await this.request(`${this.where}/functions/v1/library${query}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: stop.signal,
+      });
+      if (response.status === 204) return undefined as T;
+      let answer: { error?: unknown; need?: unknown } | null = null;
+      try {
+        answer = await response.json();
+      } catch {
+        /* not JSON: a gateway's own page */
+      }
+      if (!response.ok) {
+        const message = typeof answer?.error === 'string' ? answer.error : `Something went wrong in the chorus library (${response.status}).`;
+        throw new LibraryError(response.status, message, answer?.need === 'code');
+      }
+      return answer as T;
+    } catch (e) {
+      if (e instanceof LibraryError) throw e;
+      throw new LibraryError(0, UNREACHABLE);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Every score, most recently changed first. */
+  async list(): Promise<Entry[]> {
+    return (await this.call<{ scores: Entry[] }>('GET')).scores;
+  }
+
+  async open(id: string): Promise<{ entry: Entry; xml: string }> {
+    const { entry, data } = await this.call<{ entry: Entry; data: string }>('GET', `?id=${encodeURIComponent(id)}`);
+    return { entry, xml: await unpack(data) };
+  }
+
+  /** Keep a score. The same score read before comes back as it is kept, with `added` false. */
+  async add(xml: string, filename: string, source: Kind, title: string): Promise<{ entry: Entry; added: boolean }> {
+    return this.call('POST', '', { filename, source, title, data: await pack(xml) });
+  }
+
+  async rename(id: string, title: string): Promise<Entry> {
+    return (await this.call<{ entry: Entry }>('PATCH', `?id=${encodeURIComponent(id)}`, { title })).entry;
+  }
+
+  /** Keep corrections: the corrected score takes the place of the one kept. */
+  async correct(id: string, xml: string): Promise<Entry> {
+    return (await this.call<{ entry: Entry }>('PATCH', `?id=${encodeURIComponent(id)}`, { data: await pack(xml) })).entry;
+  }
+
+  remove(id: string): Promise<void> {
+    return this.call('DELETE', `?id=${encodeURIComponent(id)}`);
+  }
+
+  /** A shared link's score, opened without a computer. */
+  async shared(link: string): Promise<SharedScore> {
+    const r = await this.call<Omit<SharedScore, 'xml'> & { data: string }>('GET', `?shared=${encodeURIComponent(link)}`);
+    return { title: r.title, filename: r.filename, source: r.source, xml: await unpack(r.data) };
+  }
+
+  // --- Which library score a job holds, for this tab's life, as the job lasts ----------------
+
+  /** Its id; '' for a job whose corrections the library doesn't take; null when not known. */
+  heldBy(jobId: string): string | null {
+    try {
+      return this.jobs?.getItem(HELD(jobId)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  hold(jobId: string, entryId: string) {
+    try {
+      this.jobs?.setItem(HELD(jobId), entryId);
+    } catch {
+      /* storage full or off: the job is kept again on a reload, and found by its digest */
+    }
+  }
+
+  /** Keep a score just read, once per job. A score opened from the library or a shared link is
+   * held already, or isn't one to keep. Never throws. */
+  async keep(jobId: string, source: string, filename: string, title: string, xml: string): Promise<Keeping> {
+    if (!this.available || !KINDS.includes(source) || this.heldBy(jobId) !== null) return { kept: 'no' };
+    try {
+      const { entry, added } = await this.add(xml, filename, source as Kind, title);
+      if (!added && entry.corrected) {
+        this.hold(jobId, '');
+        return { kept: 'corrected', entry };
+      }
+      this.hold(jobId, entry.id);
+      return { kept: 'yes', entry };
+    } catch (e) {
+      // Without the chorus code, the library isn't this visitor's: nothing to say.
+      if (e instanceof LibraryError && e.needsCode) return { kept: 'no' };
+      return { kept: 'failed', message: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** Corrections just saved: kept in the library too, if the job holds a score there. The
+   * message, if they couldn't be; null otherwise. Never throws. */
+  async saved(jobId: string, xml: string): Promise<string | null> {
+    const id = this.heldBy(jobId);
+    if (!this.available || !id) return null;
+    try {
+      await this.correct(id, xml);
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  }
+}
+
+/** The library this page was built with, if any (lib/supabase.ts). */
+export const library = new Library(configured ? project : '', configured ? publishableKey : '');
+
+/** A score from the library as a file to open: MusicXML, named for its title. */
+export function fileFor(title: string, xml: string): File {
+  const name = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-').trim().slice(0, 150) || 'score';
+  return new File([xml], `${name}.musicxml`, { type: 'application/vnd.recordare.musicxml+xml' });
+}
+
+// --- Scores travel gzipped, in base64 -----------------------------------------------------------
+
+export async function pack(text: string): Promise<string> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+export async function unpack(data: string): Promise<string> {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream).text();
+}

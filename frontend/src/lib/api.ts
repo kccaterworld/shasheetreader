@@ -1,4 +1,5 @@
 import { ApiError } from './errors';
+import { fileFor, library } from './library';
 import * as local from './local';
 import { at, offline } from './server';
 import type { Channel, JobStatus, Order, Player, ReportResult, ShareMade } from './types';
@@ -89,6 +90,24 @@ export function report(id: string, note: string, measure: number | null, voice: 
 export const share = (id: string) => call<ShareMade>(at(`/api/jobs/${id}/share`), { method: 'POST' });
 /** Open a shared score: a job of its own, read again in seconds. */
 export const openShared = (link: string) => call<JobStatus>(at(`/api/shared/${link}`), { method: 'POST' });
+/** A shared link while no computer is on: its score comes from the library function and opens
+ * here in the browser. Its corrections stay with this job, as a link's do on a server. */
+export async function openSharedHere(link: string): Promise<JobStatus> {
+  const shared = await library.shared(link);
+  const status = await local.open(fileFor(shared.title || shared.filename.replace(/\.[a-z0-9]+$/i, ''), shared.xml));
+  library.hold(status.id, '');
+  return status;
+}
+
+/** A score from the chorus library, read again as a MusicXML file: on the computer in use, or
+ * here in the browser when none is on. Its job holds it, so saved corrections go back to it. */
+export async function openFromLibrary(id: string): Promise<JobStatus> {
+  const { entry, xml } = await library.open(id);
+  const status = await upload(fileFor(entry.title, xml), () => {});
+  library.hold(status.id, entry.id);
+  return status;
+}
+
 export const takeDown = (link: string, token: string) =>
   call<void>(at(`/api/shared/${link}`), {
     method: 'DELETE',

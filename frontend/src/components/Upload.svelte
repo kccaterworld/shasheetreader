@@ -9,16 +9,19 @@
 
   // `offline`: no computer that reads scores is on. MusicXML and MIDI files then open here in
   // the browser (lib/local.ts); scans wait for a computer, which `onretry` looks for again.
+  // `kept`: the score read from a file goes into the chorus library (lib/library.ts).
   let {
     onstarted,
     message = '',
     offline = false,
     onretry,
+    kept = false,
   }: {
     onstarted: (status: JobStatus) => void;
     message?: string;
     offline?: boolean;
     onretry?: () => Promise<boolean>;
+    kept?: boolean;
   } = $props();
 
   // What the user brings. A file of another kind dropped here is still read, as what it is.
@@ -267,7 +270,13 @@
         </li>
       {/if}
       {#each FACTS[kind] as fact}<li>{fact}</li>{/each}
-      {#if offline && !needsComputer(kind) && !canReport}
+      {#if kept}
+        <li>
+          The score read from your file is kept in the chorus library below, for everyone using this page to open again.
+          {offline && !needsComputer(kind) ? 'The file itself stays in this browser.' : 'The file itself is deleted when you leave.'}
+          If reading goes wrong, it may be sent to the developer in an error report — you'll be told when that happens.
+        </li>
+      {:else if offline && !needsComputer(kind) && !canReport}
         <li>Your file stays in this browser: nothing is uploaded, and no error report is sent.</li>
       {:else if offline && !needsComputer(kind)}
         <li>

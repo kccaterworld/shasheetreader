@@ -2,9 +2,11 @@
   import Brand from './components/Brand.svelte';
   import ThemePicker from './components/ThemePicker.svelte';
   import JobView from './components/JobView.svelte';
+  import Library from './components/Library.svelte';
   import Offline from './components/Offline.svelte';
   import Upload from './components/Upload.svelte';
-  import { ApiError, openShared } from './lib/api';
+  import { ApiError, openShared, openSharedHere } from './lib/api';
+  import { library, LibraryError } from './lib/library';
   import { connect, servers } from './lib/server';
   import type { JobStatus } from './lib/types';
 
@@ -16,6 +18,11 @@
   let link = $state<string | null>(readLink());
   let initial = $state<JobStatus | null>(null);
   let message = $state('');
+  // Whether scores read now go into the chorus library (components/Library.svelte).
+  let kept = $state(library.available);
+  // A shared link with no computer on opens here in the browser, through the library function,
+  // if the page has one; when that fails for a reason other than the link being gone, it waits.
+  let here = $state<'trying' | 'failed' | null>(null);
 
   // Built for GitHub Pages, the page first finds the computer that is on (lib/server.ts). With
   // none on, MusicXML and MIDI files open in the browser (lib/local.ts), and the page keeps
@@ -59,6 +66,28 @@
     );
   });
 
+  $effect(() => {
+    if (!link || reach !== 'offline' || !library.available) return;
+    const opening = link;
+    here = 'trying';
+    openSharedHere(opening).then(
+      (status) => {
+        if (link !== opening) return;
+        here = null;
+        initial = status;
+        location.replace(`${location.pathname}${location.search}#/score/${status.id}`);
+      },
+      (e) => {
+        if (link !== opening) return;
+        if (e instanceof LibraryError && e.status === 404) {
+          here = null;
+          link = null;
+          leave(e.message);
+        } else here = 'failed';
+      },
+    );
+  });
+
   function started(status: JobStatus) {
     initial = status;
     message = '';
@@ -98,7 +127,7 @@
   <div class="loading" style="min-height:100vh">
     <span class="bar indeterminate" style="width:220px"><i></i></span>Finding the score reader…
   </div>
-{:else if link && !jobId && reach === 'offline'}
+{:else if link && !jobId && reach === 'offline' && (!library.available || here === 'failed')}
   <div class="page">
     <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap"><Offline retry={find} /></div>
@@ -118,7 +147,12 @@
 {:else}
   <div class="page">
     <header class="topbar"><Brand /><ThemePicker /></header>
-    <div class="stage-wrap"><Upload onstarted={started} {message} offline={reach === 'offline'} onretry={find} /></div>
+    <div class="stage-wrap">
+      <div class="stack">
+        <Upload onstarted={started} {message} offline={reach === 'offline'} onretry={find} {kept} />
+        <Library onstarted={started} bind:kept />
+      </div>
+    </div>
     {@render credits()}
   </div>
 {/if}

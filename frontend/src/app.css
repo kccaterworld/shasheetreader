@@ -154,6 +154,8 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .page { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
 .page .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; }
 .stage-wrap { display: grid; place-items: center; padding: 48px 20px; }
+/* The home page: the upload panel, then the chorus library. */
+.stack { display: grid; gap: 24px; width: min(760px, 100%); justify-items: center; }
 .panel { width: min(760px, 100%); background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--radius, 12px); overflow: hidden; box-shadow: var(--panel-shadow, none); }
 .panel > .panel-head { margin: 0; padding: 14px 28px; border-bottom: 1px solid var(--line); }

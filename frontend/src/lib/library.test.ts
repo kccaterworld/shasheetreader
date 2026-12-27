@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { type Entry, fileFor, Library, LibraryError, library, pack, type Store, unpack } from './library.ts';
+
+const SCORE = '<?xml version="1.0"?><score-partwise><work><work-title>Chœur — “Ave”</work-title></work></score-partwise>';
+const ENTRY: Entry = {
+  id: 'abcdefghijklmnop',
+  title: 'Ave',
+  filename: 'Ave.pdf',
+  source: 'pdf',
+  corrected: false,
+  added_at: '2026-12-27T12:00:00.000Z',
+  updated_at: '2026-12-27T12:00:00.000Z',
+};
+
+function memory(): Store & { items: Map<string, string> } {
+  const items = new Map<string, string>();
+  return {
+    items,
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => void items.set(key, value),
+    removeItem: (key) => void items.delete(key),
+  };
+}
+
+interface Seen {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown> | null;
+}
+
+/** A library whose function answers in turn from `answers`: [status, body], or an Error to throw. */
+function shelf(...answers: ([number, unknown] | Error)[]) {
+  const seen: Seen[] = [];
+  const request = (async (url: string, init: RequestInit) => {
+    seen.push({
+      url,
+      method: init.method ?? 'GET',
+      headers: init.headers as Record<string, string>,
+      body: init.body ? JSON.parse(String(init.body)) : null,
+    });
+    const next = answers.shift();
+    if (!next) throw new Error('no more answers');
+    if (next instanceof Error) throw next;
+    const [status, body] = next;
+    return new Response(status === 204 ? null : typeof body === 'string' ? body : JSON.stringify(body), { status });
+  }) as typeof fetch;
+  const codes = memory();
+  const jobs = memory();
+  return { seen, codes, jobs, library: new Library('https://ref.supabase.co', 'sb_publishable_x', request, codes, jobs) };
+}
+
+test('a page built without a Supabase project has no library', async () => {
+  assert.equal(library.available, false);
+  assert.deepEqual(await library.keep('job', 'pdf', 'a.pdf', 'A', SCORE), { kept: 'no' });
+  assert.equal(await library.saved('job', SCORE), null);
+  await assert.rejects(library.list(), (e: LibraryError) => e.status === 503);
+});
+
+test('scores travel gzipped in base64, and come back as they went', async () => {
+  const data = await pack(SCORE);
+  assert.match(data, /^H4sI/); // gzip's magic, in base64
+  assert.equal(await unpack(data), SCORE);
+  const big = SCORE.repeat(20_000); // more than one chunk of characters
+  assert.equal(await unpack(await pack(big)), big);
+});
+
+test('the function is asked with the publishable key, and the chorus code once typed', async () => {
+  const t = shelf([200, { scores: [ENTRY] }], [200, { scores: [] }]);
+  assert.deepEqual(await t.library.list(), [ENTRY]);
+  assert.equal(t.seen[0].url, 'https://ref.supabase.co/functions/v1/library');
+  assert.equal(t.seen[0].method, 'GET');
+  assert.deepEqual(t.seen[0].headers, { apikey: 'sb_publishable_x' });
+
+  t.library.code = '  Chœur fort ';
+  assert.equal(t.codes.items.get('shasheetreader:library-code'), 'Chœur fort');
+  await t.library.list();
+  assert.equal(t.seen[1].headers['x-library-code'], encodeURIComponent('Chœur fort'));
+  t.library.code = ' ';
+  assert.equal(t.library.code, '');
+});
+
+test('opening, adding, renaming, correcting and removing', async () => {
+  const t = shelf(
+    [200, { entry: ENTRY, data: await pack(SCORE) }],
+    [201, { entry: ENTRY, added: true }],
+    [200, { entry: { ...ENTRY, title: 'Ave Maria' } }],
+    [200, { entry: { ...ENTRY, corrected: true } }],
+    [204, null],
+  );
+  assert.deepEqual(await t.library.open('abcdefghijklmnop'), { entry: ENTRY, xml: SCORE });
+  assert.equal(t.seen[0].url, 'https://ref.supabase.co/functions/v1/library?id=abcdefghijklmnop');
+
+  await t.library.add(SCORE, 'Ave.pdf', 'pdf', 'Ave');
+  assert.equal(t.seen[1].method, 'POST');
+  assert.equal(t.seen[1].headers['Content-Type'], 'application/json');
+  const { data, ...rest } = t.seen[1].body!;
+  assert.deepEqual(rest, { filename: 'Ave.pdf', source: 'pdf', title: 'Ave' });
+  assert.equal(await unpack(String(data)), SCORE);
+
+  assert.equal((await t.library.rename(ENTRY.id, 'Ave Maria')).title, 'Ave Maria');
+  assert.deepEqual([t.seen[2].method, t.seen[2].body], ['PATCH', { title: 'Ave Maria' }]);
+  assert.equal((await t.library.correct(ENTRY.id, SCORE)).corrected, true);
+  assert.equal(await unpack(String(t.seen[3].body!.data)), SCORE);
+  assert.equal(await t.library.remove(ENTRY.id), undefined);
+  assert.equal(t.seen[4].method, 'DELETE');
+});
+
+test("the function's refusals reach the page as messages to show", async () => {
+  const t = shelf(
+    [403, { error: 'The chorus library needs its code.', need: 'code' }],
+    [404, { error: 'This score is no longer in the library.' }],
+    [502, '<html>Bad gateway</html>'],
+    new TypeError('Failed to fetch'),
+  );
+  await assert.rejects(t.library.list(), (e: LibraryError) => e.status === 403 && e.needsCode && e.message === 'The chorus library needs its code.');
+  await assert.rejects(t.library.open('x'), (e: LibraryError) => e.status === 404 && !e.needsCode && e.message === 'This score is no longer in the library.');
+  await assert.rejects(t.library.list(), (e: LibraryError) => e.status === 502 && /went wrong in the chorus library \(502\)/.test(e.message));
+  await assert.rejects(t.library.list(), (e: LibraryError) => e.status === 0 && /could not be reached/.test(e.message));
+});
+
+test('a score just read is kept once, and the job holds it for its corrections', async () => {
+  const t = shelf([201, { entry: ENTRY, added: true }], [200, { entry: { ...ENTRY, corrected: true } }]);
+  assert.deepEqual(await t.library.keep('job-1', 'pdf', 'Ave.pdf', 'Ave', SCORE), { kept: 'yes', entry: ENTRY });
+  assert.equal(t.library.heldBy('job-1'), ENTRY.id);
+  assert.deepEqual(await t.library.keep('job-1', 'pdf', 'Ave.pdf', 'Ave', SCORE), { kept: 'no' }); // after a reload
+  assert.equal(t.seen.length, 1);
+
+  assert.equal(await t.library.saved('job-1', SCORE), null);
+  assert.deepEqual([t.seen[1].method, t.seen[1].url.endsWith(`?id=${ENTRY.id}`)], ['PATCH', true]);
+});
+
+test('scores opened from a link, from the library, or held already are not kept again', async () => {
+  const t = shelf();
+  assert.deepEqual(await t.library.keep('job-2', 'shared', 'Ave.pdf', 'Ave', SCORE), { kept: 'no' });
+  t.library.hold('job-3', ENTRY.id); // opened from the library
+  assert.deepEqual(await t.library.keep('job-3', 'musicxml', 'Ave.musicxml', 'Ave', SCORE), { kept: 'no' });
+  t.library.hold('job-4', ''); // opened from a shared link with no computer on
+  assert.deepEqual(await t.library.keep('job-4', 'musicxml', 'Ave.musicxml', 'Ave', SCORE), { kept: 'no' });
+  assert.equal(await t.library.saved('job-4', SCORE), null);
+  assert.equal(t.seen.length, 0);
+});
+
+test('a reading of a score corrected since in the library is not kept, so it undoes nothing', async () => {
+  const corrected = { ...ENTRY, corrected: true };
+  const t = shelf([200, { entry: corrected, added: false }]);
+  assert.deepEqual(await t.library.keep('job-5', 'pdf', 'Ave.pdf', 'Ave', SCORE), { kept: 'corrected', entry: corrected });
+  assert.equal(t.library.heldBy('job-5'), '');
+  assert.equal(await t.library.saved('job-5', SCORE), null); // its corrections stay out
+  assert.equal(t.seen.length, 1);
+});
+
+test('keeping fails quietly without the code, and says why otherwise, to try again later', async () => {
+  const t = shelf(
+    [403, { error: "That isn't the chorus code.", need: 'code' }],
+    [409, { error: 'The chorus library is full. Remove scores nobody needs, then try again.' }],
+  );
+  assert.deepEqual(await t.library.keep('job-6', 'pdf', 'Ave.pdf', 'Ave', SCORE), { kept: 'no' });
+  assert.deepEqual(await t.library.keep('job-6', 'pdf', 'Ave.pdf', 'Ave', SCORE), {
+    kept: 'failed',
+    message: 'The chorus library is full. Remove scores nobody needs, then try again.',
+  });
+  assert.equal(t.library.heldBy('job-6'), null);
+  const failing = shelf(new TypeError('offline'));
+  failing.library.hold('job-7', ENTRY.id);
+  assert.match((await failing.library.saved('job-7', SCORE))!, /could not be reached/);
+});
+
+test('a library score opens as a MusicXML file named for its title', async () => {
+  const file = fileFor('SATB / Divisi: "Ave"', SCORE);
+  assert.equal(file.name, 'SATB - Divisi- -Ave-.musicxml');
+  assert.equal(file.type, 'application/vnd.recordare.musicxml+xml');
+  assert.equal(await file.text(), SCORE);
+  assert.equal(fileFor('  ', SCORE).name, 'score.musicxml');
+});

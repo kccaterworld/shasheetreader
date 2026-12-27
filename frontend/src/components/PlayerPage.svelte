@@ -16,6 +16,7 @@
   import ThemePicker from './ThemePicker.svelte';
   import ReportDialog from './ReportDialog.svelte';
   import { canReport } from '../lib/reports';
+  import { type Entry, library } from '../lib/library';
   import ShareDialog from './ShareDialog.svelte';
   import Practice from './Practice.svelte';
   import ScorePanel from './ScorePanel.svelte';
@@ -52,6 +53,11 @@
   let count = $state(0);
   let reportOpen = $state(false);
   let shareOpen = $state(false);
+  // The chorus library (lib/library.ts): a score just read goes in, and saved corrections follow
+  // it. When the library has this score corrected already, this reading isn't kept: it offers
+  // the corrected one instead.
+  let correctedCopy = $state.raw<Entry | null>(null);
+  let libraryNote = $state('');
   let focus = $state<{ measure: number; n: number } | null>(null);
   let goto = $state<{ measure: number; n: number } | null>(null);
   let loop = $state<Loop>({ first: 0, last: 0, on: false });
@@ -88,6 +94,12 @@
         xml = text;
         loop = { first: 0, last: Math.max(0, p.measures.length - 1), on: false };
         saved = p;
+        const title = p.title || status.filename.replace(/\.[a-z0-9]+$/i, '');
+        void library.keep(jobId, status.source, status.filename, title, text).then((r) => {
+          if (!alive) return;
+          if (r.kept === 'corrected') correctedCopy = r.entry;
+          else if (r.kept === 'failed') libraryNote = `This score couldn't be kept in the chorus library: ${r.message}`;
+        });
       } catch (e) {
         error = e instanceof api.ApiError ? e.message : 'The player could not be loaded.';
       }
@@ -193,6 +205,9 @@
     unsaved = 0;
     link = null; // a new link carries the corrected score
     saves++;
+    void library.saved(jobId, text).then((m) => {
+      libraryNote = m ? `Your corrections are saved here, but not in the chorus library: ${m}` : '';
+    });
     marks = new Map(); // they were for the notes as they were
     const last = Math.max(0, p.measures.length - 1);
     loop = { ...loop, first: Math.min(loop.first, last), last: Math.min(loop.last, last) };
@@ -213,6 +228,17 @@
   function leave() {
     if (unsaved && !confirm('Leave this score without saving your corrections?')) return;
     onleave();
+  }
+
+  async function openCorrected() {
+    if (!correctedCopy || (unsaved && !confirm('Leave this score without saving your corrections?'))) return;
+    try {
+      const opened = await api.openFromLibrary(correctedCopy.id);
+      void api.deleteJob(jobId).catch(() => {});
+      location.hash = `#/score/${opened.id}`;
+    } catch (e) {
+      libraryNote = e instanceof Error ? e.message : String(e);
+    }
   }
 
   const voiceColour = (i: number) => `var(--v${(i % 8) + 1})`;
@@ -350,6 +376,15 @@
           {#if warnCount}<span class="badge">{warnCount}</span>{/if}
         </div>
         {#if status.report?.notice}<p class="notice notice-banner" role="note">{status.report.notice}</p>{/if}
+        {#if correctedCopy}
+          <p class="notice notice-banner" role="note">
+            The chorus library has this score with corrections, saved
+            {new Date(correctedCopy.updated_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, so
+            this reading isn't kept there.
+            <button class="link" onclick={openCorrected}>Open the corrected one</button>
+          </p>
+        {/if}
+        {#if libraryNote}<p class="notice notice-banner" role="note">{libraryNote}</p>{/if}
         {#if here}
           <p class="notice notice-banner" role="note">
             Opened here in your browser, as the score reader is off. {canReport ? 'Sharing works' : 'Sharing and problem reports work'}
