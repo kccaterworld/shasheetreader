@@ -32,10 +32,11 @@ const env = (changes: Record<string, string | undefined> = {}): Env => {
 type Row = Record<string, unknown>;
 
 /** The parts of Supabase's PostgREST and Storage APIs the function uses, in memory. */
-function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?: boolean } = {}) {
+function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?: boolean; brevoDown?: boolean } = {}) {
   const tables: Record<string, Row[]> = { library_scores: [], shared_scores: [], library_tag_requests: [] };
   const objects = new Map<string, Uint8Array>();
   const pings: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
+  const emails: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
   let serial = 0;
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const send = (async (input: string, init: RequestInit = {}) => {
@@ -45,6 +46,11 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
     if (url.host === 'discord.example') {
       pings.push({ headers, body: JSON.parse(String(init.body)) });
       return new Response(null, { status: options.discordDown ? 500 : 204 });
+    }
+    if (url.host === 'brevo.example') {
+      if (options.brevoDown) throw new TypeError('connection refused');
+      emails.push({ headers, body: JSON.parse(String(init.body)) });
+      return json({ messageId: '<1@brevo>' }, 201);
     }
     if (headers.apikey !== 'sb_secret_x') return json({ message: 'Invalid API key' }, 401);
     if (options.down) return json({ message: 'unavailable' }, 503);
@@ -111,7 +117,7 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
     }
     return json({ message: `no ${method} ${url.pathname}` }, 404);
   }) as typeof fetch;
-  return { tables, objects, pings, send, library: () => tables.library_scores, requests: () => tables.library_tag_requests };
+  return { tables, objects, pings, emails, send, library: () => tables.library_scores, requests: () => tables.library_tag_requests };
 }
 
 const FUNCTION = 'https://ref.supabase.co/functions/v1/library';
@@ -409,4 +415,49 @@ Deno.test('the owner sees requests, and approves or dismisses them', async () =>
   assertEquals((await call(db, request('POST', '?approve=1;drop', undefined, asOwner), OWNER)).status, 404);
   assertEquals(db.requests().length, 0);
   assertEquals(db.library()[0].tags, ['Hadestown']);
+});
+
+// --- Telling the owner of new scores ------------------------------------------------------------
+
+const TELL = { ...OWNER, BREVO_URL: 'https://brevo.example/v3/smtp/email', BREVO_API_KEY: 'xkeysib-x', REPORT_EMAIL_TO: 'owner@example.com', REPORT_EMAIL_FROM: 'reports@example.com' };
+
+Deno.test('a new score is announced on Discord and by email, once', async () => {
+  const db = supabase();
+  const { status, body } = await added(db, SCORE, { title: 'My `Way`', filename: 'my way.pdf' }, TELL);
+  assertEquals(status, 201);
+  assertEquals(db.pings.length, 1);
+  const ping = db.pings[0];
+  assertEquals(ping.body.allowed_mentions, { parse: [], users: ['123456789012345678'] });
+  assertEquals(ping.headers['User-Agent'], 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)');
+  assertEquals(ping.body.content, "<@123456789012345678> **New score** in the chorus library: “My 'Way'”, read from a PDF, “my way.pdf”");
+
+  assertEquals(db.emails.length, 1);
+  const email = db.emails[0];
+  assertEquals(email.headers['api-key'], 'xkeysib-x');
+  assertEquals(email.body.to, [{ email: 'owner@example.com' }]);
+  assertEquals(email.body.subject, '[shasheetreader library] New score: My `Way`');
+  assertMatch(String(email.body.textContent), /Title: My `Way`\nFile: my way.pdf \(a PDF\)\nAdded: 2026-12-27T12:00:00.000Z/);
+
+  // The same score again is found, not added, and not announced.
+  assertEquals((await added(db, SCORE, {}, TELL)).body.added, false);
+  assertEquals([db.pings.length, db.emails.length], [1, 1]);
+  assertEquals(body.entry.title, 'My `Way`');
+});
+
+Deno.test('a score the owner adds is not announced; LIBRARY_EMAIL_TO picks the address', async () => {
+  const db = supabase();
+  const response = await call(db, request('POST', '', { filename: 'a.pdf', source: 'pdf', data: await packed(SCORE) }, asOwner), TELL);
+  assertEquals(response.status, 201);
+  assertEquals([db.pings.length, db.emails.length], [0, 0]);
+
+  await added(db, OTHER, {}, { ...TELL, LIBRARY_EMAIL_TO: 'library@example.com' });
+  assertEquals(db.emails[0].body.to, [{ email: 'library@example.com' }]);
+});
+
+Deno.test('a score is kept when Discord and email fail or are not set up', async () => {
+  const db = supabase({ discordDown: true, brevoDown: true });
+  assertEquals((await added(db, SCORE, {}, TELL)).status, 201);
+  const quiet = supabase();
+  assertEquals((await added(quiet, SCORE, {}, { BREVO_API_KEY: 'xkeysib-x' })).status, 201); // no address, no webhook
+  assertEquals([quiet.pings.length, quiet.emails.length, db.library().length, quiet.library().length], [0, 0, 1, 1]);
 });

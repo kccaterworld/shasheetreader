@@ -272,7 +272,7 @@
       {#each FACTS[kind] as fact}<li>{fact}</li>{/each}
       {#if kept}
         <li>
-          The score read from your file is kept in the chorus library below, for everyone using this page to open again.
+          The score read from your file is kept in the chorus library below, for everyone using this page to open again. The library's owner is told its title and file name.
           {offline && !needsComputer(kind) ? 'The file itself stays in this browser.' : 'The file itself is deleted when you leave.'}
           If reading goes wrong, it may be sent to the developer in an error report — you'll be told when that happens.
         </li>

@@ -299,7 +299,7 @@ to a Supabase Edge Function (`deploy/library/index.ts`), which alone reaches the
 table and bucket (`deploy/library.sql`). An optional `LIBRARY_CODE` secret limits the library to
 people who know the code. Scores carry tags to sort them by: only the owner, with the
 `LIBRARY_ADMIN_CODE` secret, sets them, and anyone else can ask for one, which pings the owner on
-Discord. The same function opens shared links while no computer is on. Setup:
+Discord. Each new score pings Discord and emails the owner too. The same function opens shared links while no computer is on. Setup:
 [deploy/self-hosting.md](deploy/self-hosting.md#the-chorus-library-once).
 
 ### Diagnostics CLI

@@ -34,6 +34,7 @@ const COLUMNS = 'id,title,filename,source,corrected,tags,added_at,updated_at';
 const REQUEST_COLUMNS = 'id,score_id,tag,note,requested_at';
 const MAX_TAGS = 20; // on one score
 const USER_AGENT = 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)'; // Discord wants one
+const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
 const MAX_BODY = 9_000_000; // a score in base64, and its names
 const MAX_SCORE = 6 * 1024 * 1024; // compressed; a long choral score is well under 1 MB
 const MAX_XML = 64 * 1024 * 1024; // what a score may unpack to
@@ -335,27 +336,73 @@ async function requestTag(project: Project, id: string, sent: Record<string, unk
   return { status: 201, body: { requested: true, already: false } };
 }
 
-/** Tell the owner on Discord. A ping that fails is logged: the request waits in the library anyway. */
-async function ping(env: Env, entry: Entry, wanted: string, note: string, send: typeof fetch) {
+/** Keeps the user's words inside the quotes a message puts them in. */
+const plain = (s: string) => s.replaceAll('`', "'");
+
+/**
+ * Tell the owner on Discord, mentioning DISCORD_USER_ID, and by email when `mail` is given and
+ * Brevo is set up. A message that fails is logged: what it tells of is kept in the library anyway.
+ */
+async function tell(env: Env, send: typeof fetch, content: string, mail?: { subject: string; text: string }) {
+  const tries: Promise<void>[] = [];
   const hook = env.get('DISCORD_WEBHOOK_URL');
-  if (!hook) return;
-  const user = /^\d{5,25}$/.test(env.get('DISCORD_USER_ID') ?? '') ? env.get('DISCORD_USER_ID')! : '';
-  const plain = (s: string) => s.replaceAll('`', "'"); // the user's words stay inside the quotes
+  if (hook) {
+    const user = /^\d{5,25}$/.test(env.get('DISCORD_USER_ID') ?? '') ? env.get('DISCORD_USER_ID')! : '';
+    tries.push(post('discord', send, hook, {}, { content: `${user ? `<@${user}> ` : ''}${content}`, allowed_mentions: { parse: [], users: user ? [user] : [] } }));
+  }
+  const key = env.get('BREVO_API_KEY');
+  const to = env.get('LIBRARY_EMAIL_TO') || env.get('REPORT_EMAIL_TO');
+  if (mail && key && to) {
+    tries.push(post('brevo', send, env.get('BREVO_URL') ?? BREVO_URL, { 'api-key': key, Accept: 'application/json' }, {
+      sender: { email: env.get('REPORT_EMAIL_FROM') || 'reports@shasheetreader.invalid', name: env.get('REPORT_EMAIL_FROM_NAME') || 'shasheetreader' },
+      to: [{ email: to }],
+      subject: mail.subject,
+      textContent: mail.text,
+    }));
+  }
+  await Promise.all(tries);
+}
+
+async function post(name: string, send: typeof fetch, url: string, headers: Record<string, string>, body: unknown) {
+  try {
+    const response = await send(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT, ...headers },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) console.error(`${name} ${response.status}: ${(await response.text()).slice(0, 200)}`);
+  } catch (e) {
+    console.error(`${name}: ${e}`);
+  }
+}
+
+/** A tag asked for: Discord only, since the owner deals with it in the library. */
+function ping(env: Env, entry: Entry, wanted: string, note: string, send: typeof fetch) {
   const content = [
-    `${user ? `<@${user}> ` : ''}**Tag asked for** in the chorus library: \`${plain(wanted)}\` on “${plain(entry.title)}”`,
+    `**Tag asked for** in the chorus library: \`${plain(wanted)}\` on “${plain(entry.title)}”`,
     note ? `> ${plain(note)}` : '',
     'Approve or dismiss it in the library, with the owner’s code.',
   ].filter(Boolean).join('\n');
-  try {
-    const response = await send(hook, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
-      body: JSON.stringify({ content, allowed_mentions: { parse: [], users: user ? [user] : [] } }),
-    });
-    if (!response.ok) console.error(`discord ${response.status}: ${(await response.text()).slice(0, 200)}`);
-  } catch (e) {
-    console.error(`discord: ${e}`);
-  }
+  return tell(env, send, content);
+}
+
+const KINDS: Record<Entry['source'], string> = { pdf: 'a PDF', video: 'a score video', musicxml: 'a MusicXML file', midi: 'a MIDI file' };
+
+/** A new score, by Discord and email. Not when the owner added it: they know. */
+function announce(env: Env, entry: Entry, send: typeof fetch) {
+  const from = `read from ${KINDS[entry.source]}, “${plain(entry.filename)}”`;
+  return tell(env, send, `**New score** in the chorus library: “${plain(entry.title)}”, ${from}`, {
+    subject: `[shasheetreader library] New score: ${entry.title.replace(/\s+/g, ' ').slice(0, 120)}`,
+    text: [
+      `A score was added to the chorus library.`,
+      '',
+      `Title: ${entry.title}`,
+      `File: ${entry.filename} (${KINDS[entry.source]})`,
+      `Added: ${entry.added_at}`,
+      '',
+      'It is listed in the chorus library on the page, where you can tag, rename or remove it.',
+    ].join('\n'),
+  });
 }
 
 async function approve(project: Project, requestId: string | null, now: Date) {
@@ -410,7 +457,7 @@ async function open(project: Project, id: string) {
 }
 
 /** Keep a score just read. The same score read again is found by its digest, and kept once. */
-async function add(project: Project, sent: Record<string, unknown>, env: Env, now: Date) {
+async function add(project: Project, sent: Record<string, unknown>, env: Env, now: Date, owner: boolean, send: typeof fetch) {
   const name = filename(sent.filename);
   const from = source(sent.source);
   const title = sent.title === undefined || sent.title === '' ? stem(name) : text(sent.title, 'title', 300);
@@ -430,13 +477,15 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
   await project.put(BUCKET, stored(id), gz, false);
   const at = now.toISOString();
   const row = { id, title, filename: name, source: from, digest: sum, bytes: gz.byteLength, corrected: false, tags: [], added_at: at, updated_at: at };
+  let entry: Entry;
   try {
-    const [entry] = await project.rows<Entry>('POST', `/rest/v1/${TABLE}?select=${COLUMNS}`, row);
-    return { status: 201, body: { entry, added: true } };
+    [entry] = await project.rows<Entry>('POST', `/rest/v1/${TABLE}?select=${COLUMNS}`, row);
   } catch (e) {
     await project.remove(BUCKET, stored(id)).catch(() => {}); // a score without its row is lost
     throw e;
   }
+  if (!owner) await announce(env, entry, send);
+  return { status: 201, body: { entry, added: true } };
 }
 
 /** Rename a score, or keep its corrections: the corrected score takes the place of the old. Its
@@ -498,7 +547,8 @@ async function openShared(project: Project, id: string | null, env: Env, now: Da
  * GET                    the library: { scores: [Entry], owner, requests? }, most recently
  *                        changed first; the owner also gets the tag requests waiting
  * GET ?id=<id>           one score: { entry, data }, data the MusicXML gzipped in base64
- * POST                   keep a score just read: { filename, source, title?, data } -> { entry, added }
+ * POST                   keep a score just read: { filename, source, title?, data } -> { entry, added };
+ *                        a new one is announced to the owner, unless they added it
  * POST ?request=<id>     ask for a tag on a score: { tag, note? } -> { requested, already }
  * PATCH ?id=<id>         { title } renames, { data } keeps corrections, { tags } (owner) -> { entry }
  * POST ?approve=<n>      (owner) add a requested tag -> { entry }
@@ -530,7 +580,7 @@ export async function handle(req: Request, env: Env, send: typeof fetch = fetch,
           ownerOnly(owner);
           return answer(200, await approve(project, query.get('approve'), now()));
         }
-        const added = await add(project, await body(req), env, now());
+        const added = await add(project, await body(req), env, now(), owner, send);
         return answer(added.status, added.body);
       }
       case 'PATCH':

@@ -295,8 +295,10 @@ Supabase dashboard:
    code, anyone who finds the page can open, rename and remove the library's scores.
 5. Add the secret `LIBRARY_ADMIN_CODE`, a code only you know. It's what lets you set, change and
    remove tags; everyone else can only ask for them. Make it long: anyone can try codes.
-6. Optional: for a Discord ping when someone asks for a tag, the function uses the
-   `DISCORD_WEBHOOK_URL` secret already set for `send-report`. To be mentioned in it, add
+6. Optional: to hear of new scores and tag requests, the function uses the secrets already set
+   for `send-report`. With `DISCORD_WEBHOOK_URL`, it pings Discord for each new score and each
+   tag asked for. With `BREVO_API_KEY` and `REPORT_EMAIL_TO`, it also emails you each new score
+   (to send those elsewhere, add `LIBRARY_EMAIL_TO`). To be mentioned in the Discord pings, add
    `DISCORD_USER_ID`, your Discord user ID (Discord > Settings > Advanced > Developer Mode on,
    then right-click your name > Copy User ID).
 7. If `.env` sets `SHARE_DAYS`, add it as a secret too, so a link expires at the same time
@@ -331,6 +333,9 @@ How the library behaves:
   pings Discord if that's set up. A failed ping doesn't lose the request. Limits: 30 requests an
   hour in all (the secret `LIBRARY_REQUESTS_PER_HOUR` changes it), and 5 from each visitor.
   Removing a score removes its requests.
+- **New scores** are announced by Discord and email (step 6) with their title and file name,
+  only the first time a score is read; one read again is found, not added. Scores added while
+  signed in as the owner aren't announced. A failed ping or email doesn't lose the score.
 
 ### How it works
 
