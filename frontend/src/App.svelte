@@ -81,6 +81,9 @@
           <td colspan="2">Free and automatic · no accounts · no tracking</td>
         </tr>
         <tr>
+          <td colspan="2">Hosted via <a href="https://github.com/kccaterworld/shasheetreader" target="_blank" rel="noopener">GitHub Pages</a> and <a href="https://tailscale.com" target="_blank" rel="noopener">Tailscale</a></td>
+        </tr>
+        <tr>
           <td class="left_col">Scores are read with <a href="https://github.com/Audiveris/audiveris" rel="noopener">Audiveris</a> and drawn with <a href="https://github.com/rism-digital/verovio" rel="noopener">Verovio</a></td>
           <td class="right_col">For questions, feedback, or bug reports, please <a href="mailto:kemalcater09@gmail.com">email me</a>.</td>
         </tr>
