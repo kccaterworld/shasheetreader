@@ -108,6 +108,16 @@ export async function openFromLibrary(id: string): Promise<JobStatus> {
   return status;
 }
 
+/** The owner's look at corrections waiting for them: opened like a library score, but any
+ * corrections made to it here aren't sent to the library. */
+export async function openPending(change: number): Promise<JobStatus> {
+  const { entry, xml } = await library.pendingScore(change);
+  const status = await upload(fileFor(`${entry.title} (corrections waiting)`, xml), () => {});
+  library.hold(status.id, '');
+  library.look(status.id, entry.title);
+  return status;
+}
+
 export const takeDown = (link: string, token: string) =>
   call<void>(at(`/api/shared/${link}`), {
     method: 'DELETE',

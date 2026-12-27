@@ -43,6 +43,26 @@ alter table public.library_tag_requests enable row level security;
 revoke all on public.library_tag_requests from anon, authenticated;
 grant select, insert, update, delete on public.library_tag_requests to service_role;
 
+-- Changes to scores by anyone but the owner, waiting for the owner to accept or reject them:
+-- corrections (the corrected score kept aside in the bucket, under pending/), a new title, or
+-- removing the score.
+create table if not exists public.library_changes (
+  id bigint generated always as identity primary key,
+  score_id text not null references public.library_scores (id) on delete cascade,
+  kind text not null check (kind in ('correct', 'rename', 'remove')),
+  title text check (title is null or char_length(title) between 1 and 300),  -- for a rename
+  reason text not null default '' check (char_length(reason) <= 300),       -- for a removal
+  bytes integer check (bytes is null or bytes > 0),                          -- for corrections
+  visitor text not null,                                    -- a hash of their address, to limit
+  requested_at timestamptz not null default now()
+);
+create index if not exists library_changes_requested_at on public.library_changes (requested_at);
+create index if not exists library_changes_score_id on public.library_changes (score_id);
+
+alter table public.library_changes enable row level security;
+revoke all on public.library_changes from anon, authenticated;
+grant select, insert, update, delete on public.library_changes to service_role;
+
 -- The scores themselves: one file per score, private.
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('library-scores', 'library-scores', false, 8388608, array['application/gzip'])

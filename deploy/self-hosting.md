@@ -277,7 +277,7 @@ The page can keep every score read on it in a library in the Supabase project. I
 score as read, in MusicXML, never the PDF, video or file that was uploaded. The library is listed
 under the upload box, and anyone using the page can open a score from it again, with or without a
 computer on. It's read again as a MusicXML file, so its tracks are made fresh each time.
-Corrections saved in the editor replace the kept score. The same function also opens shared
+Corrections saved in the editor replace the kept score once you accept them. The same function also opens shared
 links while no computer is on. Until this is set up, the page shows no library.
 
 It needs the two repository variables from the button above (`SUPABASE_URL` and
@@ -292,13 +292,15 @@ Supabase dashboard:
 4. Recommended: in Edge Functions > Secrets, add `LIBRARY_CODE`, a code for the chorus. The
    library then opens only for people who type the code, once on each device; capitals and extra
    spaces don't matter. Pick a few words rather than one, since anyone can try codes. Without a
-   code, anyone who finds the page can open, rename and remove the library's scores.
-5. Add the secret `LIBRARY_ADMIN_CODE`, a code only you know. It's what lets you remove tags
-   and answer requests to remove them; everyone else can only add tags. Make it long: anyone can
-   try codes.
-6. Optional: to hear of new scores and tag requests, the function uses the secrets already set
-   for `send-report`. With `DISCORD_WEBHOOK_URL`, it pings Discord for each new score and each
-   request to remove a tag. With `BREVO_API_KEY` and `REPORT_EMAIL_TO`, it also emails you each new score
+   code, anyone who finds the page can open the library's scores, add to it, and send changes
+   for you to accept.
+5. Add the secret `LIBRARY_ADMIN_CODE`, a code only you know. Signed in with it, you change
+   scores and remove tags straight away, and accept or reject what others send; everyone else's
+   corrections, renames and removals wait for you, and they can only add tags. Make it long:
+   anyone can try codes.
+6. Optional: to hear of new scores and of what waits for you, the function uses the secrets
+   already set for `send-report`. With `DISCORD_WEBHOOK_URL`, it pings Discord for each new
+   score, each change sent and each request to remove a tag. With `BREVO_API_KEY` and `REPORT_EMAIL_TO`, it also emails you each new score
    (to send those elsewhere, add `LIBRARY_EMAIL_TO`). To be mentioned in the Discord pings, add
    `DISCORD_USER_ID`, your Discord user ID (Discord > Settings > Advanced > Developer Mode on,
    then right-click your name > Copy User ID).
@@ -317,13 +319,21 @@ How the library behaves:
 - **One copy of each score.** A score read again is found by its digest (the SHA-256 of the
   MusicXML as first read), even after corrections. If the library has that score corrected, the
   new reading isn't kept, and the player offers to open the corrected one instead.
-- **Corrections:** the last one saved wins. Two people correcting the same score at the same time
-  can overwrite each other.
+- **Changes wait for the owner.** Corrections saved in the editor, a new title, or removing a
+  score (saying why), from anyone not signed in as the owner, are kept aside: everyone keeps
+  getting the score as it was. Each pings Discord with a change number, and waits at the top of
+  the library, under **Waiting for you**, seen only by the owner: **Look** opens corrections in
+  the player, **Accept** makes the change, **Reject** drops it. One person saving corrections to
+  a score again and again is one change, the newest; so is their new title. Limits: 200 changes
+  waiting in all, 30 sent an hour (the secret `LIBRARY_CHANGES_PER_HOUR` changes it), and 10
+  from each visitor.
+- **Corrections:** the last one accepted wins.
 - **Only MusicXML,** gzipped, up to 6 MB compressed and 64 MB unpacked.
 - **Limits:** 2,000 scores in all, and 60 new ones an hour. Add the secrets `LIBRARY_MAX_SCORES`
   and `LIBRARY_ADDS_PER_HOUR` to change them. A score takes tens to hundreds of KB, so 2,000 fit
   in the free plan's 1 GB of storage.
-- **Removing** a score removes it for everyone, straight away, with no undo.
+- **Removing** a score, once the owner does it or accepts it, removes it for everyone, with no
+  undo.
 - **Without the code,** a visitor sees the box asking for it, and scores they read aren't kept.
 - **Tags** sort the library: the page shows each tag once, with a count, and picking one shows
   only its scores. As on AO3, anyone adds tags, under **Tags** on each score, straight away and

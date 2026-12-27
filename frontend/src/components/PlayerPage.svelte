@@ -95,6 +95,10 @@
         loop = { first: 0, last: Math.max(0, p.measures.length - 1), on: false };
         saved = p;
         const title = p.title || status.filename.replace(/\.[a-z0-9]+$/i, '');
+        const looking = library.lookingAt(jobId);
+        if (looking !== null) {
+          libraryNote = `These are corrections to “${looking}” waiting for you, not yet in the chorus library. Accept or reject them there.`;
+        }
         void library.keep(jobId, status.source, status.filename, title, text).then((r) => {
           if (!alive) return;
           if (r.kept === 'corrected') correctedCopy = r.entry;
@@ -205,8 +209,13 @@
     unsaved = 0;
     link = null; // a new link carries the corrected score
     saves++;
-    void library.saved(jobId, text).then((m) => {
-      libraryNote = m ? `Your corrections are saved here, but not in the chorus library: ${m}` : '';
+    void library.saved(jobId, text).then((r) => {
+      libraryNote =
+        r.saved === 'failed'
+          ? `Your corrections are saved here, but not in the chorus library: ${r.message}`
+          : r.saved === 'pending'
+            ? "Your corrections are saved here, and sent to the chorus library's owner. Everyone gets them once the owner accepts them."
+            : '';
     });
     marks = new Map(); // they were for the notes as they were
     const last = Math.max(0, p.measures.length - 1);

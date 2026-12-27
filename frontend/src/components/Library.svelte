@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ApiError, openFromLibrary } from '../lib/api';
-  import { type Entry, KIND_NAMES, library, LibraryError, type TagRequest } from '../lib/library';
+  import { ApiError, openFromLibrary, openPending } from '../lib/api';
+  import { type Change, type Entry, KIND_NAMES, library, LibraryError, type TagRequest } from '../lib/library';
   import type { JobStatus } from '../lib/types';
 
   // The chorus library (lib/library.ts): every score read on this page, to open again. Opening
@@ -9,18 +9,20 @@
   // it is off, so it opens either way. `kept`: whether scores read on this page now go into the
   // library, for the upload panel to say so; not when it is locked to those with the code.
   //
-  // Tags sort it. Anyone may add a tag, as on AO3, and ask for one to be removed, saying why; only
-  // the owner, signed in with their code on their own devices, removes tags, and sees and answers
-  // those requests.
+  // Changes to a score by anyone but the owner, corrections from the editor, a new title, or
+  // removing it (saying why), wait for the owner. Tags sort it. Anyone may add a tag, as on AO3,
+  // and ask for one to be removed, saying why. The owner, signed in with their code on their own
+  // devices, changes scores and removes tags straight away, and sees and answers what waits.
   let { onstarted, kept = $bindable(library.available) }: { onstarted: (status: JobStatus) => void; kept?: boolean } =
     $props();
 
-  type Doing = 'open' | 'rename' | 'remove' | 'tags' | 'removal';
+  type Doing = 'open' | 'rename' | 'remove' | 'tags' | 'removal' | 'change';
   type Sort = 'changed' | 'title' | 'added';
 
   let view = $state<'loading' | 'locked' | 'ready' | 'failed'>('loading');
   let entries = $state<Entry[]>([]);
   let requests = $state<TagRequest[]>([]);
+  let changes = $state<Change[]>([]);
   let owner = $state(false);
   let find = $state('');
   let sort = $state<Sort>('changed');
@@ -30,13 +32,13 @@
   let code = $state('');
   let refusal = $state(''); // a code was typed, and it was the wrong one
   let busy = $state<{ id: string; doing: Doing } | null>(null);
-  let editing = $state<{ id: string; doing: 'rename' | 'tags' } | null>(null);
+  let editing = $state<{ id: string; doing: 'rename' | 'tags' | 'remove' } | null>(null);
   let title = $state('');
   let draft = $state<string[]>([]); // the owner's tags for the score being edited
   let newTag = $state('');
   let unwanted = $state(''); // the tag someone asks to have removed
   let reason = $state('');
-  let asked = $state<Record<string, string>>({}); // score id -> what became of a removal asked for
+  let asked = $state<Record<string, string>>({}); // score id -> what became of something asked of the owner
   let hasCode = $state(library.code !== '');
   let signingIn = $state(false);
   let ownerCode = $state('');
@@ -81,6 +83,7 @@
       const listing = await library.list();
       entries = listing.scores;
       requests = listing.requests;
+      changes = listing.changes;
       owner = listing.owner;
       if (only && !entries.some((e) => e.tags.includes(only!))) only = null;
       view = 'ready';
@@ -136,6 +139,7 @@
     library.ownerCode = '';
     owner = false;
     requests = [];
+    changes = [];
     void load();
   }
 
@@ -158,7 +162,7 @@
 
   const open = (entry: Entry) => act(entry, 'open', async () => onstarted(await openFromLibrary(entry.id)));
 
-  function edit(entry: Entry, what: 'rename' | 'tags') {
+  function edit(entry: Entry, what: 'rename' | 'tags' | 'remove') {
     editing = { id: entry.id, doing: what };
     title = entry.title;
     draft = [...entry.tags];
@@ -173,17 +177,39 @@
     const wanted = title.trim();
     if (!wanted || wanted === entry.title) return void (editing = null);
     void act(entry, 'rename', async () => {
-      replace(await library.rename(entry.id, wanted));
+      const r = await library.rename(entry.id, wanted);
+      if (r.pending) note(entry, `Sent “${wanted}” to the owner, who renames it if it fits.`);
+      else replace(r.entry);
       editing = null;
     });
   }
 
+  const note = (entry: Entry, said: string) => (asked = { ...asked, [entry.id]: said });
+  const drop = (id: string) => {
+    entries = entries.filter((x) => x.id !== id);
+    requests = requests.filter((r) => r.score_id !== id);
+    changes = changes.filter((c) => c.score_id !== id);
+  };
+
+  /** The owner's goes straight away; anyone else's asks the owner, saying why. */
   function remove(entry: Entry) {
+    if (!owner) return edit(entry, 'remove');
     if (!confirm(`Remove “${entry.title}” from the chorus library? It goes for everyone using this page.`)) return;
     void act(entry, 'remove', async () => {
       await library.remove(entry.id);
-      entries = entries.filter((x) => x.id !== entry.id);
-      requests = requests.filter((r) => r.score_id !== entry.id);
+      drop(entry.id);
+    });
+  }
+
+  function askToRemove(e: SubmitEvent, entry: Entry) {
+    e.preventDefault();
+    const why = reason.trim();
+    if (!why) return;
+    void act(entry, 'remove', async () => {
+      const r = await library.remove(entry.id, why);
+      if (r.pending) note(entry, 'Asked the owner to remove this score.');
+      else drop(entry.id);
+      editing = null;
     });
   }
 
@@ -224,10 +250,7 @@
     if (!t || !why) return;
     void act(entry, 'removal', async () => {
       const r = await library.askRemoval(entry.id, t, why);
-      asked = {
-        ...asked,
-        [entry.id]: r.already ? `Someone asked for “${t}” to be removed already.` : `Asked the owner to remove “${t}”.`,
-      };
+      note(entry, r.already ? `Someone asked for “${t}” to be removed already.` : `Asked the owner to remove “${t}”.`);
       editing = null;
     });
   }
@@ -238,6 +261,45 @@
     await act(entry, 'tags', async () => {
       replace(await library.approve(r.id));
       requests = requests.filter((x) => x.id !== r.id);
+    });
+  }
+
+  /** The owner's: what a change waiting would do, in words. */
+  function describe(c: Change): string {
+    const title = titleOf(c.score_id);
+    if (c.kind === 'correct') return `Corrections to ${title}`;
+    if (c.kind === 'rename') return `Rename ${title} to “${c.title}”`;
+    return `Remove ${title}`;
+  }
+
+  async function look(c: Change) {
+    const entry = entries.find((e) => e.id === c.score_id);
+    if (entry) await act(entry, 'change', async () => onstarted(await openPending(c.id)));
+  }
+
+  async function accept(c: Change) {
+    const entry = entries.find((e) => e.id === c.score_id);
+    if (!entry) return;
+    await act(entry, 'change', async () => {
+      try {
+        const updated = await library.accept(c.id);
+        if (updated) replace(updated);
+        else drop(entry.id);
+      } finally {
+        changes = changes.filter((x) => x.id !== c.id); // gone either way: dealt with already
+      }
+    });
+  }
+
+  async function reject(c: Change) {
+    const entry = entries.find((e) => e.id === c.score_id);
+    if (!entry) return;
+    await act(entry, 'change', async () => {
+      try {
+        await library.reject(c.id);
+      } finally {
+        changes = changes.filter((x) => x.id !== c.id);
+      }
     });
   }
 
@@ -290,14 +352,30 @@
         <p class="error" role="alert">{failure}</p>
         <div class="row-buttons"><button class="btn ghost" onclick={load}>Try again</button></div>
       {:else}
-        {#if owner && requests.length}
-          <div class="requests" role="region" aria-label="Tags asked to be removed">
-            <h3>Tags asked to be removed <span class="badge">{requests.length}</span></h3>
+        {#if owner && (requests.length || changes.length)}
+          <div class="requests" role="region" aria-label="Waiting for you">
+            <h3>Waiting for you <span class="badge">{requests.length + changes.length}</span></h3>
             <ul>
+              {#each changes as c (c.id)}
+                <li>
+                  <p>
+                    <strong>{describe(c)}</strong>
+                    {#if c.reason}<small>— {c.reason}</small>{/if}
+                    <small class="when">#{c.id} · {date(c.requested_at)}</small>
+                  </p>
+                  <div class="tools">
+                    {#if c.kind === 'correct'}
+                      <button class="btn ghost" onclick={() => look(c)} disabled={busy !== null}>Look</button>
+                    {/if}
+                    <button class="btn primary" onclick={() => accept(c)} disabled={busy !== null}>Accept</button>
+                    <button class="btn ghost" onclick={() => reject(c)} disabled={busy !== null}>Reject</button>
+                  </div>
+                </li>
+              {/each}
               {#each requests as r (r.id)}
                 <li>
                   <p>
-                    <strong>“{r.tag}”</strong> on {titleOf(r.score_id)}
+                    <strong>Remove the tag “{r.tag}”</strong> from {titleOf(r.score_id)}
                     <small>— {r.reason}</small>
                   </p>
                   <div class="tools">
@@ -343,6 +421,15 @@
                     <input aria-label="New title for {entry.title}" bind:value={title} maxlength="300" required />
                     <button class="btn primary" disabled={busy !== null}>{doing(entry, 'rename') ? 'Saving…' : 'Save'}</button>
                     <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
+                  </form>
+                {:else if editing?.id === entry.id && editing.doing === 'remove'}
+                  <form class="tagger" onsubmit={(e) => askToRemove(e, entry)}>
+                    <p>Ask the owner to remove <strong>{entry.title}</strong> from the library, and say why.</p>
+                    <input placeholder="Why it should go" aria-label="Why the score should go" maxlength="300" bind:value={reason} required />
+                    <div class="row-buttons">
+                      <button class="btn primary" disabled={busy !== null}>{doing(entry, 'remove') ? 'Asking…' : 'Ask to remove'}</button>
+                      <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
+                    </div>
                   </form>
                 {:else if editing?.id === entry.id && editing.doing === 'tags' && owner}
                   <form class="tagger" onsubmit={(e) => saveTags(e, entry)}>
@@ -416,8 +503,10 @@
           <datalist id="library-tags">{#each tags as [t] (t)}<option value={t}></option>{/each}</datalist>
         {/if}
         <p class="quiet">
-          Opening a score makes its practice tracks afresh. Corrections saved in the editor are kept here, for
-          everyone.
+          Opening a score makes its practice tracks afresh.
+          {owner
+            ? 'Your corrections, new titles and removals reach everyone straight away.'
+            : "Corrections saved in the editor, new titles and removals go to the library's owner, and reach everyone once the owner accepts them."}
           {#if hasCode}<button class="link" onclick={forget}>Forget the chorus code on this device</button>{/if}
           {#if owner}
             <span class="owner">Signed in as the owner.</span> <button class="link" onclick={signOut}>Sign out</button>
@@ -548,6 +637,10 @@
   }
   .requests small {
     color: var(--muted);
+  }
+  .requests .when {
+    margin-left: 6px;
+    font-size: 12px;
   }
   .shelf {
     display: grid;

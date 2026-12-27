@@ -27,11 +27,14 @@ export interface Env {
 
 const TABLE = 'library_scores';
 const REQUESTS = 'library_tag_requests';
+const CHANGES = 'library_changes';
 const BUCKET = 'library-scores';
 const SHARED_TABLE = 'shared_scores'; // web/shares.py's
 const SHARED_BUCKET = 'shared-scores';
 const COLUMNS = 'id,title,filename,source,corrected,tags,added_at,updated_at';
 const REQUEST_COLUMNS = 'id,score_id,tag,reason:note,requested_at'; // the table's note is the reason
+const CHANGE_COLUMNS = 'id,score_id,kind,title,reason,requested_at';
+const MAX_PENDING = 200; // changes waiting for the owner, in all
 const MAX_TAGS = 20; // on one score
 const USER_AGENT = 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)'; // Discord wants one
 const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
@@ -70,6 +73,17 @@ export interface TagRequest {
   requested_at: string;
 }
 
+/** A change to a score someone other than the owner made, waiting for the owner: corrections
+ * (the corrected score kept aside until then), a new title, or taking the score away. */
+export interface Change {
+  id: number;
+  score_id: string;
+  kind: 'correct' | 'rename' | 'remove';
+  title: string | null; // the new title, for a rename
+  reason: string;
+  requested_at: string;
+}
+
 /** Why a request was turned down; `need` tells the page to ask for the chorus code, or says
  * that only the owner may do this. */
 class Refused extends Error {
@@ -99,10 +113,11 @@ function source(value: unknown): Entry['source'] {
   throw new Refused(400, `source must be one of ${SOURCES.join(', ')}`);
 }
 
-async function body(req: Request): Promise<Record<string, unknown>> {
+async function body(req: Request, optional = false): Promise<Record<string, unknown>> {
   if (Number(req.headers.get('content-length') ?? 0) > MAX_BODY) throw new Refused(413, 'This score is too large for the library.');
   const raw = await req.arrayBuffer();
   if (raw.byteLength > MAX_BODY) throw new Refused(413, 'This score is too large for the library.');
+  if (optional && raw.byteLength === 0) return {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(raw));
@@ -232,6 +247,7 @@ class Project {
 }
 
 const stored = (id: string) => `${id}.musicxml.gz`;
+const pending = (change: number) => `pending/${change}.musicxml.gz`; // corrections not yet accepted
 
 // --- Who may use the library ------------------------------------------------------------------
 
@@ -270,8 +286,8 @@ async function isOwner(req: Request, env: Env): Promise<boolean> {
   return true;
 }
 
-const ownerOnly = (owner: boolean) => {
-  if (!owner) throw new Refused(403, 'Only the owner can remove tags. Ask for one to be removed instead.', 'owner');
+const ownerOnly = (owner: boolean, message = "Only the library's owner can do that.") => {
+  if (!owner) throw new Refused(403, message, 'owner');
 };
 
 /** The visitor, as a hash, only to count their requests. */
@@ -503,32 +519,173 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
 
 /** Rename a score, or keep its corrections: the corrected score takes the place of the old. Its
  * tags, only the owner. */
-async function change(project: Project, id: string, sent: Record<string, unknown>, now: Date, owner: boolean) {
+async function change(project: Project, id: string, sent: Record<string, unknown>, req: Request, env: Env, now: Date, owner: boolean, send: typeof fetch) {
   if (sent.tags !== undefined) {
-    ownerOnly(owner);
+    ownerOnly(owner, 'Only the owner can remove tags. Ask for one to be removed instead.');
     await find(project, id);
-    return setTags(project, id, sent.tags, now);
+    return { status: 200, body: await setTags(project, id, sent.tags, now) };
   }
+  const title = sent.title === undefined ? null : text(sent.title, 'title', 300);
+  const gz = sent.data === undefined ? null : (await unpack(sent.data)).gz;
+  if (title === null && gz === null) throw new Refused(400, 'send a title, tags or the corrected score');
+  const entry = await find(project, id);
+  if (owner) return { status: 200, body: { entry: await apply(project, id, { title, gz }, now) } };
+  // Anyone else's waits for the owner: corrections and a new title are separate changes.
+  let change: Change | null = null;
+  if (gz) change = await propose(project, entry, 'correct', { gz }, req, env, now, send);
+  if (title !== null && title !== entry.title) change = await propose(project, entry, 'rename', { title }, req, env, now, send);
+  return { status: 202, body: { entry, pending: true, change } };
+}
+
+/** Change a score: the owner's own, or one they accepted. */
+async function apply(project: Project, id: string, to: { title?: string | null; gz?: Uint8Array | null }, now: Date) {
   const changes: Record<string, unknown> = {};
-  if (sent.title !== undefined) changes.title = text(sent.title, 'title', 300);
-  let gz: Uint8Array | null = null;
-  if (sent.data !== undefined) {
-    gz = (await unpack(sent.data)).gz;
-    Object.assign(changes, { bytes: gz.byteLength, corrected: true, updated_at: now.toISOString() });
+  if (to.title) changes.title = to.title;
+  if (to.gz) {
+    await project.put(BUCKET, stored(id), to.gz, true);
+    Object.assign(changes, { bytes: to.gz.byteLength, corrected: true, updated_at: now.toISOString() });
   }
-  if (!Object.keys(changes).length) throw new Refused(400, 'send a title, tags or the corrected score');
-  await find(project, id);
-  if (gz) await project.put(BUCKET, stored(id), gz, true);
   const [entry] = await project.rows<Entry>('PATCH', `/rest/v1/${TABLE}?id=eq.${id}&select=${COLUMNS}`, changes);
   if (!entry) throw new Refused(404, GONE);
+  return entry;
+}
+
+/** Remove a score: the owner's, straight away; anyone else's is asked for, saying why. */
+async function removal(project: Project, id: string, sent: Record<string, unknown>, req: Request, env: Env, now: Date, owner: boolean, send: typeof fetch) {
+  if (owner) {
+    await remove(project, id);
+    return { status: 204, body: null };
+  }
+  if (typeof sent.reason !== 'string' || !sent.reason.trim()) throw new Refused(400, 'Say why the score should be removed.');
+  const entry = await find(project, id);
+  const change = await propose(project, entry, 'remove', { reason: text(sent.reason, 'reason', 300) }, req, env, now, send);
+  return { status: 202, body: { entry, pending: true, change } };
+}
+
+/** The score first: a row without one reads as gone, a score without a row is lost. Corrections
+ * waiting for it go too; their rows go with the score's. */
+async function remove(project: Project, id: string) {
+  await project.remove(BUCKET, stored(id));
+  const waiting = await project.rows<Change>('GET', `/rest/v1/${CHANGES}?score_id=eq.${id}&kind=eq.correct&select=${CHANGE_COLUMNS}`);
+  for (const c of waiting) await project.remove(BUCKET, pending(c.id));
+  const gone = await project.rows<{ id: string }>('DELETE', `/rest/v1/${TABLE}?id=eq.${id}&select=id`);
+  if (!gone.length) throw new Refused(404, GONE);
+}
+
+// --- Changes waiting for the owner ----------------------------------------------------------
+
+const changes = (project: Project) =>
+  project.rows<Change>('GET', `/rest/v1/${CHANGES}?select=${CHANGE_COLUMNS}&order=requested_at.asc&limit=500`);
+
+/**
+ * Keep a change for the owner, and ping them. One visitor's corrections to a score, saved again
+ * and again in the editor, are one change, as is their new title for it: the newest replaces the
+ * one waiting, without another ping. One request to remove a score is enough.
+ */
+async function propose(
+  project: Project,
+  entry: Entry,
+  kind: Change['kind'],
+  what: { gz?: Uint8Array; title?: string; reason?: string },
+  req: Request,
+  env: Env,
+  now: Date,
+  send: typeof fetch,
+): Promise<Change> {
+  const who = await visitor(req);
+  const mine = kind === 'remove' ? '' : `&visitor=eq.${who}`;
+  const [waiting] = await project.rows<Change>('GET', `/rest/v1/${CHANGES}?score_id=eq.${entry.id}&kind=eq.${kind}${mine}&select=${CHANGE_COLUMNS}&limit=1`);
+  if (waiting) {
+    if (kind === 'remove') return waiting;
+    if (what.gz) await project.put(BUCKET, pending(waiting.id), what.gz, true);
+    const [updated] = await project.rows<Change>('PATCH', `/rest/v1/${CHANGES}?id=eq.${waiting.id}&select=${CHANGE_COLUMNS}`, {
+      title: what.title ?? null,
+      requested_at: now.toISOString(),
+    });
+    return updated ?? waiting;
+  }
+
+  const hourAgo = encodeURIComponent(new Date(now.getTime() - 3_600_000).toISOString());
+  if ((await project.count(`/rest/v1/${CHANGES}?select=id`)) >= MAX_PENDING) {
+    throw new Refused(429, 'Many changes are waiting for the owner already. Please try again later.');
+  }
+  if ((await project.count(`/rest/v1/${CHANGES}?select=id&requested_at=gte.${hourAgo}`)) >= whole(env, 'LIBRARY_CHANGES_PER_HOUR', 30)) {
+    throw new Refused(429, 'Many changes were sent this hour. Please try again later.');
+  }
+  if ((await project.count(`/rest/v1/${CHANGES}?select=id&visitor=eq.${who}&requested_at=gte.${hourAgo}`)) >= 10) {
+    throw new Refused(429, "You've sent several changes this hour. Please try again later.");
+  }
+  const [change] = await project.rows<Change>('POST', `/rest/v1/${CHANGES}?select=${CHANGE_COLUMNS}`, {
+    score_id: entry.id,
+    kind,
+    title: what.title ?? null,
+    reason: what.reason ?? '',
+    bytes: what.gz?.byteLength ?? null,
+    visitor: who,
+    requested_at: now.toISOString(),
+  });
+  if (what.gz) {
+    try {
+      await project.put(BUCKET, pending(change.id), what.gz, true);
+    } catch (e) {
+      await project.rows('DELETE', `/rest/v1/${CHANGES}?id=eq.${change.id}&select=id`).catch(() => {});
+      throw e;
+    }
+  }
+  await tellOfChange(env, entry, change, send);
+  return change;
+}
+
+function tellOfChange(env: Env, entry: Entry, change: Change, send: typeof fetch) {
+  const score = `“${plain(entry.title)}”`;
+  const content = {
+    correct: `**Corrections waiting** for ${score} (change ${change.id}). Look at them, then accept or reject them in the library, signed in as the owner.`,
+    rename: `**Rename asked** (change ${change.id}): ${score} to “${plain(change.title ?? '')}”. Accept or reject it in the library, signed in as the owner.`,
+    remove: `**Removal asked** (change ${change.id}) for ${score}\n> Why: ${plain(change.reason)}\nAccept or reject it in the library, signed in as the owner.`,
+  }[change.kind];
+  return tell(env, send, content);
+}
+
+async function findChange(project: Project, changeId: string | null): Promise<Change> {
+  const [change] = /^\d{1,18}$/.test(changeId ?? '')
+    ? await project.rows<Change>('GET', `/rest/v1/${CHANGES}?id=eq.${changeId}&select=${CHANGE_COLUMNS}`)
+    : [];
+  if (!change) throw new Refused(404, 'That change has been dealt with already.');
+  return change;
+}
+
+/** A correction waiting, for the owner to look at: { change, entry, data }. */
+async function openChange(project: Project, changeId: string | null) {
+  const change = await findChange(project, changeId);
+  if (change.kind !== 'correct') throw new Refused(400, 'Only corrections have a score to open.');
+  const entry = await find(project, change.score_id);
+  const gz = await project.object(BUCKET, pending(change.id));
+  if (!gz) throw new Refused(404, 'That change has been dealt with already.');
+  return { change, entry, data: encodeBase64(gz) };
+}
+
+/** Make a change as it asks. { entry }, or { entry: null } for a score removed. */
+async function accept(project: Project, changeId: string | null, now: Date) {
+  const change = await findChange(project, changeId);
+  if (change.kind === 'remove') {
+    await remove(project, change.score_id); // its changes go with it
+    return { entry: null };
+  }
+  let entry: Entry;
+  if (change.kind === 'correct') {
+    const gz = await project.object(BUCKET, pending(change.id));
+    if (!gz) throw new Refused(404, 'That change has been dealt with already.');
+    entry = await apply(project, change.score_id, { gz }, now);
+    await project.remove(BUCKET, pending(change.id));
+  } else entry = await apply(project, change.score_id, { title: change.title }, now);
+  await project.rows('DELETE', `/rest/v1/${CHANGES}?id=eq.${change.id}&select=id`);
   return { entry };
 }
 
-/** The score first: a row without one reads as gone, a score without a row is lost. */
-async function remove(project: Project, id: string) {
-  await project.remove(BUCKET, stored(id));
-  const gone = await project.rows<{ id: string }>('DELETE', `/rest/v1/${TABLE}?id=eq.${id}&select=id`);
-  if (!gone.length) throw new Refused(404, GONE);
+async function reject(project: Project, changeId: string | null) {
+  const change = await findChange(project, changeId);
+  if (change.kind === 'correct') await project.remove(BUCKET, pending(change.id));
+  await project.rows('DELETE', `/rest/v1/${CHANGES}?id=eq.${change.id}&select=id`);
 }
 
 // --- Shared links -----------------------------------------------------------------------------
@@ -557,17 +714,21 @@ async function openShared(project: Project, id: string | null, env: Env, now: Da
 
 /**
  * GET ?shared=<link>     a shared link's score (no chorus code needed: the link is the way in)
- * GET                    the library: { scores: [Entry], owner, requests? }, most recently
- *                        changed first; the owner also gets the removal requests waiting
+ * GET                    the library: { scores: [Entry], owner, requests?, changes? }, most
+ *                        recently changed first; the owner also gets what waits for them
  * GET ?id=<id>           one score: { entry, data }, data the MusicXML gzipped in base64
+ * GET ?change=<n>        (owner) corrections waiting: { change, entry, data }
  * POST                   keep a score just read: { filename, source, title?, data } -> { entry, added };
  *                        a new one is announced to the owner, unless they added it
  * POST ?tag=<id>         add a tag to a score: { tag } -> { entry, added }
  * POST ?removal=<id>     ask the owner to remove a tag: { tag, reason } -> { requested, already }
- * PATCH ?id=<id>         { title } renames, { data } keeps corrections, { tags } (owner) -> { entry }
+ * PATCH ?id=<id>         { title } renames, { data } keeps corrections, { tags } (owner) -> { entry };
+ *                        from anyone but the owner, 202 { entry, pending, change }: it waits
+ * DELETE ?id=<id>        remove a score; anyone but the owner says why, { reason }, and it waits
  * POST ?approve=<n>      (owner) remove the tag a request names -> { entry }
  * DELETE ?request=<n>    (owner) keep the tag: the request is dismissed
- * DELETE ?id=<id>        remove a score
+ * POST ?accept=<n>       (owner) make a change waiting -> { entry }, entry null for a removal
+ * DELETE ?change=<n>     (owner) reject a change waiting
  *
  * The owner sends their code in x-library-admin, which also stands for the chorus code.
  */
@@ -584,7 +745,16 @@ export async function handle(req: Request, env: Env, send: typeof fetch = fetch,
     switch (req.method) {
       case 'GET':
         if (id !== null) return answer(200, await open(project, entryId(id)));
-        return answer(200, owner ? { scores: await list(project), owner, requests: await requests(project) } : { scores: await list(project), owner });
+        if (query.has('change')) {
+          ownerOnly(owner);
+          return answer(200, await openChange(project, query.get('change')));
+        }
+        return answer(
+          200,
+          owner
+            ? { scores: await list(project), owner, requests: await requests(project), changes: await changes(project) }
+            : { scores: await list(project), owner },
+        );
       case 'POST': {
         if (query.has('tag')) return answer(200, await addTag(project, entryId(query.get('tag')), await body(req), now()));
         if (query.has('removal')) {
@@ -600,17 +770,27 @@ export async function handle(req: Request, env: Env, send: typeof fetch = fetch,
           ownerOnly(owner);
           return answer(200, await approve(project, query.get('approve'), now()));
         }
+        if (query.has('accept')) {
+          ownerOnly(owner);
+          return answer(200, await accept(project, query.get('accept'), now()));
+        }
         const added = await add(project, await body(req), env, now(), owner, send);
         return answer(added.status, added.body);
       }
-      case 'PATCH':
-        return answer(200, await change(project, entryId(id), await body(req), now(), owner));
-      case 'DELETE':
-        if (query.has('request')) {
+      case 'PATCH': {
+        const changed = await change(project, entryId(id), await body(req), req, env, now(), owner, send);
+        return answer(changed.status, changed.body);
+      }
+      case 'DELETE': {
+        if (query.has('request') || query.has('change')) {
           ownerOnly(owner);
-          await dismiss(project, query.get('request'));
-        } else await remove(project, entryId(id));
-        return new Response(null, { status: 204, headers: CORS });
+          if (query.has('request')) await dismiss(project, query.get('request'));
+          else await reject(project, query.get('change'));
+          return new Response(null, { status: 204, headers: CORS });
+        }
+        const gone = await removal(project, entryId(id), await body(req, true), req, env, now(), owner, send);
+        return gone.body ? answer(gone.status, gone.body) : new Response(null, { status: 204, headers: CORS });
+      }
       default:
         return answer(405, { error: 'not a request the library takes' });
     }

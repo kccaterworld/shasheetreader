@@ -33,7 +33,7 @@ type Row = Record<string, unknown>;
 
 /** The parts of Supabase's PostgREST and Storage APIs the function uses, in memory. */
 function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?: boolean; brevoDown?: boolean } = {}) {
-  const tables: Record<string, Row[]> = { library_scores: [], shared_scores: [], library_tag_requests: [] };
+  const tables: Record<string, Row[]> = { library_scores: [], shared_scores: [], library_tag_requests: [], library_changes: [] };
   const objects = new Map<string, Uint8Array>();
   const pings: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
   const emails: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
@@ -86,7 +86,7 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
         case 'POST': {
           if (options.failInsert) return json({ message: 'insert failed' }, 500);
           const row = JSON.parse(String(init.body));
-          if (name === 'library_tag_requests') row.id = ++serial; // Postgres numbers them
+          if (name === 'library_tag_requests' || name === 'library_changes') row.id = ++serial; // Postgres numbers them
           rows.push(row);
           return json([pick(row)], 201);
         }
@@ -95,6 +95,11 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
           return json(found.map(pick));
         case 'DELETE':
           tables[name] = rows.filter((row) => !matches(row));
+          if (name === 'library_scores') {
+            // on delete cascade
+            const ids = new Set(found.map((row) => row.id));
+            for (const t of ['library_tag_requests', 'library_changes']) tables[t] = tables[t].filter((row) => !ids.has(row.score_id));
+          }
           return json(found.map(pick));
       }
     }
@@ -118,7 +123,16 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
     }
     return json({ message: `no ${method} ${url.pathname}` }, 404);
   }) as typeof fetch;
-  return { tables, objects, pings, emails, send, library: () => tables.library_scores, requests: () => tables.library_tag_requests };
+  return {
+    tables,
+    objects,
+    pings,
+    emails,
+    send,
+    library: () => tables.library_scores,
+    requests: () => tables.library_tag_requests,
+    changes: () => tables.library_changes,
+  };
 }
 
 const FUNCTION = 'https://ref.supabase.co/functions/v1/library';
@@ -204,16 +218,16 @@ Deno.test('what is not a gzipped MusicXML score within the limits is refused', a
   assertEquals(notJson.status, 400);
 });
 
-Deno.test('renaming, and corrections that take the old score’s place', async () => {
+Deno.test('the owner renames, and corrections take the old score’s place', async () => {
   const db = supabase();
   const { entry } = (await added(db)).body;
   const later = at('2026-12-28T09:30:00Z');
 
-  const renamed = await call(db, request('PATCH', `?id=${entry.id}`, { title: '  My Way (SATB) ' }), {}, later);
+  const renamed = await call(db, request('PATCH', `?id=${entry.id}`, { title: '  My Way (SATB) ' }, asOwner), OWNER, later);
   assertEquals(renamed.status, 200);
   assertEquals((await renamed.json()).entry.title, 'My Way (SATB)');
 
-  const corrected = await (await call(db, request('PATCH', `?id=${entry.id}`, { data: await packed(OTHER) }), {}, later)).json();
+  const corrected = await (await call(db, request('PATCH', `?id=${entry.id}`, { data: await packed(OTHER) }, asOwner), OWNER, later)).json();
   assertEquals([corrected.entry.corrected, corrected.entry.updated_at, corrected.entry.added_at], [true, '2026-12-28T09:30:00.000Z', entry.added_at]);
   const opened = await (await call(db, request('GET', `?id=${entry.id}`))).json();
   assertEquals(await unsqueeze(decodeBase64(opened.data)), OTHER);
@@ -221,19 +235,22 @@ Deno.test('renaming, and corrections that take the old score’s place', async (
   const again = await added(db);
   assertEquals([again.body.entry.id, again.body.entry.corrected], [entry.id, true]);
 
-  assertEquals((await call(db, request('PATCH', `?id=${entry.id}`, {}))).status, 400);
+  assertEquals((await call(db, request('PATCH', `?id=${entry.id}`, {}, asOwner), OWNER)).status, 400);
   assertEquals((await call(db, request('PATCH', `?id=${entry.id}`, { data: await packed('<html/>') }))).status, 400);
   assertEquals((await call(db, request('PATCH', '?id=AAAAAAAAAAAAAAAA', { title: 'x' }))).status, 404);
+  assertEquals(db.changes().length, 0);
 });
 
-Deno.test('removing takes the score and its row', async () => {
+Deno.test('the owner removing takes the score, its row, and what waits for it', async () => {
   const db = supabase();
   const { entry } = (await added(db)).body;
-  const gone = await call(db, request('DELETE', `?id=${entry.id}`));
+  await call(db, request('PATCH', `?id=${entry.id}`, { data: await packed(OTHER) }), OWNER);
+  assertEquals([db.changes().length, db.objects.size], [1, 2]);
+  const gone = await call(db, request('DELETE', `?id=${entry.id}`, undefined, asOwner), OWNER);
   assertEquals(gone.status, 204);
-  assertEquals(db.library().length, 0);
+  assertEquals([db.library().length, db.changes().length], [0, 0]);
   assertEquals(db.objects.size, 0);
-  const again = await call(db, request('DELETE', `?id=${entry.id}`));
+  const again = await call(db, request('DELETE', `?id=${entry.id}`, undefined, asOwner), OWNER);
   assertEquals([again.status, (await again.json()).error], [404, 'This score is no longer in the library.']);
   assertEquals((await call(db, request('GET', `?id=${entry.id}`))).status, 404);
   assertEquals((await call(db, request('GET', '?id=../../secret'))).status, 404);
@@ -505,4 +522,122 @@ Deno.test('a score is kept when Discord and email fail or are not set up', async
   const quiet = supabase();
   assertEquals((await added(quiet, SCORE, {}, { BREVO_API_KEY: 'xkeysib-x' })).status, 201); // no address, no webhook
   assertEquals([quiet.pings.length, quiet.emails.length, db.library().length, quiet.library().length], [0, 0, 1, 1]);
+});
+
+// --- Changes waiting for the owner --------------------------------------------------------------
+
+const edit = (db: ReturnType<typeof supabase>, id: string, body: unknown, ip = '203.0.113.7', changes: Record<string, string> = OWNER, now = () => NOW) =>
+  call(db, request('PATCH', `?id=${id}`, body, { 'cf-connecting-ip': ip }), changes, now);
+
+Deno.test('corrections from anyone but the owner wait, kept aside, and ping the owner once', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const sent = await edit(db, entry.id, { data: await packed(OTHER) });
+  assertEquals(sent.status, 202);
+  const body = await sent.json();
+  assertEquals([body.pending, body.entry.corrected, body.change.kind, body.change.score_id], [true, false, 'correct', entry.id]);
+  assert(!('visitor' in body.change));
+  // Everyone still gets the score as it was.
+  const opened = await (await call(db, request('GET', `?id=${entry.id}`))).json();
+  assertEquals(await unsqueeze(decodeBase64(opened.data)), SCORE);
+  assertEquals(await unsqueeze(db.objects.get(`library-scores/pending/${body.change.id}.musicxml.gz`)!), OTHER);
+
+  assertEquals(db.pings.length, 1);
+  assertEquals(
+    db.pings[0].body.content,
+    `<@123456789012345678> **Corrections waiting** for “My Way” (change ${body.change.id}). Look at them, then accept or reject them in the library, signed in as the owner.`,
+  );
+  // Saved again by the same person: the same change, newer, and no second ping.
+  const third = OTHER.replace('P1', 'P2');
+  const again = await (await edit(db, entry.id, { data: await packed(third) }, undefined, OWNER, at('2026-12-27T12:05:00Z'))).json();
+  assertEquals([again.change.id, again.change.requested_at, db.changes().length, db.pings.length], [body.change.id, '2026-12-27T12:05:00.000Z', 1, 1]);
+  assertEquals(await unsqueeze(db.objects.get(`library-scores/pending/${body.change.id}.musicxml.gz`)!), third);
+  // Someone else's is a change of its own.
+  await edit(db, entry.id, { data: await packed(OTHER) }, '198.51.100.9');
+  assertEquals([db.changes().length, db.pings.length], [2, 2]);
+});
+
+Deno.test('renames and removals from anyone but the owner wait; a removal needs a reason', async () => {
+  const db = supabase();
+  const { entry } = (await added(db, SCORE, { title: 'My `Way`' })).body;
+  const renamed = await edit(db, entry.id, { title: 'My Way (SATB)' });
+  assertEquals(renamed.status, 202);
+  const rename = (await renamed.json()).change;
+  assertEquals([rename.kind, rename.title, db.library()[0].title], ['rename', 'My Way (SATB)', 'My `Way`']);
+  assertMatch(String(db.pings[0].body.content), /\*\*Rename asked\*\* \(change \d+\): “My 'Way'” to “My Way \(SATB\)”/);
+  // The same title is no change at all.
+  assertEquals((await (await edit(db, entry.id, { title: 'My `Way`' })).json()).change, null);
+
+  const remove = (body?: unknown, ip = '203.0.113.7') => call(db, request('DELETE', `?id=${entry.id}`, body, { 'cf-connecting-ip': ip }), OWNER);
+  const bare = await remove();
+  assertEquals([bare.status, (await bare.json()).error], [400, 'Say why the score should be removed.']);
+  assertEquals((await remove({ reason: ' ' })).status, 400);
+  const asked = await remove({ reason: 'a duplicate of\nthe other one' });
+  assertEquals(asked.status, 202);
+  const removal = (await asked.json()).change;
+  assertEquals([removal.kind, removal.reason, db.library().length], ['remove', 'a duplicate of the other one', 1]);
+  assertMatch(String(db.pings[1].body.content), /\*\*Removal asked\*\* \(change \d+\) for “My 'Way'”\n> Why: a duplicate of the other one/);
+  // One request to remove a score is enough, whoever sends it.
+  const second = await (await remove({ reason: 'yes' }, '198.51.100.9')).json();
+  assertEquals([second.change.id, db.changes().length, db.pings.length], [removal.id, 2, 2]);
+});
+
+Deno.test('only the owner sees changes, opens corrections, and accepts or rejects them', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const correction = (await (await edit(db, entry.id, { data: await packed(OTHER) })).json()).change;
+  const rename = (await (await edit(db, entry.id, { title: 'Renamed' })).json()).change;
+  const removal = (await (await call(db, request('DELETE', `?id=${entry.id}`, { reason: 'old' }), OWNER)).json()).change;
+
+  const seen = await (await call(db, request('GET', '', undefined, asOwner), OWNER)).json();
+  assertEquals(seen.changes.map((c: Record<string, unknown>) => c.kind), ['correct', 'rename', 'remove']);
+  assert(!('visitor' in seen.changes[0]));
+  assertEquals('changes' in (await (await call(db, request('GET'), OWNER)).json()), false);
+
+  for (const req of [request('GET', `?change=${correction.id}`), request('POST', `?accept=${rename.id}`), request('DELETE', `?change=${rename.id}`)]) {
+    const refused = await call(db, req, OWNER);
+    assertEquals([refused.status, (await refused.json()).need], [403, 'owner']);
+  }
+  const look = await (await call(db, request('GET', `?change=${correction.id}`, undefined, asOwner), OWNER)).json();
+  assertEquals([look.change.id, look.entry.id, await unsqueeze(decodeBase64(look.data))], [correction.id, entry.id, OTHER]);
+  assertEquals((await call(db, request('GET', `?change=${rename.id}`, undefined, asOwner), OWNER)).status, 400);
+
+  const later = at('2026-12-28T09:30:00Z');
+  const accepted = await (await call(db, request('POST', `?accept=${correction.id}`, undefined, asOwner), OWNER, later)).json();
+  assertEquals([accepted.entry.corrected, accepted.entry.updated_at], [true, '2026-12-28T09:30:00.000Z']);
+  const opened = await (await call(db, request('GET', `?id=${entry.id}`))).json();
+  assertEquals(await unsqueeze(decodeBase64(opened.data)), OTHER);
+  assert(!db.objects.has(`library-scores/pending/${correction.id}.musicxml.gz`));
+  assertEquals((await call(db, request('POST', `?accept=${correction.id}`, undefined, asOwner), OWNER)).status, 404);
+
+  assertEquals((await call(db, request('DELETE', `?change=${rename.id}`, undefined, asOwner), OWNER)).status, 204);
+  assertEquals(db.library()[0].title, 'My Way');
+  assertEquals((await call(db, request('DELETE', `?change=${rename.id}`, undefined, asOwner), OWNER)).status, 404);
+
+  const removed = await call(db, request('POST', `?accept=${removal.id}`, undefined, asOwner), OWNER);
+  assertEquals([removed.status, await removed.json()], [200, { entry: null }]);
+  assertEquals([db.library().length, db.changes().length, db.objects.size], [0, 0, 0]);
+  assertEquals((await call(db, request('POST', '?accept=1;drop', undefined, asOwner), OWNER)).status, 404);
+});
+
+Deno.test('an accepted rename, and rejected corrections, leave nothing behind', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const rename = (await (await edit(db, entry.id, { title: 'Renamed' })).json()).change;
+  const correction = (await (await edit(db, entry.id, { data: await packed(OTHER) })).json()).change;
+  assertEquals((await (await call(db, request('POST', `?accept=${rename.id}`, undefined, asOwner), OWNER)).json()).entry.title, 'Renamed');
+  assertEquals((await call(db, request('DELETE', `?change=${correction.id}`, undefined, asOwner), OWNER)).status, 204);
+  assertEquals([db.changes().length, db.objects.size, db.library()[0].corrected], [0, 1, false]);
+});
+
+Deno.test('changes are limited, and kept when Discord is down', async () => {
+  const db = supabase({ discordDown: true });
+  const ids: string[] = [];
+  for (let i = 0; i < 11; i++) ids.push((await added(db, SCORE.replace('version="4.0"', `version="4.${i}"`))).body.entry.id);
+  for (const id of ids.slice(0, 10)) assertEquals((await edit(db, id, { title: `t ${id}` })).status, 202);
+  const eleventh = await edit(db, ids[10], { title: 'too many' });
+  assertEquals([eleventh.status, (await eleventh.json()).error], [429, "You've sent several changes this hour. Please try again later."]);
+  assertEquals((await edit(db, ids[10], { title: 'x' }, '198.51.100.1', { ...OWNER, LIBRARY_CHANGES_PER_HOUR: '10' })).status, 429);
+  assertEquals((await edit(db, ids[10], { title: 'x' }, '198.51.100.1')).status, 202);
+  assertEquals(db.changes().length, 11);
 });

@@ -1,8 +1,10 @@
 // The chorus library: every score read on the page, kept in the Supabase project as MusicXML to
 // open again (deploy/library/index.ts). Opening one reads it again as a MusicXML file, on the
 // computer that is on or here in the browser, so its tracks are made fresh each time. A score
-// corrected in the editor is kept corrected. Tags sort it: anyone may ask for one, and only the
-// owner, with their code, sets them. The same function opens shared links while no computer is on.
+// corrected in the editor is kept corrected. Changes to a score, corrections, a new title or
+// removing it, wait for the owner unless the owner makes them. Tags sort it: anyone adds one, and
+// only the owner, with their code, removes them. The same function opens shared links while no
+// computer is on.
 import { configured, project, publishableKey } from './supabase.ts';
 
 /** What a score in the library was read from. */
@@ -36,7 +38,28 @@ export interface Listing {
   scores: Entry[];
   owner: boolean;
   requests: TagRequest[];
+  changes: Change[];
 }
+
+/** A change to a score by anyone but the owner, waiting for the owner to accept or reject. */
+export interface Change {
+  id: number;
+  score_id: string;
+  kind: 'correct' | 'rename' | 'remove';
+  title: string | null; // the new title, for a rename
+  reason: string; // why, for a removal
+  requested_at: string;
+}
+
+/** A change sent: made (the owner's), or `pending`, waiting for the owner, the entry as it was. */
+export interface Changed {
+  entry: Entry;
+  pending: boolean;
+}
+
+/** What became of corrections saved in the editor, for the library: none to keep; kept; waiting
+ * for the owner; or not kept, and why. */
+export type Saving = { saved: 'no' } | { saved: 'yes' } | { saved: 'pending' } | { saved: 'failed'; message: string };
 
 export interface SharedScore {
   title: string;
@@ -86,6 +109,7 @@ function storage(kind: 'localStorage' | 'sessionStorage'): Store | null {
 const CODE = 'shasheetreader:library-code';
 const OWNER = 'shasheetreader:library-owner';
 const HELD = (jobId: string) => `shasheetreader:library-of:${jobId}`;
+const LOOK = (jobId: string) => `shasheetreader:library-look:${jobId}`;
 const UNREACHABLE = 'The chorus library could not be reached. Check your connection and try again.';
 
 export class Library {
@@ -189,7 +213,12 @@ export class Library {
   /** Every score, most recently changed first; for the owner, the tag requests too. */
   async list(): Promise<Listing> {
     const r = await this.call<Partial<Listing> & { scores: Entry[] }>('GET');
-    return { scores: r.scores.map((e) => ({ ...e, tags: e.tags ?? [] })), owner: r.owner === true, requests: r.requests ?? [] };
+    return {
+      scores: r.scores.map((e) => ({ ...e, tags: e.tags ?? [] })),
+      owner: r.owner === true,
+      requests: r.requests ?? [],
+      changes: r.changes ?? [],
+    };
   }
 
   /** Anyone's: add a tag to a score. `added` is false when it had it already. */
@@ -227,17 +256,38 @@ export class Library {
     return this.call('POST', '', { filename, source, title, data: await pack(xml) });
   }
 
-  async rename(id: string, title: string): Promise<Entry> {
-    return (await this.call<{ entry: Entry }>('PATCH', `?id=${encodeURIComponent(id)}`, { title })).entry;
+  async rename(id: string, title: string): Promise<Changed> {
+    const r = await this.call<{ entry: Entry; pending?: boolean }>('PATCH', `?id=${encodeURIComponent(id)}`, { title });
+    return { entry: r.entry, pending: r.pending === true };
   }
 
-  /** Keep corrections: the corrected score takes the place of the one kept. */
-  async correct(id: string, xml: string): Promise<Entry> {
-    return (await this.call<{ entry: Entry }>('PATCH', `?id=${encodeURIComponent(id)}`, { data: await pack(xml) })).entry;
+  /** Keep corrections: the corrected score takes the place of the one kept, once the owner
+   * accepts them, or straight away when the owner sends them. */
+  async correct(id: string, xml: string): Promise<Changed> {
+    const r = await this.call<{ entry: Entry; pending?: boolean }>('PATCH', `?id=${encodeURIComponent(id)}`, { data: await pack(xml) });
+    return { entry: r.entry, pending: r.pending === true };
   }
 
-  remove(id: string): Promise<void> {
-    return this.call('DELETE', `?id=${encodeURIComponent(id)}`);
+  /** The owner's goes straight away; anyone else's asks the owner, saying why. */
+  async remove(id: string, reason?: string): Promise<{ pending: boolean }> {
+    const r = await this.call<{ pending?: boolean } | undefined>('DELETE', `?id=${encodeURIComponent(id)}`, reason === undefined ? undefined : { reason });
+    return { pending: r?.pending === true };
+  }
+
+  /** The owner's: corrections waiting, to look at before accepting them. */
+  async pendingScore(change: number): Promise<{ change: Change; entry: Entry; xml: string }> {
+    const r = await this.call<{ change: Change; entry: Entry; data: string }>('GET', `?change=${change}`);
+    return { change: r.change, entry: r.entry, xml: await unpack(r.data) };
+  }
+
+  /** The owner's: make a change waiting. The score as it is now; null when it was removed. */
+  async accept(change: number): Promise<Entry | null> {
+    return (await this.call<{ entry: Entry | null }>('POST', `?accept=${change}`)).entry;
+  }
+
+  /** The owner's: turn a change down. */
+  reject(change: number): Promise<void> {
+    return this.call('DELETE', `?change=${change}`);
   }
 
   /** A shared link's score, opened without a computer. */
@@ -265,6 +315,23 @@ export class Library {
     }
   }
 
+  /** A job the owner opened to look at corrections waiting: the score's title, or null. */
+  lookingAt(jobId: string): string | null {
+    try {
+      return this.jobs?.getItem(LOOK(jobId)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  look(jobId: string, title: string) {
+    try {
+      this.jobs?.setItem(LOOK(jobId), title);
+    } catch {
+      /* storage off: the player just doesn't say so */
+    }
+  }
+
   /** Keep a score just read, once per job. A score opened from the library or a shared link is
    * held already, or isn't one to keep. Never throws. */
   async keep(jobId: string, source: string, filename: string, title: string, xml: string): Promise<Keeping> {
@@ -284,16 +351,15 @@ export class Library {
     }
   }
 
-  /** Corrections just saved: kept in the library too, if the job holds a score there. The
-   * message, if they couldn't be; null otherwise. Never throws. */
-  async saved(jobId: string, xml: string): Promise<string | null> {
+  /** Corrections just saved: sent to the library too, if the job holds a score there. Never
+   * throws. */
+  async saved(jobId: string, xml: string): Promise<Saving> {
     const id = this.heldBy(jobId);
-    if (!this.available || !id) return null;
+    if (!this.available || !id) return { saved: 'no' };
     try {
-      await this.correct(id, xml);
-      return null;
+      return (await this.correct(id, xml)).pending ? { saved: 'pending' } : { saved: 'yes' };
     } catch (e) {
-      return e instanceof Error ? e.message : String(e);
+      return { saved: 'failed', message: e instanceof Error ? e.message : String(e) };
     }
   }
 }

@@ -55,7 +55,7 @@ function shelf(...answers: ([number, unknown] | Error)[]) {
 test('a page built without a Supabase project has no library', async () => {
   assert.equal(library.available, false);
   assert.deepEqual(await library.keep('job', 'pdf', 'a.pdf', 'A', SCORE), { kept: 'no' });
-  assert.equal(await library.saved('job', SCORE), null);
+  assert.deepEqual(await library.saved('job', SCORE), { saved: 'no' });
   await assert.rejects(library.list(), (e: LibraryError) => e.status === 503);
 });
 
@@ -69,7 +69,7 @@ test('scores travel gzipped in base64, and come back as they went', async () => 
 
 test('the function is asked with the publishable key, and the chorus code once typed', async () => {
   const t = shelf([200, { scores: [ENTRY], owner: false }], [200, { scores: [] }]);
-  assert.deepEqual(await t.library.list(), { scores: [ENTRY], owner: false, requests: [] });
+  assert.deepEqual(await t.library.list(), { scores: [ENTRY], owner: false, requests: [], changes: [] });
   assert.equal(t.seen[0].url, 'https://ref.supabase.co/functions/v1/library');
   assert.equal(t.seen[0].method, 'GET');
   assert.deepEqual(t.seen[0].headers, { apikey: 'sb_publishable_x' });
@@ -100,12 +100,12 @@ test('opening, adding, renaming, correcting and removing', async () => {
   assert.deepEqual(rest, { filename: 'Ave.pdf', source: 'pdf', title: 'Ave' });
   assert.equal(await unpack(String(data)), SCORE);
 
-  assert.equal((await t.library.rename(ENTRY.id, 'Ave Maria')).title, 'Ave Maria');
+  assert.deepEqual(await t.library.rename(ENTRY.id, 'Ave Maria'), { entry: { ...ENTRY, title: 'Ave Maria' }, pending: false });
   assert.deepEqual([t.seen[2].method, t.seen[2].body], ['PATCH', { title: 'Ave Maria' }]);
-  assert.equal((await t.library.correct(ENTRY.id, SCORE)).corrected, true);
+  assert.equal((await t.library.correct(ENTRY.id, SCORE)).entry.corrected, true);
   assert.equal(await unpack(String(t.seen[3].body!.data)), SCORE);
-  assert.equal(await t.library.remove(ENTRY.id), undefined);
-  assert.equal(t.seen[4].method, 'DELETE');
+  assert.deepEqual(await t.library.remove(ENTRY.id), { pending: false });
+  assert.deepEqual([t.seen[4].method, t.seen[4].body], ['DELETE', null]);
 });
 
 test("the function's refusals reach the page as messages to show", async () => {
@@ -128,7 +128,7 @@ test('a score just read is kept once, and the job holds it for its corrections',
   assert.deepEqual(await t.library.keep('job-1', 'pdf', 'Ave.pdf', 'Ave', SCORE), { kept: 'no' }); // after a reload
   assert.equal(t.seen.length, 1);
 
-  assert.equal(await t.library.saved('job-1', SCORE), null);
+  assert.deepEqual(await t.library.saved('job-1', SCORE), { saved: 'yes' });
   assert.deepEqual([t.seen[1].method, t.seen[1].url.endsWith(`?id=${ENTRY.id}`)], ['PATCH', true]);
 });
 
@@ -139,7 +139,7 @@ test('scores opened from a link, from the library, or held already are not kept 
   assert.deepEqual(await t.library.keep('job-3', 'musicxml', 'Ave.musicxml', 'Ave', SCORE), { kept: 'no' });
   t.library.hold('job-4', ''); // opened from a shared link with no computer on
   assert.deepEqual(await t.library.keep('job-4', 'musicxml', 'Ave.musicxml', 'Ave', SCORE), { kept: 'no' });
-  assert.equal(await t.library.saved('job-4', SCORE), null);
+  assert.deepEqual(await t.library.saved('job-4', SCORE), { saved: 'no' });
   assert.equal(t.seen.length, 0);
 });
 
@@ -148,7 +148,7 @@ test('a reading of a score corrected since in the library is not kept, so it und
   const t = shelf([200, { entry: corrected, added: false }]);
   assert.deepEqual(await t.library.keep('job-5', 'pdf', 'Ave.pdf', 'Ave', SCORE), { kept: 'corrected', entry: corrected });
   assert.equal(t.library.heldBy('job-5'), '');
-  assert.equal(await t.library.saved('job-5', SCORE), null); // its corrections stay out
+  assert.deepEqual(await t.library.saved('job-5', SCORE), { saved: 'no' }); // its corrections stay out
   assert.equal(t.seen.length, 1);
 });
 
@@ -165,7 +165,8 @@ test('keeping fails quietly without the code, and says why otherwise, to try aga
   assert.equal(t.library.heldBy('job-6'), null);
   const failing = shelf(new TypeError('offline'));
   failing.library.hold('job-7', ENTRY.id);
-  assert.match((await failing.library.saved('job-7', SCORE))!, /could not be reached/);
+  const failed = await failing.library.saved('job-7', SCORE);
+  assert.ok(failed.saved === 'failed' && /could not be reached/.test(failed.message));
 });
 
 test('a library score opens as a MusicXML file named for its title', async () => {
@@ -211,4 +212,39 @@ test('tags: anyone adds or asks for a removal; the owner, with their code, sets,
   await assert.rejects(t.library.list(), (e: LibraryError) => e.needsOwner && !e.needsCode);
   t.library.ownerCode = '';
   assert.equal(t.codes.items.has('shasheetreader:library-owner'), false);
+});
+
+test("changes from anyone but the owner wait for the owner, who looks, accepts and rejects", async () => {
+  const change = { id: 4, score_id: ENTRY.id, kind: 'correct', title: null, reason: '', requested_at: ENTRY.added_at };
+  const t = shelf(
+    [202, { entry: ENTRY, pending: true, change }],
+    [202, { entry: ENTRY, pending: true, change: { ...change, id: 5, kind: 'remove', reason: 'twice' } }],
+    [202, { entry: ENTRY, pending: true, change }],
+    [200, { scores: [ENTRY], owner: true, requests: [], changes: [change] }],
+    [200, { change, entry: ENTRY, data: await pack(SCORE) }],
+    [200, { entry: { ...ENTRY, corrected: true } }],
+    [200, { entry: null }],
+    [204, null],
+  );
+  assert.deepEqual(await t.library.rename(ENTRY.id, 'New'), { entry: ENTRY, pending: true });
+  assert.deepEqual(await t.library.remove(ENTRY.id, 'twice'), { pending: true });
+  assert.deepEqual([t.seen[1].method, t.seen[1].body], ['DELETE', { reason: 'twice' }]);
+  t.library.hold('job-8', ENTRY.id);
+  assert.deepEqual(await t.library.saved('job-8', SCORE), { saved: 'pending' });
+
+  t.library.ownerCode = 'owner';
+  assert.deepEqual((await t.library.list()).changes, [change]);
+  const look = await t.library.pendingScore(4);
+  assert.deepEqual([look.change, look.entry, look.xml], [change, ENTRY, SCORE]);
+  assert.ok(t.seen[4].url.endsWith('?change=4'));
+  assert.equal((await t.library.accept(4))!.corrected, true);
+  assert.deepEqual([t.seen[5].method, t.seen[5].url.endsWith('?accept=4')], ['POST', true]);
+  assert.equal(await t.library.accept(5), null);
+  await t.library.reject(6);
+  assert.deepEqual([t.seen[7].method, t.seen[7].url.endsWith('?change=6')], ['DELETE', true]);
+
+  // A job opened to look at corrections waiting says so, for the player.
+  assert.equal(t.library.lookingAt('job-9'), null);
+  t.library.look('job-9', 'Ave');
+  assert.equal(t.library.lookingAt('job-9'), 'Ave');
 });
