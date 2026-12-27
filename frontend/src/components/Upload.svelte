@@ -1,10 +1,23 @@
 <script lang="ts">
   import { ApiError, upload } from '../lib/api';
+  import { warm } from '../lib/local';
   import type { JobStatus, Source } from '../lib/types';
 
   type Kind = Exclude<Source, 'shared'>; // what can be uploaded
 
-  let { onstarted, message = '' }: { onstarted: (status: JobStatus) => void; message?: string } = $props();
+  // `offline`: no computer that reads scores is on. MusicXML and MIDI files then open here in
+  // the browser (lib/local.ts); scans wait for a computer, which `onretry` looks for again.
+  let {
+    onstarted,
+    message = '',
+    offline = false,
+    onretry,
+  }: {
+    onstarted: (status: JobStatus) => void;
+    message?: string;
+    offline?: boolean;
+    onretry?: () => Promise<boolean>;
+  } = $props();
 
   // What the user brings. A file of another kind dropped here is still read, as what it is.
   // The suffixes match the server's (web/app.py MUSICXML_SUFFIXES and MIDI_SUFFIXES, video/frames.py
@@ -72,12 +85,38 @@
     ],
   };
 
-  let kind = $state<Kind>('pdf');
+  const SCANS: Kind[] = ['pdf', 'video']; // read by Audiveris, on a computer
+  const needsComputer = (k: Kind) => offline && SCANS.includes(k);
+  const OFF =
+    "PDFs and videos are read on the score reader's computer, which is off right now. MusicXML and MIDI files open here, in your browser.";
+
+  // svelte-ignore state_referenced_locally (offline as the page opens; a scan kind stays chosen after)
+  let kind = $state<Kind>(offline ? 'musicxml' : 'pdf');
   const chosen = $derived(KINDS.find((k) => k.id === kind)!);
   let over = $state(false);
   let sending = $state(false);
   let sent = $state(0);
   let error = $state('');
+  let checking = $state(false);
+  let warmed = false;
+
+  // With no computer on, start the browser's score reader as soon as a file is on its way.
+  function prepare() {
+    if (offline && !warmed) {
+      warmed = true;
+      warm();
+    }
+  }
+
+  async function check() {
+    if (!onretry || checking) return;
+    checking = true;
+    try {
+      await onretry();
+    } finally {
+      checking = false;
+    }
+  }
 
   function kindOf(file: File): Kind | null {
     if (file.type === 'application/pdf') return 'pdf';
@@ -94,6 +133,10 @@
       return;
     }
     kind = found;
+    if (needsComputer(found)) {
+      error = OFF;
+      return;
+    }
     sending = true;
     sent = 0;
     try {
@@ -123,13 +166,22 @@
       </p>
     </div>
 
+    {#if offline}
+      <p class="notice" role="status">
+        The score reader is off right now, so PDFs and videos can't be read. MusicXML and MIDI files still open, here in
+        your browser.
+        <button class="btn ghost" style="margin-left:6px" onclick={check} disabled={checking}
+          >{checking ? 'Checking…' : 'Check again'}</button
+        >
+      </p>
+    {/if}
     {#if message}<p class="error" role="status">{message}</p>{/if}
 
     <fieldset class="kinds">
       <legend class="sr-only">What do you have?</legend>
       {#each KINDS as k (k.id)}
         <label class="kind">
-          <input type="radio" name="kind" value={k.id} bind:group={kind} disabled={sending} />
+          <input type="radio" name="kind" value={k.id} bind:group={kind} disabled={sending || needsComputer(k.id)} />
           <span class="kind-body">
             {#if k.id === 'pdf'}
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
@@ -162,7 +214,7 @@
               >
             {/if}
             <strong>{k.name}</strong>
-            <small>{k.what}</small>
+            <small>{needsComputer(k.id) ? "Needs the score reader, which is off" : k.what}</small>
           </span>
         </label>
       {/each}
@@ -172,16 +224,21 @@
       ondragover={(e) => {
         e.preventDefault();
         over = true;
+        prepare();
       }}
       ondragleave={() => (over = false)}
       ondrop={drop}
+      onpointerdown={prepare}
     >
       <span class="lines" aria-hidden="true">
         <i style="--vc: var(--v1)"></i><i style="--vc: var(--v2)"></i><i style="--vc: var(--v3)"></i><i
           style="--vc: var(--v4)"
         ></i>
       </span>
-      {#if sending}
+      {#if sending && offline}
+        <strong>Opening it here, in your browser…</strong>
+        <span class="bar indeterminate" style="width: min(320px, 80%)"><i></i></span>
+      {:else if sending}
         <strong>Uploading…</strong>
         <span class="bar" style="width: min(320px, 80%)"><i style="width: {Math.round(sent * 100)}%"></i></span>
       {:else}
@@ -196,11 +253,21 @@
     {#if error}<p class="error" role="alert">{error}</p>{/if}
 
     <ul class="facts">
+      {#if offline && !needsComputer(kind)}
+        <li>
+          With the score reader off, this file is read here, in your browser. The first one takes a few seconds longer while
+          the reader loads.
+        </li>
+      {/if}
       {#each FACTS[kind] as fact}<li>{fact}</li>{/each}
-      <li>
-        Your file is deleted when you leave. If reading goes wrong, it may be sent to the developer in an error report —
-        you'll be told when that happens.
-      </li>
+      {#if offline && !needsComputer(kind)}
+        <li>Your file stays in this browser: nothing is uploaded, and no error report is sent.</li>
+      {:else}
+        <li>
+          Your file is deleted when you leave. If reading goes wrong, it may be sent to the developer in an error report —
+          you'll be told when that happens.
+        </li>
+      {/if}
     </ul>
   </div>
 </div>

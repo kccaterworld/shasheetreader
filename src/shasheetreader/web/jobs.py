@@ -21,7 +21,7 @@ from enum import StrEnum
 from functools import partial
 from pathlib import Path
 
-from shasheetreader.core.normalize import MusicXmlError, parse_musicxml
+from shasheetreader.core.normalize import MusicXmlError
 from shasheetreader.omr.base import (
     InvalidPdfError,
     OmrBackend,
@@ -40,6 +40,7 @@ from shasheetreader.reporting.service import (
 from shasheetreader.video.convert import VideoPdf, video_to_pdf
 from shasheetreader.video.frames import VideoError
 from shasheetreader.web.config import WebConfig
+from shasheetreader.web.scores import NO_VOICES, NoVoicesError, check_edit, read_sung
 from shasheetreader.web.shares import Shared
 from shasheetreader.web.summary import player_payload
 
@@ -77,11 +78,6 @@ STAGE_FAILURE = {
     Stage.ANALYZING: "The music was read, but it could not be sorted into voices.",
     Stage.EXPORTING: "The voices were found, but the MIDI files could not be written.",
 }
-NO_VOICES = "No singing parts were found in this score."
-
-
-class NoVoicesError(Exception):
-    """The score was read but nothing in it is sung (or nothing was recognized at all)."""
 
 
 @dataclass
@@ -382,14 +378,11 @@ class JobQueue:
         scores again takes under a second, too little to wait behind a scan for.
         """
         with job.edit_lock:
-            if parse_musicxml(data).find("part/measure") is None:
-                raise MusicXmlError("This score has no measures.")
+            check_edit(data)
             draft = job.workdir / f"edited-{job.edits + 1}.musicxml"
             draft.write_bytes(data)
             try:
-                analysis = analyze(draft, job.omr, fallback_title=title_from_filename(job.filename))
-                if not analysis.score.voices:
-                    raise NoVoicesError(", ".join(analysis.score.warnings) or "no sung notes")
+                analysis = read_sung(draft, job.filename, job.omr)
             except BaseException:
                 draft.unlink(missing_ok=True)
                 raise

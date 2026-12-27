@@ -39,21 +39,9 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.types import Scope
 
-from shasheetreader.core.midi import (
-    Channel,
-    Mix,
-    file_names,
-    sanitize,
-    write_isolated,
-    write_predominant,
-)
-from shasheetreader.core.midi_import import MidiError, midi_to_musicxml
-from shasheetreader.core.normalize import (
-    MAX_MUSICXML_BYTES,
-    MusicXmlError,
-    musicxml_bytes,
-    parse_musicxml,
-)
+from shasheetreader.core.midi import Mix, sanitize
+from shasheetreader.core.midi_import import MidiError
+from shasheetreader.core.normalize import MAX_MUSICXML_BYTES, MusicXmlError
 from shasheetreader.omr.audiveris import AudiverisBackend, find_audiveris
 from shasheetreader.omr.base import InvalidPdfError, OmrBackend
 from shasheetreader.pipeline import Order, export_files, title_from_filename
@@ -61,15 +49,24 @@ from shasheetreader.reporting.report import UserNote
 from shasheetreader.reporting.service import PDF_NOTICE, Reporter, report_for_user
 from shasheetreader.video.frames import VideoError, is_video, probe
 from shasheetreader.web.config import WebConfig
-from shasheetreader.web.jobs import Job, JobQueue, NoVoicesError, ReportSender, State
+from shasheetreader.web.jobs import Job, JobQueue, ReportSender, State
 from shasheetreader.web.ratelimit import RateLimiter, client_ip
+from shasheetreader.web.scores import (
+    NOT_SUNG_AFTER_EDIT,
+    NoVoicesError,
+    OptionError,
+    check_midi,
+    check_musicxml,
+    download_options,
+    is_midi,
+    is_musicxml,
+    write_voice,
+)
 from shasheetreader.web.shares import ShareError, Shares, SupabaseStore
 
 log = logging.getLogger(__name__)
 
 CHUNK = 1 << 20
-MIN_TEMPO, MAX_TEMPO = 20.0, 300.0
-MAX_VOLUME = 1.5  # a little above the featured level, for a quiet voice the user wants louder
 
 
 def check_pdf(path: Path) -> int:
@@ -99,39 +96,6 @@ def check_video(path: Path, max_minutes: float) -> None:
             f"This video is {info.seconds / 60:.0f} minutes long; videos of up to "
             f"{max_minutes:g} minutes can be read."
         )
-
-
-MUSICXML_SUFFIXES = (".musicxml", ".xml", ".mxl")
-
-
-def is_musicxml(path: Path) -> bool:
-    return path.suffix.lower() in MUSICXML_SUFFIXES
-
-
-def check_musicxml(upload: Path, dest: Path) -> Path:
-    """Upload-time check of MusicXML: a score with music in it. Written to `dest` as plain
-    MusicXML, unpacked if it came compressed, for the pipeline and the page's engraver."""
-    data = musicxml_bytes(upload)
-    if parse_musicxml(data).find("part/measure") is None:
-        raise MusicXmlError("This MusicXML file has no music in it.")
-    dest.write_bytes(data)
-    upload.unlink()
-    return dest
-
-
-MIDI_SUFFIXES = (".mid", ".midi")
-
-
-def is_midi(path: Path) -> bool:
-    return path.suffix.lower() in MIDI_SUFFIXES
-
-
-def check_midi(upload: Path, dest: Path) -> Path:
-    """Upload-time reading of MIDI: written out as MusicXML, which the job then reads like
-    any MusicXML upload."""
-    dest.write_bytes(midi_to_musicxml(upload.read_bytes()))
-    upload.unlink()
-    return dest
 
 
 GONE_LINK = "This link has expired or was taken down."
@@ -361,11 +325,7 @@ def create_app(
         except MusicXmlError as exc:
             raise HTTPException(400, exc.user_message) from exc
         except NoVoicesError as exc:
-            raise HTTPException(
-                422,
-                "After these changes no part is sung, so they were not saved. "
-                "Check the part names.",
-            ) from exc
+            raise HTTPException(422, NOT_SUNG_AFTER_EDIT) from exc
         except FileNotFoundError as exc:  # the job was removed meanwhile
             raise HTTPException(
                 404, "This score is no longer here. Please upload it again."
@@ -373,24 +333,10 @@ def create_app(
 
     def options(job: Job, order: str, tempo: float | None, featured: int | None,
                 vol: str | None, pan: str | None) -> tuple[Order, float, Mix]:  # fmt: skip
-        voices = job.analysis.score.voices
-        bpm = tempo or job.analysis.score.tempo_bpm
-        if not MIN_TEMPO <= bpm <= MAX_TEMPO:
-            raise HTTPException(422, f"Tempo must be {MIN_TEMPO:g}-{MAX_TEMPO:g} BPM.")
-        mix = Mix.default(voices)
-        if featured is not None:
-            if not 0 <= featured < len(voices):
-                raise HTTPException(422, "No such voice to feature.")
-            mix = Mix.default(voices, featured=voices[featured].voice_id)
-        if vol is not None or pan is not None:
-            volumes = _floats(vol, len(voices), 0.0, MAX_VOLUME, "vol")
-            pans = _floats(pan, len(voices), -1.0, 1.0, "pan")
-            for i, voice in enumerate(voices):
-                old = mix.channels[voice.voice_id]
-                mix.channels[voice.voice_id] = Channel(
-                    volumes[i] if volumes else old.volume, pans[i] if pans else old.pan
-                )
-        return Order(order), bpm, mix
+        try:
+            return download_options(job.analysis, order, tempo, featured, vol, pan)
+        except OptionError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     def scratch(job: Job) -> Path:
         """A folder for one download, inside the job's so session cleanup catches leftovers."""
@@ -410,20 +356,12 @@ def create_app(
         pan: Annotated[str | None, Query()] = None,
     ) -> FileResponse:
         job = finished(job_id)
-        analysis = job.analysis
-        if not 0 <= voice < len(analysis.score.voices):
+        if not 0 <= voice < len(job.analysis.score.voices):
             raise HTTPException(404, "No such voice.")
         the_order, bpm, mix = options(job, order, tempo, featured, vol, pan)
-        target = analysis.score.voices[voice]
-        name = file_names(analysis.score, target)[0 if kind == "isolated" else 1]
         folder = scratch(job)
-        events, measures = analysis.events(the_order), analysis.measures(the_order)
-        if kind == "isolated":
-            own = [e for e in events if e.voice_id == target.voice_id]
-            write_isolated(folder / name, target, own, measures, bpm)
-        else:
-            write_predominant(folder / name, analysis.score, target, events, measures, bpm, mix)
-        return FileResponse(folder / name, media_type="audio/midi", filename=name,
+        path = write_voice(job.analysis, voice, kind, the_order, bpm, mix, folder)
+        return FileResponse(path, media_type="audio/midi", filename=path.name,
                             background=BackgroundTask(shutil.rmtree, folder, True))  # fmt: skip
 
     @app.get("/api/jobs/{job_id}/all.zip")
@@ -550,18 +488,3 @@ class Frontend(StaticFiles):
             "public, max-age=31536000, immutable" if hashed else "no-cache"
         )
         return response
-
-
-def _floats(raw: str | None, count: int, low: float, high: float, name: str) -> list[float]:
-    """ "1,0.5,0.5" -> one value per voice, each within [low, high]; None when not given."""
-    if raw is None:
-        return []
-    try:
-        values = [float(v) for v in raw.split(",")]
-    except ValueError as exc:
-        raise HTTPException(422, f"{name} must be numbers separated by commas.") from exc
-    if len(values) != count:
-        raise HTTPException(422, f"{name} needs one value per voice ({count}).")
-    if not all(low <= v <= high for v in values):
-        raise HTTPException(422, f"{name} values must be between {low:g} and {high:g}.")
-    return values

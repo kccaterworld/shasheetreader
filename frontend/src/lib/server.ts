@@ -16,6 +16,10 @@ const env = (import.meta as { env?: Record<string, string | undefined> }).env;
 export const servers = parseServers(env?.VITE_SERVERS ?? '');
 
 let base = '';
+let none = false;
+
+/** No computer answered: files that need none open in the browser instead (lib/local.ts). */
+export const offline = () => none;
 
 /** A path on the server in use: "/api/jobs" -> "https://pc.example.ts.net/api/jobs". */
 export const at = (path: string) => base + path;
@@ -46,5 +50,6 @@ export async function connect(): Promise<boolean> {
   if (!servers.length) return true;
   const url = await choose(servers, (u) => healthy(u));
   if (url) base = url;
-  return url !== null;
+  none = url === null;
+  return !none;
 }

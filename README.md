@@ -219,8 +219,10 @@ Space's logs after the first upload, and if the count is above one for every vis
 **From your own computers, with the page on GitHub Pages.** The same workflow publishes the
 page alone to GitHub Pages when the repository variable `SERVERS` lists your computers'
 addresses; the reading is then done by whichever of them is on, each one served through Tailscale
-Funnel by `deploy/self-host.sh`. The page finds the first in the list that answers and says so
-when none does. Setup and details: [deploy/self-hosting.md](deploy/self-hosting.md).
+Funnel by `deploy/self-host.sh`. The page finds the first in the list that answers. When none
+does, MusicXML and MIDI files still open: the server's own Python reads them in the browser,
+under Pyodide (`web/browser.py`); only scans, shared links and reports wait for a computer. Setup
+and details: [deploy/self-hosting.md](deploy/self-hosting.md).
 
 ### Error reporting
 

@@ -193,9 +193,10 @@ Press Ctrl+C when you're done.
   once whether it's on (`/api/health`, 5 seconds each) and uses the first in the list that
   answers. Everything after that, uploads, the player, downloads, shared links, goes to that
   computer.
-- **When none is on,** the page says the score reader is off right now. It checks again every 30
-  seconds and has a Try again button. A shared link opened then waits on that page and opens as
-  soon as a computer is back.
+- **When none is on,** MusicXML and MIDI files still open, read in the browser (see [When no
+  computer is on](#when-no-computer-is-on)); PDFs and videos wait. The page checks again every 30
+  seconds and has a Check again button. A shared link opened then waits on a page saying the
+  score reader is off, and opens as soon as a computer is back.
 - **The page picks a computer once, when it opens.** If that computer goes off while someone is
   using it, their requests fail until they reload. A score being read, or open in the player,
   lives in that computer's memory, so it's lost anyway, just as on a restart. Shared links
@@ -240,41 +241,47 @@ ALLOWED_ORIGINS=http://127.0.0.1:8090 uv run shasheetreader-web --port 8001
 
 ## When no computer is on
 
-Everything except reading PDFs and videos could work from the Pages site alone. The part that
-turns MusicXML into voices, playback data and MIDI is about 3,300 lines of plain Python
-(`core/`, `pipeline.py`, `web/summary.py`), using only the standard library and `mido`. The
-player, practice tools and score editor already run in the browser.
+The page still opens MusicXML and MIDI files: it reads them in the browser, with the server's own
+Python running under Pyodide (Python compiled for browsers). Reading scans, shared links and
+problem reports need a computer.
 
-| Feature | Without a computer? | How |
-| --- | --- | --- |
-| Opening MusicXML / .mxl | Yes | the musical part runs in the browser |
-| Opening MIDI files | Yes | the MIDI import is the same kind of plain Python |
-| Player, practice, pitch check, editor | Already | Verovio and Web Audio |
-| Saving corrections | Yes | the score is read again in the browser |
-| Downloads (MIDI, zip, MusicXML) | Yes | the files are made in the browser |
-| Shared links | Yes, with a change | the share requests move to Supabase's own functions; the secret key stays off the page |
-| Problem reports | Partly | through a Supabase function too (they need the Brevo/Discord secrets), or a pre-filled email |
-| Reading PDFs and videos | No | Audiveris is a Java program using Tesseract OCR, with no browser version |
+| Feature | Without a computer |
+| --- | --- |
+| Opening MusicXML, .mxl and MIDI files | Yes, read in the browser |
+| Player, practice, pitch check, editor | Yes |
+| Saving corrections | Yes, read again in the browser |
+| Downloads (MIDI, zip, MusicXML) | Yes, made in the browser: the same files a computer makes |
+| Reading PDFs and videos | No: Audiveris is a Java program with no browser version |
+| Shared links, opening or making | No: they need the computers' Supabase key (they could move to Supabase's own functions) |
+| Problem reports | No: they need the Brevo and Discord keys |
 
-Not built yet. With it, when no computer answers, the page would still accept MusicXML and MIDI
-files, and say the reader is offline only for PDFs and videos. Today it says so for everything.
+- **On the page:** the upload page says the score reader is off, offers MusicXML and MIDI, and
+  keeps looking for a computer. Once one answers, new files go to it; a score already open in the
+  browser stays there. A score opened in the browser says so in the player, without the Share and
+  Report buttons.
+- **Nothing is uploaded.** The score stays in the browser tab. A reload finds it again, from the
+  tab's session storage, if it fits there (a few MB).
+- **What loads:** Pyodide, and the two packages the score code needs besides the standard library
+  (`mido` and `packaging`, the very wheels `uv.lock` pins, checked against its SHA-256). They're
+  served from the Pages site itself, under `pyodide-<version>/`, so the page still asks nothing of
+  anyone else. Only the Pages build carries them (`frontend/python-in-browser.ts`), and they load
+  only when someone opens a file with no computer on: about 6.5 MB, once, then from the browser's
+  cache.
+- **The same code:** a worker (`frontend/src/lib/local.worker.ts`) runs
+  `src/shasheetreader/web/browser.py`, which does what the server does for these files through
+  the same module (`web/scores.py`). `tests/test_browser.py` checks that both give the same player
+  and byte-identical downloads, and that the browser's code imports nothing the browser lacks.
+- **Speed:** about half as fast as on a computer. The first file takes about 3 seconds once the
+  6.5 MB have arrived, most of it starting Pyodide. After that, a chorale opens in a tenth of a
+  second and a 9-voice, 120-bar score in about 3 seconds; a whole book such as Carmina Burana (1,500 bars, 21 voices)
+  takes about 3 minutes.
 
-There are two ways to move the musical part:
-
-1. **Pyodide (Python compiled to run in browsers): recommended.** The existing Python runs as is,
-   so there's still one codebase. It needs one refactor: `pipeline.py` loads the video code
-   (numpy, PyMuPDF, ONNX) at the top, and that must load only when needed. Pyodide's package is
-   13.9 MB unpacked, loaded only when needed, in the same range as Verovio's 9.5 MB. It runs slower
-   than on the server: most scores take under half a second there and the largest 20 seconds, so
-   measure the large ones first.
-2. **Rewriting it in TypeScript.** Lighter and faster in the browser, but two copies of the same
-   logic to keep in step. Each could be checked against the Python on the eval scores.
-
-Once this runs in the browser, MusicXML and MIDI files wouldn't need a computer even when one is
-on. The computers would only read scans.
+Later, MusicXML and MIDI files could open in the browser even with a computer on, leaving the
+computers only scans.
 
 ## Sources
 
+- [Pyodide](https://pyodide.org/)
 - [Install WSL](https://learn.microsoft.com/en-us/windows/wsl/install)
 - [Installing uv](https://docs.astral.sh/uv/getting-started/installation/)
 - [Node.js from NodeSource](https://github.com/nodesource/distributions)

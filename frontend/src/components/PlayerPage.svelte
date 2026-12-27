@@ -30,6 +30,13 @@
   let link = $state(status.link);
   let xml = $state('');
   let error = $state('');
+  let downloadError = $state('');
+  // Opened in this browser while no computer was on (lib/local.ts): its files are made here, and
+  // sharing and problem reports wait for a computer.
+  // svelte-ignore state_referenced_locally (each score gets a player of its own: App keys it by id)
+  const here = api.isLocal(jobId);
+  const get = (what: api.Download) => (e: MouseEvent) =>
+    api.downloadClick(e, jobId, what, query, (m) => (downloadError = m));
 
   let order = $state<Order>('performed');
   let bpm = $state(100);
@@ -245,9 +252,11 @@
       <div class="actions">
         <ThemePicker />
         {#if status.sharing}<button class="btn ghost" onclick={() => (shareOpen = true)}>Share</button>{/if}
-        <button class="btn ghost" onclick={() => (reportOpen = true)}>Report a problem</button>
+        {#if !here}<button class="btn ghost" onclick={() => (reportOpen = true)}>Report a problem</button>{/if}
         <button class="btn ghost" onclick={leave}>New score</button>
-        <a class="btn primary" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>Download all</a>
+        <a class="btn primary" href={api.zipUrl(jobId, query)} download={player.downloads.zip} onclick={get({ kind: 'zip' })}
+          >Download all</a
+        >
       </div>
     </header>
 
@@ -339,6 +348,11 @@
           {#if warnCount}<span class="badge">{warnCount}</span>{/if}
         </div>
         {#if status.report?.notice}<p class="notice notice-banner" role="note">{status.report.notice}</p>{/if}
+        {#if here}
+          <p class="notice notice-banner" role="note">
+            Opened here in your browser, as the score reader is off. Sharing and problem reports work again once it's on.
+          </p>
+        {/if}
         {#if player.warnings.length}
           <ul>
             {#each player.warnings as w}
@@ -362,16 +376,18 @@
 
       <section class="downloads" aria-label="Downloads">
         <div class="panel-head"><h2>Downloads</h2></div>
-        <a class="dl-all" href={api.zipUrl(jobId, query)} download={player.downloads.zip}>
+        <a class="dl-all" href={api.zipUrl(jobId, query)} download={player.downloads.zip} onclick={get({ kind: 'zip' })}>
           <span>Everything</span><small>{player.downloads.files} MIDI files · zip</small>
         </a>
         <ul class="dl-list">
           {#each player.voices as voice, i (voice.id)}
             <li style="--vc: {voiceColour(i)}">
               <span class="swatch"></span><span class="dl-name">{voice.name}</span>
-              <a class="dl" href={api.midiUrl(jobId, i, 'isolated', query)} download={voice.files.isolated}>Alone</a>
+              <a class="dl" href={api.midiUrl(jobId, i, 'isolated', query)} download={voice.files.isolated}
+                onclick={get({ kind: 'midi', voice: i, part: 'isolated' })}>Alone</a
+              >
               <a class="dl" href={api.midiUrl(jobId, i, 'predominant', query)} download={voice.files.predominant}
-                >Practice mix</a
+                onclick={get({ kind: 'midi', voice: i, part: 'predominant' })}>Practice mix</a
               >
             </li>
           {/each}
@@ -379,11 +395,12 @@
         {#if unsaved}
           <p class="notice" role="note">Downloads and links hold the score as last saved. Save your corrections to include them.</p>
         {/if}
+        {#if downloadError}<p class="error" role="alert">{downloadError}</p>{/if}
         <p class="fine">
           Files follow the player: {order === 'performed' ? 'repeats played out' : 'as written'}, {bpm} BPM, and
           practice mixes use the mixer. The score itself:
           <a href={api.scoreUrl(jobId)} download={`${(player.title || player.filename).replace(/\.[a-z0-9]+$/i, '')}.musicxml`}
-            >MusicXML</a
+            onclick={get({ kind: 'score' })}>MusicXML</a
           >.
         </p>
       </section>

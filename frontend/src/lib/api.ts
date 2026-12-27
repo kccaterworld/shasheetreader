@@ -1,14 +1,11 @@
-import { at } from './server';
+import { ApiError } from './errors';
+import * as local from './local';
+import { at, offline } from './server';
 import type { Channel, JobStatus, Order, Player, ReportResult, ShareMade } from './types';
 
-export class ApiError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
+export { ApiError } from './errors';
+/** Opened in this browser while no computer was on (lib/local.ts), not on a server. */
+export const isLocal = local.isLocal;
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
@@ -30,8 +27,10 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
-/** Upload with progress: fetch cannot report upload progress, XMLHttpRequest can. */
+/** Upload with progress: fetch cannot report upload progress, XMLHttpRequest can. With no
+ * computer on, the file opens in this browser instead, if it is one that needs none. */
 export function upload(file: File, onProgress: (fraction: number) => void): Promise<JobStatus> {
+  if (offline()) return local.open(file);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const form = new FormData();
@@ -53,11 +52,14 @@ export function upload(file: File, onProgress: (fraction: number) => void): Prom
   });
 }
 
-export const jobStatus = (id: string) => call<JobStatus>(at(`/api/jobs/${id}`));
-export const player = (id: string) => call<Player>(at(`/api/jobs/${id}/player`));
-export const deleteJob = (id: string) => call<void>(at(`/api/jobs/${id}`), { method: 'DELETE' });
+export const jobStatus = (id: string) =>
+  isLocal(id) ? local.status(id) : call<JobStatus>(at(`/api/jobs/${id}`));
+export const player = (id: string) => (isLocal(id) ? local.player(id) : call<Player>(at(`/api/jobs/${id}/player`)));
+export const deleteJob = (id: string) =>
+  isLocal(id) ? local.close(id) : call<void>(at(`/api/jobs/${id}`), { method: 'DELETE' });
 
 export async function musicxml(id: string): Promise<string> {
+  if (isLocal(id)) return local.musicxml(id);
   const response = await fetch(scoreUrl(id));
   if (!response.ok) throw new ApiError(response.status, 'The score could not be loaded.');
   return response.text();
@@ -66,11 +68,13 @@ export async function musicxml(id: string): Promise<string> {
 /** Keep the score as corrected in the editor: the server reads it again and every track,
  * download and new link follows. Returns the player for the corrected score. */
 export const saveScore = (id: string, xml: string) =>
-  call<Player>(at(`/api/jobs/${id}/score.musicxml`), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml' },
-    body: xml,
-  });
+  isLocal(id)
+    ? local.save(id, xml)
+    : call<Player>(at(`/api/jobs/${id}/score.musicxml`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/vnd.recordare.musicxml+xml' },
+        body: xml,
+      });
 
 export function report(id: string, note: string, measure: number | null, voice: string): Promise<ReportResult> {
   return call(at(`/api/jobs/${id}/report`), {
@@ -93,7 +97,7 @@ export const takeDown = (link: string, token: string) =>
 
 /** Tell the server the page is going; a reload within its grace period reclaims the job. */
 export function closing(id: string) {
-  navigator.sendBeacon?.(at(`/api/jobs/${id}/close`));
+  if (!isLocal(id)) navigator.sendBeacon?.(at(`/api/jobs/${id}/close`)); // a local one waits for the reload
 }
 
 /** Download links follow the player: order, tempo and the mixer (spec §8.1). */
@@ -113,3 +117,14 @@ export const midiUrl = (id: string, voice: number, kind: 'isolated' | 'predomina
 export const zipUrl = (id: string, query: string) => at(`/api/jobs/${id}/all.zip?${query}`);
 /** The score as last saved, MusicXML. */
 export const scoreUrl = (id: string) => at(`/api/jobs/${id}/score.musicxml`);
+
+/** What the player offers to download. */
+export type Download = { kind: 'zip' } | { kind: 'midi'; voice: number; part: 'isolated' | 'predominant' } | { kind: 'score' };
+
+/** A download link's click. A server's links download by themselves; a score opened in this
+ * browser has its files made here, as the server would make them. */
+export function downloadClick(e: MouseEvent, id: string, what: Download, query: string, onError: (message: string) => void) {
+  if (!isLocal(id)) return;
+  e.preventDefault();
+  local.download(id, what, query).catch((err) => onError(err instanceof ApiError ? err.message : String(err)));
+}

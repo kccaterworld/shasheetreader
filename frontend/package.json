@@ -15,6 +15,7 @@
     "@tsconfig/svelte": "^5.0.9",
     "@types/node": "^26.6.12",
     "@xmldom/xmldom": "^0.9.12",
+    "pyodide": "314.0.8",
     "svelte": "^5.62.0",
     "svelte-check": "^4.8.1",
     "typescript": "~6.0.3",

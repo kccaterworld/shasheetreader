@@ -24,7 +24,6 @@ from shasheetreader.core.normalize import NormalizeReport, normalize
 from shasheetreader.core.performance import PerformedMeasure, expand
 from shasheetreader.core.voices import assign_voices
 from shasheetreader.omr.base import OmrBackend, OmrResult
-from shasheetreader.video.convert import video_to_pdf
 
 # Score-level warnings that send a report (spec §11.2): the classification fallback means the
 # exported tracks may include instruments or miss singers.
@@ -197,6 +196,10 @@ def convert_video(
 ) -> Conversion:
     """The pages a score video shows, read as a PDF of them. `progress(seconds_watched,
     seconds_total)` follows the finding of pages. VideoError and OmrError propagate."""
+    # Here, not at the top: the video reader brings numpy, PyMuPDF and ONNX, which the page's own
+    # copy of this module, running in the browser for MusicXML and MIDI, has none of.
+    from shasheetreader.video.convert import video_to_pdf
+
     found = video_to_pdf(video, workdir / "video" / f"{video.stem}.pdf", progress)
     omr = backend.recognize(found.pdf, workdir / "omr")
     found.annotate(omr)

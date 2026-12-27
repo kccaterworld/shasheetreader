@@ -17,7 +17,9 @@
   let initial = $state<JobStatus | null>(null);
   let message = $state('');
 
-  // Built for GitHub Pages, the page first finds the computer that is on (lib/server.ts).
+  // Built for GitHub Pages, the page first finds the computer that is on (lib/server.ts). With
+  // none on, MusicXML and MIDI files open in the browser (lib/local.ts), and the page keeps
+  // looking, now and then and at a press, for scans and shared links.
   let reach = $state<'finding' | 'online' | 'offline'>(servers.length ? 'finding' : 'online');
   async function find(): Promise<boolean> {
     const on = await connect();
@@ -25,6 +27,11 @@
     return on;
   }
   if (servers.length) void find();
+  $effect(() => {
+    if (reach !== 'offline') return;
+    const timer = window.setInterval(find, 30_000);
+    return () => window.clearInterval(timer);
+  });
 
   $effect(() => {
     const sync = () => {
@@ -90,10 +97,10 @@
   <div class="loading" style="min-height:100vh">
     <span class="bar indeterminate" style="width:220px"><i></i></span>Finding the score reader…
   </div>
-{:else if reach === 'offline'}
+{:else if link && !jobId && reach === 'offline'}
   <div class="page">
     <header class="topbar"><Brand /><ThemePicker /></header>
-    <div class="stage-wrap"><Offline retry={find} shared={!!link} /></div>
+    <div class="stage-wrap"><Offline retry={find} /></div>
     {@render credits()}
   </div>
 {:else if link && !jobId}
@@ -110,7 +117,7 @@
 {:else}
   <div class="page">
     <header class="topbar"><Brand /><ThemePicker /></header>
-    <div class="stage-wrap"><Upload onstarted={started} {message} /></div>
+    <div class="stage-wrap"><Upload onstarted={started} {message} offline={reach === 'offline'} onretry={find} /></div>
     {@render credits()}
   </div>
 {/if}

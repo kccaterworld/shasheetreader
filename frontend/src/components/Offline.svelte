@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-
-  // No computer that reads scores is on. Ask again now and then, and at a press.
-  let { retry, shared = false }: { retry: () => Promise<boolean>; shared?: boolean } = $props();
+  // A shared link, opened while no computer that reads scores is on: it needs one, since the
+  // shared score is kept with the computers' database. The page asks again every 30 seconds
+  // (App.svelte), and at a press.
+  let { retry }: { retry: () => Promise<boolean> } = $props();
 
   let checking = $state(false);
 
@@ -15,11 +15,6 @@
       checking = false;
     }
   }
-
-  onMount(() => {
-    const timer = window.setInterval(check, 30_000);
-    return () => window.clearInterval(timer);
-  });
 </script>
 
 <div class="panel offline">
@@ -28,9 +23,8 @@
     <div class="lede">
       <h1>The score reader is <span>off right now.</span></h1>
       <p>
-        Scores are read on a computer that isn't switched on at the moment.
-        {shared ? 'This shared score opens' : 'Uploads work again'} as soon as it is back; this page checks by itself
-        every 30 seconds.
+        Shared scores are kept with the computer that reads scores, which isn't switched on at the moment. This
+        one opens as soon as it is back; this page checks by itself every 30 seconds.
       </p>
     </div>
     <div class="row-buttons">
