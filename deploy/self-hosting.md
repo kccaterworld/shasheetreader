@@ -120,6 +120,29 @@ Serving until Ctrl+C.
 Your computer is public only while this runs. Ctrl+C stops the server and makes the computer
 private again.
 
+After the first setup, you can use the interactive control console instead:
+
+```bash
+deploy/self-host-console.sh
+```
+
+It runs the same `self-host.sh` in the background and lets you control it from the original
+terminal:
+
+```text
+start    start the server and Funnel
+stop     close Funnel and stop the server
+pause    close Funnel but leave the server running locally
+restart  stop and start everything again
+status   show whether the server and Funnel are running
+logs     print a command for watching output in another terminal
+quit     stop everything and leave the console
+```
+
+`pause` makes the computer private while leaving the server warm for a quick `start`. The first
+time setup still needs `deploy/self-host.sh` in a terminal because it may ask questions and for
+your Linux password.
+
 ## 8. Check that it works
 
 - On your phone, with Wi-Fi off, open the address the script printed. The upload page should
@@ -140,22 +163,27 @@ Open Ubuntu and run:
 ```bash
 cd ~/shasheetreader
 git pull
-deploy/self-host.sh
+deploy/self-host-console.sh
 ```
 
 `git pull` keeps your server in step with the page, which changes whenever Kemal publishes a new
-version. While the script runs:
+version. At the `shasheetreader>` prompt, type `start` to begin hosting. While it runs:
 
 - keep the Ubuntu window open, and the computer awake and online. In Windows, set Settings > System > Power to never sleep while plugged in;
 - uploads come in through your internet connection, and the reading uses your computer's processor and memory. A long score can take a while, and uploads are limited to 500 MB;
 - if another computer on the list is on too, that's fine: the page uses the first one on the list that answers.
 
-Press Ctrl+C when you're done.
+Type `stop` when you're done, or `quit` to stop everything and leave the console. Ctrl+C also
+stops everything.
 
 The server's messages are also kept in `logs/server.log` in the `shasheetreader` folder, so you
 can look back after closing the window. Older ones are in `server.log.1` to `server.log.5`, and
 the oldest are deleted as new ones come. These files hold links to people's scores: don't
 post them anywhere public. To keep no log file, add a line `LOG_FILE=` to `.env`.
+
+To watch output in another terminal, type `logs` in the control console and run the suggested
+`tail -F` command. The console output is in `logs/self-host-console.log`; the server's application
+log remains in `logs/server.log`.
 
 ## If something goes wrong
 
