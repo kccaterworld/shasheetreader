@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Serve shasheetreader from this computer to the internet through Tailscale Funnel until Ctrl+C:
 # builds the page, starts the server with an upload limit, opens the Funnel, and closes both on
-# the way out. On a computer not set up yet it first installs Tailscale (after asking), signs it
-# in, and lets your Linux user open Funnels; those steps ask for your Linux password.
-# See deploy/self-hosting.md.
+# the way out. On a computer not set up yet it first fetches what the server needs (Audiveris,
+# its OCR languages and the libraries its Java needs, after asking), then installs Tailscale
+# (after asking), signs it in, and lets your Linux user open Funnels. Installing asks for your
+# Linux password. uv and Node.js must be installed first: see deploy/self-hosting.md.
 #
 # Usage: deploy/self-host.sh [port]
 #   port            where the server listens on this computer (default 8000)
@@ -43,6 +44,84 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+
+# --- What the server needs, set up once per computer ------------------------------------------
+
+command -v uv >/dev/null || fail "uv is not installed: see step 3 of deploy/self-hosting.md."
+command -v node >/dev/null || fail "Node.js is not installed: see step 3 of deploy/self-hosting.md."
+node -e 'const [a, b] = process.versions.node.split(".").map(Number);
+         process.exit(a > 22 || (a === 22 && b >= 12) || (a === 20 && b >= 19) ? 0 : 1)' ||
+  fail "Node.js $(node -v) is too old to build the page: see step 3 of deploy/self-hosting.md."
+
+# Audiveris reads the scores. These are the Dockerfile's version and checksums.
+AUDIVERIS_VERSION=5.11.0
+AUDIVERIS_SHA256=f20113aaa33b3149ec8d6a09b2a7963360e65fafd92d69389987a85bbc3ec7a3
+TESSDATA_SHA256=(
+  "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047  eng.traineddata"
+  "790fc854bc28655aa70a776e3e014548bd42e8811847b84a61c9e53ef0b0ea2c  lat.traineddata"
+  "896b3b4956503ab9daa10285db330881b2d74b70d889b79262cc534b9ec699a4  deu.traineddata"
+)
+tessdata="$HOME/.config/AudiverisLtd/audiveris/tessdata"
+
+# Where the server looks: AUDIVERIS_BIN, then tools/, then the PATH.
+have_audiveris() {
+  [[ -n ${AUDIVERIS_BIN:-} ]] || grep -qs '^AUDIVERIS_BIN=' .env ||
+    [[ -x tools/audiveris/opt/audiveris/bin/Audiveris ]] ||
+    command -v Audiveris >/dev/null || command -v audiveris >/dev/null
+}
+# Without its OCR languages Audiveris reads no part names and no lyrics.
+have_ocr() { [[ -s $tessdata/eng.traineddata && -s $tessdata/lat.traineddata && -s $tessdata/deu.traineddata ]]; }
+
+if ! have_audiveris || ! have_ocr; then
+  what=()
+  have_audiveris || what+=("Audiveris, which reads the scores (75 MB, into tools/)")
+  have_ocr || what+=("its OCR languages (50 MB, into ~/.config/AudiverisLtd)")
+  list=$(printf '%s and ' "${what[@]}")
+  interactive || fail "Missing: ${list% and }. Run deploy/self-host.sh in a terminal to download it."
+  echo "Missing: ${list% and }."
+  [[ $(ask "Download now? [y/N]") == [yY]* ]] || fail "Nothing downloaded."
+  if ! have_audiveris; then
+    deb=tools/downloads/audiveris/Audiveris-$AUDIVERIS_VERSION-ubuntu24.04-x86_64.deb
+    mkdir -p "$(dirname "$deb")"
+    curl -fL --progress-bar -o "$deb.part" \
+      "https://github.com/Audiveris/audiveris/releases/download/$AUDIVERIS_VERSION/${deb##*/}"
+    echo "$AUDIVERIS_SHA256  $deb.part" | sha256sum -c --quiet - ||
+      fail "The Audiveris download is not the expected file; nothing was installed."
+    mv "$deb.part" "$deb"
+    dpkg-deb -x "$deb" tools/audiveris
+  fi
+  if ! have_ocr; then
+    mkdir -p "$tessdata"
+    for line in "${TESSDATA_SHA256[@]}"; do
+      sum=${line%% *} file=${line##* }
+      curl -fL --progress-bar -o "$tessdata/$file.part" \
+        "https://github.com/tesseract-ocr/tessdata/raw/4.1.0/$file"
+      echo "$sum  $tessdata/$file.part" | sha256sum -c --quiet - ||
+        fail "The OCR download $file is not the expected file; it was not installed."
+      mv "$tessdata/$file.part" "$tessdata/$file"
+    done
+  fi
+fi
+
+# Audiveris's Java needs these even with no screen (the Dockerfile installs the same).
+JAVA_PACKAGES="fontconfig fonts-dejavu-core libasound2t64 libx11-6 libxext6 libxi6 libxrender1 libxtst6"
+missing=()
+libs=$("$(command -v ldconfig || echo /sbin/ldconfig)" -p)
+for lib in libX11.so.6 libXext.so.6 libXi.so.6 libXrender.so.1 libXtst.so.6 libasound.so.2 \
+  libfontconfig.so.1; do
+  grep -q "[[:space:]]$lib " <<<"$libs" || missing+=("$lib")
+done
+[[ -n $(fc-list 2>/dev/null | head -1) ]] || missing+=("a font")
+if ((${#missing[@]})); then
+  interactive || fail "Audiveris needs what this computer lacks (${missing[*]}). Install it with:
+  sudo apt-get install -y $JAVA_PACKAGES"
+  echo "Audiveris needs what this computer lacks: ${missing[*]}."
+  [[ $(ask "Install it now? It asks for your Linux password. [y/N]") == [yY]* ]] ||
+    fail "Nothing installed."
+  sudo apt-get update -qq
+  # shellcheck disable=SC2086 # a list of package names
+  sudo apt-get install -y $JAVA_PACKAGES
+fi
 
 # --- Tailscale, set up once per computer --------------------------------------------------------
 
@@ -86,8 +165,17 @@ if ss -ltn "sport = :$port" | grep -q LISTEN; then
   fail "Something already listens on port $port (an earlier server?). Stop it, or give another port."
 fi
 
+# npm notes what it installed in node_modules/.package-lock.json; a newer lock file means new
+# packages (after a git pull), and none means a fresh clone.
+if [[ frontend/package-lock.json -nt frontend/node_modules/.package-lock.json ]]; then
+  echo "Installing the page's packages..."
+  (cd frontend && npm ci --no-audit --no-fund --loglevel=error)
+fi
 echo "Building the page..."
-(cd frontend && npm run --silent build >/dev/null)
+# Vite warns on every build that Verovio's import for Node is left out of the page: harmless.
+(cd frontend && npm run --silent build 2>&1 >/dev/null |
+  { grep -v "externalized for browser compatibility" || true; } >&2)
+[[ -d .venv ]] || echo "Installing the server's Python and packages (the first time takes a few minutes)..."
 uv sync --quiet
 
 # A default for a setting given neither here nor in .env (the server reads .env itself, and a
@@ -119,5 +207,9 @@ done
 # The first time on a tailnet, Tailscale may print a link to allow Funnel or HTTPS and wait.
 tailscale funnel --bg "$port" || fail "Tailscale would not open the Funnel; its message is above."
 funnel=1
+address=$(tailscale status --json 2>/dev/null |
+  python3 -c "import sys, json; print(json.load(sys.stdin)['Self']['DNSName'].rstrip('.'))" \
+    2>/dev/null || true)
+[[ -n $address ]] && echo "This computer's address, for the page's list of computers: https://$address"
 echo "Serving until Ctrl+C."
 wait "$server"
