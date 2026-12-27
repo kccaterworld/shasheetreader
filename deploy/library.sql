@@ -1,0 +1,31 @@
+-- The chorus library (deploy/library/index.ts): run once in the Supabase project's SQL editor,
+-- after deploy/supabase.sql.
+--
+-- Every score read on the page is kept here, as compressed MusicXML, for anyone using the page to
+-- open again. Only the library function reaches it, with the project's secret key, which
+-- bypasses row level security. Row level security is on with no policies, so the publishable key
+-- reaches nothing here.
+
+create table if not exists public.library_scores (
+  id text primary key check (id ~ '^[A-Za-z0-9_-]{16}$'),
+  title text not null check (char_length(title) between 1 and 300),
+  filename text not null check (char_length(filename) between 1 and 200),
+  source text not null check (source in ('pdf', 'video', 'musicxml', 'midi')),
+  digest text not null check (digest ~ '^[0-9a-f]{64}$'),  -- SHA-256 of the score as first read
+  bytes integer not null check (bytes > 0),                 -- the stored score, compressed
+  corrected boolean not null default false,                 -- saved from the editor since
+  added_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+-- The same score read again is found by its digest, and kept once.
+create index if not exists library_scores_digest on public.library_scores (digest);
+create index if not exists library_scores_added_at on public.library_scores (added_at);
+
+alter table public.library_scores enable row level security;
+revoke all on public.library_scores from anon, authenticated;
+grant select, insert, update, delete on public.library_scores to service_role;
+
+-- The scores themselves: one file per score, private.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('library-scores', 'library-scores', false, 8388608, array['application/gzip'])
+on conflict (id) do nothing;

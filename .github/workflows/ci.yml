@@ -48,7 +48,8 @@ jobs:
       - run: npm run build
 
   report-function:
-    # deploy/send-report: the Supabase function that sends the page's error reports.
+    # The Supabase functions: deploy/send-report sends the page's error reports, deploy/library
+    # keeps the chorus library and opens shared links while no computer is on.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -58,6 +59,9 @@ jobs:
       - run: deno test --allow-env --allow-read=deploy/send-report --no-lock deploy/send-report/
         env:
           SEND_REPORT_TEST: "1"
+      - run: deno test --allow-env --allow-read=deploy/library --no-lock deploy/library/
+        env:
+          LIBRARY_TEST: "1"
 
   deploy:
     needs: [python, frontend]

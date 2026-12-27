@@ -1,0 +1,306 @@
+// deno test deploy/library/ (with LIBRARY_TEST=1, so importing doesn't serve)
+import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1';
+import { decodeBase64, encodeBase64 } from 'jsr:@std/encoding@1/base64';
+import { type Entry, type Env, handle } from './index.ts';
+
+const SCORE = '<?xml version="1.0"?>\n<!DOCTYPE score-partwise>\n<score-partwise version="4.0"><part-list/></score-partwise>';
+const OTHER = SCORE.replace('<part-list/>', '<part-list><score-part id="P1"/></part-list>');
+
+async function squeeze(data: string | Uint8Array): Promise<Uint8Array> {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function unsqueeze(data: Uint8Array): Promise<string> {
+  const stream = new Blob([data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return await new Response(stream).text();
+}
+const packed = async (xml: string | Uint8Array) => encodeBase64(await squeeze(xml));
+const sha256 = async (text: string) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+const ENV: Record<string, string> = {
+  SUPABASE_URL: 'https://ref.supabase.co',
+  SUPABASE_SECRET_KEYS: JSON.stringify({ default: 'sb_secret_x' }),
+  SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: 'sb_publishable_x' }),
+};
+const env = (changes: Record<string, string | undefined> = {}): Env => {
+  const all = { ...ENV, ...changes };
+  return { get: (name) => all[name] };
+};
+
+type Row = Record<string, unknown>;
+
+/** The parts of Supabase's PostgREST and Storage APIs the function uses, in memory. */
+function supabase(options: { failInsert?: boolean; down?: boolean } = {}) {
+  const tables: Record<string, Row[]> = { library_scores: [], shared_scores: [] };
+  const objects = new Map<string, Uint8Array>();
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const send = (async (input: string, init: RequestInit = {}) => {
+    const url = new URL(input);
+    const method = init.method ?? 'GET';
+    const headers = init.headers as Record<string, string>;
+    if (headers.apikey !== 'sb_secret_x') return json({ message: 'Invalid API key' }, 401);
+    if (options.down) return json({ message: 'unavailable' }, 503);
+
+    const rest = url.pathname.match(/^\/rest\/v1\/(\w+)$/);
+    if (rest) {
+      const name = rest[1];
+      const rows = tables[name];
+      const filters = [...url.searchParams].filter(([key]) => !['select', 'order', 'limit'].includes(key));
+      const matches = (row: Row) =>
+        filters.every(([key, filter]) => {
+          const [op, ...rest] = filter.split('.');
+          const value = rest.join('.');
+          if (op === 'eq') return String(row[key]) === value;
+          if (op === 'gte') return String(row[key]) >= value;
+          throw new Error(`no ${op} filter here`);
+        });
+      const select = url.searchParams.get('select');
+      const pick = (row: Row) => (select ? Object.fromEntries(select.split(',').map((c) => [c, row[c]])) : row);
+      let found = rows.filter(matches);
+      const order = url.searchParams.get('order');
+      if (order) {
+        const [column, way] = order.split('.');
+        found.sort((a, b) => String(a[column]).localeCompare(String(b[column])) * (way === 'desc' ? -1 : 1));
+      }
+      if (url.searchParams.has('limit')) found = found.slice(0, Number(url.searchParams.get('limit')));
+      switch (method) {
+        case 'HEAD':
+          return new Response(null, { headers: { 'content-range': `*/${found.length}` } });
+        case 'GET':
+          return json(found.map(pick));
+        case 'POST': {
+          if (options.failInsert) return json({ message: 'insert failed' }, 500);
+          const row = JSON.parse(String(init.body));
+          rows.push(row);
+          return json([pick(row)], 201);
+        }
+        case 'PATCH':
+          for (const row of found) Object.assign(row, JSON.parse(String(init.body)));
+          return json(found.map(pick));
+        case 'DELETE':
+          tables[name] = rows.filter((row) => !matches(row));
+          return json(found.map(pick));
+      }
+    }
+    const object = url.pathname.match(/^\/storage\/v1\/object\/([\w-]+)\/(.+)$/);
+    if (object) {
+      const key = `${object[1]}/${object[2]}`;
+      if (method === 'GET') {
+        const data = objects.get(key);
+        return data ? new Response(data as Uint8Array<ArrayBuffer>) : json({ statusCode: '404', error: 'not_found' }, 400);
+      }
+      if (method === 'POST') {
+        if (objects.has(key) && headers['x-upsert'] !== 'true') return json({ statusCode: '409', error: 'Duplicate' }, 400);
+        objects.set(key, new Uint8Array(init.body as Uint8Array));
+        return json({ Key: key });
+      }
+    }
+    const bucket = url.pathname.match(/^\/storage\/v1\/object\/([\w-]+)$/);
+    if (bucket && method === 'DELETE') {
+      for (const prefix of JSON.parse(String(init.body)).prefixes) objects.delete(`${bucket[1]}/${prefix}`);
+      return json([]);
+    }
+    return json({ message: `no ${method} ${url.pathname}` }, 404);
+  }) as typeof fetch;
+  return { tables, objects, send, library: () => tables.library_scores };
+}
+
+const FUNCTION = 'https://ref.supabase.co/functions/v1/library';
+function request(method: string, query = '', body?: unknown, headers: Record<string, string> = {}) {
+  return new Request(FUNCTION + query, {
+    method,
+    headers: { apikey: 'sb_publishable_x', 'Content-Type': 'application/json', ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+const NOW = new Date('2026-12-27T12:00:00Z');
+const at = (iso: string) => () => new Date(iso);
+const call = (db: ReturnType<typeof supabase>, req: Request, changes: Record<string, string | undefined> = {}, now = () => NOW) =>
+  handle(req, env(changes), db.send, now);
+
+async function added(db: ReturnType<typeof supabase>, xml = SCORE, more: Record<string, unknown> = {}, changes = {}) {
+  const response = await call(db, request('POST', '', { filename: 'My Way.pdf', source: 'pdf', data: await packed(xml), ...more }), changes);
+  return { status: response.status, body: await response.json() };
+}
+
+Deno.test('a score read is kept, listed, and opens as it was', async () => {
+  const db = supabase();
+  const { status, body } = await added(db, SCORE, { title: 'My Way' });
+  assertEquals(status, 201);
+  assertEquals(body.added, true);
+  const entry: Entry = body.entry;
+  assertMatch(entry.id, /^[A-Za-z0-9_-]{16}$/);
+  assertEquals([entry.title, entry.filename, entry.source, entry.corrected], ['My Way', 'My Way.pdf', 'pdf', false]);
+  assertEquals(entry.added_at, NOW.toISOString());
+  assertEquals(db.library()[0].digest, await sha256(SCORE));
+  assert(db.objects.has(`library-scores/${entry.id}.musicxml.gz`));
+
+  const listed = await (await call(db, request('GET'))).json();
+  assertEquals(listed.scores, [entry]);
+
+  const opened = await (await call(db, request('GET', `?id=${entry.id}`))).json();
+  assertEquals(opened.entry, entry);
+  assertEquals(await unsqueeze(decodeBase64(opened.data)), SCORE);
+});
+
+Deno.test('the same score read again is kept once', async () => {
+  const db = supabase();
+  const first = await added(db);
+  const again = await added(db, SCORE, { filename: 'my way (1).pdf' });
+  assertEquals(again.status, 200);
+  assertEquals(again.body.added, false);
+  assertEquals(again.body.entry.id, first.body.entry.id);
+  assertEquals(db.library().length, 1);
+  assertEquals((await added(db, OTHER)).status, 201);
+  assertEquals(db.library().length, 2);
+});
+
+Deno.test('names: folders are dropped, and the title comes from the file name when none is sent', async () => {
+  const db = supabase();
+  const { body } = await added(db, SCORE, { filename: 'C:\\Users\\choir\\Ave   Maria.musicxml', source: 'musicxml' });
+  assertEquals([body.entry.filename, body.entry.title], ['Ave Maria.musicxml', 'Ave Maria']);
+  const long = await added(db, OTHER, { title: 'x'.repeat(500) });
+  assertEquals(long.body.entry.title.length, 300);
+});
+
+Deno.test('what is not a gzipped MusicXML score within the limits is refused', async () => {
+  const db = supabase();
+  const refused = async (more: Record<string, unknown>, status: number, message: RegExp) => {
+    const { status: got, body } = await added(db, SCORE, more);
+    assertEquals(got, status, JSON.stringify(body));
+    assertMatch(body.error, message);
+  };
+  await refused({ data: 'not base64!' }, 400, /base64/);
+  await refused({ data: encodeBase64(new TextEncoder().encode(SCORE)) }, 400, /gzipped/);
+  await refused({ data: encodeBase64(new Uint8Array([0x1f, 0x8b, 1, 2, 3])) }, 400, /gzipped/);
+  await refused({ data: await packed('<html><body>hello</body></html>') }, 400, /not a MusicXML score/);
+  await refused({ data: await packed(new Uint8Array(65 * 1024 * 1024)) }, 413, /too large/);
+  await refused({ source: 'zip' }, 400, /source/);
+  await refused({ filename: '  ' }, 400, /filename/);
+  await refused({ filename: 7 }, 400, /filename/);
+  assertEquals(db.library().length, 0);
+  assertEquals(db.objects.size, 0);
+
+  const big = await call(db, request('POST', '', { filename: 'a.pdf', source: 'pdf', data: 'A'.repeat(9_100_000) }));
+  assertEquals(big.status, 413);
+  const notJson = await call(db, new Request(FUNCTION, { method: 'POST', headers: { apikey: 'sb_publishable_x' }, body: '{' }));
+  assertEquals(notJson.status, 400);
+});
+
+Deno.test('renaming, and corrections that take the old score’s place', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const later = at('2026-12-28T09:30:00Z');
+
+  const renamed = await call(db, request('PATCH', `?id=${entry.id}`, { title: '  My Way (SATB) ' }), {}, later);
+  assertEquals(renamed.status, 200);
+  assertEquals((await renamed.json()).entry.title, 'My Way (SATB)');
+
+  const corrected = await (await call(db, request('PATCH', `?id=${entry.id}`, { data: await packed(OTHER) }), {}, later)).json();
+  assertEquals([corrected.entry.corrected, corrected.entry.updated_at, corrected.entry.added_at], [true, '2026-12-28T09:30:00.000Z', entry.added_at]);
+  const opened = await (await call(db, request('GET', `?id=${entry.id}`))).json();
+  assertEquals(await unsqueeze(decodeBase64(opened.data)), OTHER);
+  // Found again by the score as first read, so reading the same file again finds the corrections.
+  const again = await added(db);
+  assertEquals([again.body.entry.id, again.body.entry.corrected], [entry.id, true]);
+
+  assertEquals((await call(db, request('PATCH', `?id=${entry.id}`, {}))).status, 400);
+  assertEquals((await call(db, request('PATCH', `?id=${entry.id}`, { data: await packed('<html/>') }))).status, 400);
+  assertEquals((await call(db, request('PATCH', '?id=AAAAAAAAAAAAAAAA', { title: 'x' }))).status, 404);
+});
+
+Deno.test('removing takes the score and its row', async () => {
+  const db = supabase();
+  const { entry } = (await added(db)).body;
+  const gone = await call(db, request('DELETE', `?id=${entry.id}`));
+  assertEquals(gone.status, 204);
+  assertEquals(db.library().length, 0);
+  assertEquals(db.objects.size, 0);
+  const again = await call(db, request('DELETE', `?id=${entry.id}`));
+  assertEquals([again.status, (await again.json()).error], [404, 'This score is no longer in the library.']);
+  assertEquals((await call(db, request('GET', `?id=${entry.id}`))).status, 404);
+  assertEquals((await call(db, request('GET', '?id=../../secret'))).status, 404);
+});
+
+Deno.test('with LIBRARY_CODE set, only those with the code use the library', async () => {
+  const db = supabase();
+  const code = { LIBRARY_CODE: 'Chœur  Fort' };
+  const tries: Record<string, string>[] = [{}, { 'x-library-code': 'wrong' }, { 'x-library-code': '%E0%A4%A' }];
+  for (const headers of tries) {
+    const response = await call(db, request('GET', '', undefined, headers), code);
+    assertEquals(response.status, 403);
+    assertEquals((await response.json()).need, 'code');
+  }
+  const right = await call(db, request('GET', '', undefined, { 'x-library-code': encodeURIComponent(' chœur fort ') }), code);
+  assertEquals(right.status, 200);
+  const adding = await call(db, request('POST', '', { filename: 'a.pdf', source: 'pdf', data: await packed(SCORE) }), code);
+  assertEquals(adding.status, 403);
+  assertEquals(db.library().length, 0);
+});
+
+Deno.test('a full library, and many adds in an hour, are refused', async () => {
+  const db = supabase();
+  assertEquals((await added(db, SCORE, {}, { LIBRARY_MAX_SCORES: '1' })).status, 201);
+  const full = await added(db, OTHER, {}, { LIBRARY_MAX_SCORES: '1' });
+  assertEquals(full.status, 409);
+  assertMatch(full.body.error, /full/);
+
+  const busy = await added(db, OTHER, {}, { LIBRARY_ADDS_PER_HOUR: '1' });
+  assertEquals(busy.status, 429);
+  db.library()[0].added_at = '2026-12-27T10:00:00.000Z'; // more than an hour before NOW
+  assertEquals((await added(db, OTHER, {}, { LIBRARY_ADDS_PER_HOUR: '1' })).status, 201);
+});
+
+Deno.test('a score whose row could not be kept is not left behind', async () => {
+  const db = supabase({ failInsert: true });
+  const { status, body } = await added(db);
+  assertEquals(status, 502);
+  assertMatch(body.error, /could not be reached/);
+  assertEquals(db.objects.size, 0);
+});
+
+Deno.test('shared links open with no chorus code, count as opened, and expire', async () => {
+  const db = supabase();
+  const id = 'abcdefghijklmnop';
+  db.tables.shared_scores.push({
+    id, title: 'Shared', filename: 'shared.pdf', source: 'pdf', token_hash: 'x',
+    warnings: [{ tag: 'rhythm' }], opened_at: '2026-12-01T00:00:00.000Z',
+  }); // prettier-ignore
+  db.objects.set(`shared-scores/${id}.musicxml.gz`, await squeeze(SCORE));
+
+  const response = await call(db, request('GET', `?shared=${id}`), { LIBRARY_CODE: 'secret' });
+  assertEquals(response.status, 200);
+  const body = await response.json();
+  assertEquals([body.title, body.filename, body.source, body.warnings], ['Shared', 'shared.pdf', 'pdf', [{ tag: 'rhythm' }]]);
+  assertEquals(await unsqueeze(decodeBase64(body.data)), SCORE);
+  assertEquals(db.tables.shared_scores[0].opened_at, NOW.toISOString());
+
+  const expired = await call(db, request('GET', `?shared=${id}`), {}, at('2027-07-01T00:00:00Z'));
+  assertEquals([expired.status, (await expired.json()).error], [404, 'This link has expired or was taken down.']);
+  assertEquals((await call(db, request('GET', `?shared=${id}`), { SHARE_DAYS: '1' }, at('2026-12-29T00:00:00Z'))).status, 404);
+  assertEquals((await call(db, request('GET', '?shared=nope'))).status, 404);
+  db.objects.clear();
+  assertEquals((await call(db, request('GET', `?shared=${id}`))).status, 404);
+});
+
+Deno.test('refusals: no publishable key, not set up, Supabase down, another method', async () => {
+  const db = supabase();
+  assertEquals((await call(db, request('GET', '', undefined, { apikey: 'nope' }))).status, 401);
+  assertEquals((await call(db, request('GET'), { SUPABASE_URL: undefined })).status, 503);
+  const down = await handle(request('GET'), env(), supabase({ down: true }).send);
+  assertEquals([down.status, (await down.json()).error], [502, 'The library could not be reached. Please try again later.']);
+  assertEquals((await call(db, request('PUT'))).status, 405);
+});
+
+Deno.test('the page may call it from another site', async () => {
+  const response = await handle(new Request(FUNCTION, { method: 'OPTIONS' }), env(), supabase().send);
+  assertEquals(response.status, 204);
+  assertEquals(response.headers.get('access-control-allow-origin'), '*');
+  assertMatch(response.headers.get('access-control-allow-headers')!, /x-library-code/);
+  assertMatch(response.headers.get('access-control-allow-methods')!, /PATCH.*DELETE/);
+  const listed = await call(supabase(), request('GET'));
+  assertEquals(listed.headers.get('access-control-allow-origin'), '*');
+});
