@@ -356,7 +356,8 @@ def test_timeout_stops_what_the_engine_started(pdf, tmp_path):
 def _alive(pid: int) -> bool:
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # Gone before the open, or between the open and the read (ESRCH).
         return False
     return stat.split(")")[-1].split()[0] != "Z"  # a zombie is dead, just not yet reaped
 
