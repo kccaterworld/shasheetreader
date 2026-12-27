@@ -156,7 +156,7 @@
   .report-form label { font: 500 11px/1 var(--mono); text-transform: uppercase; color: var(--muted); }
   .report-form textarea, .report-form input, .report-form select { background: #0d1014; border: 1px solid var(--line); border-radius: 6px;
     font: 400 14px/1.4 var(--ui-font); color: var(--text); text-transform: none; }
-  .notice { font: 500 12px/1.5 var(--mono); padding: 10px 12px; border-left: 3px solid var(--v4); background: rgba(255, 173, 61, .08); color: #ffd39a; }
+  .notice { font: 500 12px/1.5 var(--mono); text-align: center; padding: 10px 50px; border-left: 3px solid var(--v4); background: rgba(255, 173, 61, .08); color: #ffd39a; }
   .sent { font: 500 12px/1.4 var(--mono); color: var(--accent); }
 
   @media (max-width: 1100px) {

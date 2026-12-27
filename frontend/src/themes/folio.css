@@ -137,7 +137,7 @@
   .report-form label { font: 500 11px/1 var(--mono); text-transform: uppercase; letter-spacing: .06em; }
   .report-form textarea, .report-form input, .report-form select { border: 1px solid var(--rule); border-radius: 0; background: #fff;
     font: 400 15px/1.4 var(--ui-font); text-transform: none; letter-spacing: 0; }
-  .notice { font: 500 13px/1.45 var(--ui-font); padding: 12px 14px; border-left: 4px solid var(--accent); background: #fbe9e4; }
+  .notice { font: 500 13px/1.45 var(--ui-font); text-align: center; padding: 12px 50px; border-left: 4px solid var(--accent); background: #fbe9e4; }
   .sent { font: italic 400 16px/1.4 var(--display); color: var(--v3); }
 
   @media (max-width: 1000px) {

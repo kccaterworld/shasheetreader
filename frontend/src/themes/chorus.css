@@ -151,7 +151,7 @@
   .lead { color: var(--muted); }
   .report-form label { font-weight: 600; }
   .report-form textarea, .report-form input, .report-form select { border: 2px solid var(--line); border-radius: 14px; background: var(--surface-2); font-weight: 400; }
-  .notice { font-size: 14px; line-height: 1.45; padding: 12px 14px; border-radius: 16px; background: #fff6e8; color: #8a5200; font-weight: 500; }
+  .notice { font-size: 14px; line-height: 1.45; text-align: center; padding: 12px 50px; border-radius: 16px; background: #fff6e8; color: #8a5200; font-weight: 500; }
   .sent { color: var(--v3); font-weight: 600; }
 
   @media (max-width: 1000px) {
