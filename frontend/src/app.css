@@ -189,8 +189,8 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .foot { width: 100%; padding: 24px 18px; background: var(--surface-2); border-top: 1px solid var(--line);
   font-size: 12px; line-height: 1.6; color: var(--muted); }
 .foot a { color: var(--muted); }
-.foot table { width: min(1100px, 100%); margin: 0 auto; table-layout: fixed; border-collapse: collapse; }
-.foot th, .foot td { width: 33.333%; padding: 4px 10px; text-align: left; vertical-align: top; }
+.foot table { width: min(1200px, 100%); margin: 0 auto; table-layout: fixed; border-collapse: collapse; }
+.foot th, .foot td { width: 33.333%; padding: 4px 10px; text-align: left; vertical-align: middle; }
 .foot th { color: var(--text); font-weight: 600; }
 @media (max-width: 640px) { /* one line under another on a phone, not two squeezed columns */
   .foot table, .foot thead, .foot tbody, .foot tr, .foot th, .foot td { display: block; }
