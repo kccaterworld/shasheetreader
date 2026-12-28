@@ -174,7 +174,7 @@ Deno.test('a score read is kept, listed, and opens as it was', async () => {
   assert(db.objects.has(`library-scores/${entry.id}.musicxml.gz`));
 
   const listed = await (await call(db, request('GET'))).json();
-  assertEquals(listed, { scores: [entry], owner: false });
+  assertEquals(listed, { scores: [entry], owner: false, pending_tags: [] });
 
   const opened = await (await call(db, request('GET', `?id=${entry.id}`))).json();
   assertEquals(opened.entry, entry);
@@ -497,6 +497,8 @@ Deno.test('only the owner sees tag requests, and does as they ask or declines', 
   assert(!('visitor' in seen.requests[0]));
   const notOwner = await (await call(db, request('GET'), OWNER)).json();
   assertEquals([notOwner.owner, 'requests' in notOwner], [false, false]);
+  // Everyone sees which tags wait, but not why, nor who asked.
+  assertEquals(notOwner.pending_tags, [{ score_id: id, kind: 'remove', tag: 'Hadestown' }, { score_id: id, kind: 'remove', tag: 'SATB' }]);
 
   assertEquals((await call(db, request('POST', `?approve=${first}`), OWNER)).status, 403);
   assertEquals((await call(db, request('DELETE', `?request=${second}`), OWNER)).status, 403);

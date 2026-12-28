@@ -69,7 +69,7 @@ test('scores travel gzipped in base64, and come back as they went', async () => 
 
 test('the function is asked with the publishable key, and the chorus code once typed', async () => {
   const t = shelf([200, { scores: [ENTRY], owner: false }], [200, { scores: [] }]);
-  assert.deepEqual(await t.library.list(), { scores: [ENTRY], owner: false, requests: [], changes: [] });
+  assert.deepEqual(await t.library.list(), { scores: [ENTRY], owner: false, requests: [], changes: [], pending_tags: [] });
   assert.equal(t.seen[0].url, 'https://ref.supabase.co/functions/v1/library');
   assert.equal(t.seen[0].method, 'GET');
   assert.deepEqual(t.seen[0].headers, { apikey: 'sb_publishable_x' });
