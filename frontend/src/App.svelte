@@ -128,7 +128,7 @@
           <td class="info">Free and automatic · no accounts · no tracking</td>
         </tr>
         <tr>
-          <td class="credits">Thank you to Rachel Uvaydov, <a href="https://github.com/itsanimepotato" target="_blank" rel="noopener">Ethan Cheung</a>, and David Yan for contributing to the library.</td>
+          <td class="credits">Thank you to <a href="https://www.instagram.com/ruvaydov18/" target="_blank" rel="noopener">Rachel Uvaydov</a>, <a href="https://github.com/itsanimepotato" target="_blank" rel="noopener">Ethan Cheung</a>, and David Yan for contributing to the library.</td>
           <td class="acknowledgements">Hosted via <a href="https://github.com/kccaterworld/shasheetreader" target="_blank" rel="noopener">GitHub Pages</a> and a <a href="https://tailscale.com" target="_blank" rel="noopener">Tailscale</a> Funnel</td>
           <td class="info">Controlled via a Discord bot by Kemal Cater</td>
         </tr>
