@@ -71,7 +71,7 @@
     e instanceof ApiError ? [e.message, e.notice].filter(Boolean).join(' ') : e instanceof Error ? e.message : String(e);
   const date = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
   const details = (e: Entry) =>
-    [KIND_NAMES[e.source] ?? e.source, `added ${date(e.added_at)}`, e.corrected ? `corrected ${date(e.updated_at)}` : '']
+    [KIND_NAMES[e.source] ?? e.source, `modified ${date(e.updated_at)}`, e.corrected ? 'corrected' : '']
       .filter(Boolean)
       .join(' · ');
   const doing = (e: Entry, what: Doing) => busy?.id === e.id && busy.doing === what;
@@ -483,16 +483,23 @@
                     </div>
                   </div>
                 {:else}
+                  <span class="score-thumb" aria-hidden="true"><i></i><i></i><i></i></span>
                   <button class="open" onclick={() => open(entry)} disabled={busy !== null}>
-                    <strong>{entry.title}</strong>
-                    <small>{doing(entry, 'open') ? 'Opening…' : doing(entry, 'remove') ? 'Removing…' : details(entry)}</small>
-                    {#if entry.tags.length}
-                      <span class="tags">{#each entry.tags as t (t)}<span class="chip small">{t}</span>{/each}</span>
-                    {/if}
+                    <span class="entry-heading">
+                      <strong>{entry.title}</strong>
+                      <small class="entry-meta">{doing(entry, 'open') ? 'Opening…' : doing(entry, 'remove') ? 'Removing…' : details(entry)}</small>
+                    </span>
+                    <span class="tags">
+                      {#if entry.tags.length}
+                        {#each entry.tags as t (t)}<span class="chip small">{t}</span>{/each}
+                      {:else}
+                        <span class="untagged">No tags yet</span>
+                      {/if}
+                    </span>
                     {#if asked[entry.id]}<small class="asked">{asked[entry.id]}</small>{/if}
                   </button>
                   <div class="tools">
-                    <button class="btn ghost" onclick={() => edit(entry, 'tags')} disabled={busy !== null}>Tags</button>
+                    <button class="btn ghost" onclick={() => edit(entry, 'tags')} disabled={busy !== null}>Add tags</button>
                     <button class="btn ghost" onclick={() => edit(entry, 'rename')} disabled={busy !== null}>Rename</button>
                     <button class="btn ghost" onclick={() => remove(entry)} disabled={busy !== null}>Remove</button>
                   </div>
@@ -653,7 +660,7 @@
   }
   .shelf li {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: 58px minmax(0, 1fr) auto;
     gap: 10px;
     align-items: center;
     padding: 10px 12px;
@@ -661,6 +668,44 @@
     border-radius: var(--radius-in, 10px);
     background: var(--field, var(--surface-2));
   }
+  .score-thumb {
+    position: relative;
+    display: block;
+    width: 58px;
+    height: 42px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-in, 6px);
+    background: var(--surface);
+    flex: none;
+  }
+  .score-thumb::before {
+    content: '';
+    position: absolute;
+    inset: 11px 5px 9px;
+    background: repeating-linear-gradient(to bottom, var(--muted) 0 1px, transparent 1px 4px);
+    opacity: .55;
+  }
+  .score-thumb::after {
+    content: '♪';
+    position: absolute;
+    left: 16px;
+    top: 7px;
+    color: var(--accent);
+    font-size: 24px;
+    line-height: 1;
+  }
+  .score-thumb i {
+    position: absolute;
+    z-index: 1;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .score-thumb i:nth-child(1) { left: 9px; top: 17px; }
+  .score-thumb i:nth-child(2) { right: 10px; top: 25px; background: var(--v2); }
+  .score-thumb i:nth-child(3) { right: 17px; top: 12px; background: var(--v3); }
   .open {
     display: grid;
     gap: 4px;
@@ -671,6 +716,12 @@
     background: none;
     text-align: left;
     cursor: pointer;
+  }
+  .entry-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
   }
   .open strong {
     font: 600 15px/1.25 var(--ui-font);
@@ -688,6 +739,16 @@
     line-height: 1.5;
     color: var(--muted);
   }
+  .entry-meta { white-space: nowrap; }
+  .untagged {
+    display: inline-flex;
+    padding: 1px 8px;
+    border: 1px dashed var(--muted);
+    border-radius: 99px;
+    color: var(--muted);
+    font-size: 12px;
+    font-style: italic;
+  }
   .open .asked {
     color: var(--accent);
   }
@@ -700,11 +761,14 @@
     gap: 6px;
   }
   @media (max-width: 600px) {
-    .shelf li,
     .requests li,
     .removal-row {
       grid-template-columns: 1fr;
     }
+    .shelf li { grid-template-columns: 58px minmax(0, 1fr); }
+    .shelf li .score-thumb { grid-column: 1; grid-row: 1; }
+    .shelf li .open { grid-column: 2; grid-row: 1; }
+    .shelf li .tools { grid-column: 2; }
     .tools {
       flex-wrap: wrap;
     }
