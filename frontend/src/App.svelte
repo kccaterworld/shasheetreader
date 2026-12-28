@@ -5,7 +5,7 @@
   import Library from './components/Library.svelte';
   import Offline from './components/Offline.svelte';
   import Upload from './components/Upload.svelte';
-  import { ApiError, openShared, openSharedHere } from './lib/api';
+  import { ApiError, openFromLibrary, openShared, openSharedHere } from './lib/api';
   import { library, LibraryError } from './lib/library';
   import { connect, currentServer, servers } from './lib/server';
   import type { JobStatus } from './lib/types';
@@ -14,10 +14,12 @@
   // shared link (#/s/<id>) opens as a job of its own, whose address then takes its place.
   const read = () => /^#\/score\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
   const readLink = () => /^#\/s\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
+  const readLibrary = () => /^#\/library\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
   type HomeTab = 'upload' | 'library';
-  const readTab = (): HomeTab => (location.hash === '#/library' ? 'library' : 'upload');
+  const readTab = (): HomeTab => (/^#\/library(?:\/[\w-]+)?$/.test(location.hash) ? 'library' : 'upload');
   let jobId = $state<string | null>(read());
   let link = $state<string | null>(readLink());
+  let libraryId = $state<string | null>(readLibrary());
   let activeTab = $state<HomeTab>(readTab());
   let initial = $state<JobStatus | null>(null);
   let message = $state('');
@@ -49,10 +51,34 @@
     const sync = () => {
       jobId = read();
       link = readLink();
+      libraryId = readLibrary();
       activeTab = readTab();
     };
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
+  });
+
+  $effect(() => {
+    if (!libraryId || jobId || link || reach === 'finding' || !library.available) return;
+    const opening = libraryId;
+    openFromLibrary(opening).then(
+      (status) => {
+        if (libraryId !== opening) return;
+        initial = status;
+        location.replace(`${location.pathname}${location.search}#/score/${status.id}`);
+      },
+      (e) => {
+        if (libraryId !== opening) return;
+        if (e instanceof LibraryError && e.needsCode) {
+          libraryId = null;
+          activeTab = 'library';
+          location.hash = '#/library';
+          return;
+        }
+        libraryId = null;
+        leave(e instanceof ApiError || e instanceof LibraryError ? e.message : 'This score could not be opened.');
+      },
+    );
   });
 
   $effect(() => {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ApiError, openFromLibrary, openPending } from '../lib/api';
+  import { ApiError, openPending } from '../lib/api';
   import { type Change, type Entry, KIND_NAMES, library, LibraryError, type PendingTag, type TagRequest } from '../lib/library';
   import type { JobStatus } from '../lib/types';
 
@@ -20,7 +20,7 @@
   let { onstarted, kept = $bindable(library.available) }: { onstarted: (status: JobStatus) => void; kept?: boolean } =
     $props();
 
-  type Doing = 'open' | 'details' | 'remove' | 'tags' | 'removal' | 'change';
+  type Doing = 'details' | 'remove' | 'tags' | 'removal' | 'change';
   type Sort = 'title' | 'composer' | 'arranger' | 'changed' | 'voicing';
   type Direction = 'asc' | 'desc';
   const COLUMNS: { key: Sort; label: string }[] = [
@@ -292,8 +292,6 @@
   }
 
   const replace = (updated: Entry) => (entries = entries.map((x) => (x.id === updated.id ? updated : x)));
-
-  const open = (entry: Entry) => act(entry, 'open', async () => onstarted(await openFromLibrary(entry.id)));
 
   function edit(entry: Entry, what: 'details' | 'tags' | 'remove') {
     editing = { id: entry.id, doing: what };
@@ -731,9 +729,9 @@
                       <input type="checkbox" checked={selected.includes(entry.id)} onchange={() => toggleSelected(entry.id)} aria-label="Select {entry.title}" />
                     </td>
                     <td class="col-title">
-                      <button class="open" onclick={() => open(entry)} disabled={busy !== null} title="Open: {about(entry)}">{entry.title}</button>
-                      {#if doing(entry, 'open') || doing(entry, 'remove')}
-                        <small class="state">{doing(entry, 'open') ? 'Opening…' : 'Removing…'}</small>
+                      <a class="open" href={`#/library/${entry.id}`} title="Open: {about(entry)}">{entry.title}</a>
+                      {#if doing(entry, 'remove')}
+                        <small class="state">Removing…</small>
                       {/if}
                       {#if asked[entry.id]}<small class="asked">{asked[entry.id]}</small>{/if}
                     </td>
