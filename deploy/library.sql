@@ -14,7 +14,9 @@ create table if not exists public.library_scores (
   digest text not null check (digest ~ '^[0-9a-f]{64}$'),  -- SHA-256 of the score as first read
   bytes integer not null check (bytes > 0),                 -- the stored score, compressed
   corrected boolean not null default false,                 -- saved from the editor since
-  tags text[] not null default '{}',                        -- anyone adds; only the owner removes
+  tags text[] not null default '{}',                        -- the owner's; anyone else asks
+  composer text not null default '' check (char_length(composer) <= 200),
+  arranger text not null default '' check (char_length(arranger) <= 200),
   added_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -23,6 +25,9 @@ create index if not exists library_scores_digest on public.library_scores (diges
 create index if not exists library_scores_added_at on public.library_scores (added_at);
 -- For a library made before tags.
 alter table public.library_scores add column if not exists tags text[] not null default '{}';
+-- For a library made before composers and arrangers were kept: blank until someone fills them in.
+alter table public.library_scores add column if not exists composer text not null default '' check (char_length(composer) <= 200);
+alter table public.library_scores add column if not exists arranger text not null default '' check (char_length(arranger) <= 200);
 
 alter table public.library_scores enable row level security;
 revoke all on public.library_scores from anon, authenticated;
@@ -48,8 +53,8 @@ revoke all on public.library_tag_requests from anon, authenticated;
 grant select, insert, update, delete on public.library_tag_requests to service_role;
 
 -- Changes to scores by anyone but the owner, waiting for the owner to accept or reject them:
--- corrections (the corrected score kept aside in the bucket, under pending/), a new title, or
--- removing the score.
+-- corrections (the corrected score kept aside in the bucket, under pending/), new details (a
+-- title, composer or arranger: null where unchanged, kind 'rename'), or removing the score.
 create table if not exists public.library_changes (
   id bigint generated always as identity primary key,
   score_id text not null references public.library_scores (id) on delete cascade,
@@ -60,6 +65,8 @@ create table if not exists public.library_changes (
   visitor text not null,                                    -- a hash of their address, to limit
   requested_at timestamptz not null default now()
 );
+alter table public.library_changes add column if not exists composer text check (composer is null or char_length(composer) <= 200);
+alter table public.library_changes add column if not exists arranger text check (arranger is null or char_length(arranger) <= 200);
 create index if not exists library_changes_requested_at on public.library_changes (requested_at);
 create index if not exists library_changes_score_id on public.library_changes (score_id);
 

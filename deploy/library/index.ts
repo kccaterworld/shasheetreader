@@ -32,9 +32,9 @@ const CHANGES = 'library_changes';
 const BUCKET = 'library-scores';
 const SHARED_TABLE = 'shared_scores'; // web/shares.py's
 const SHARED_BUCKET = 'shared-scores';
-const COLUMNS = 'id,title,filename,source,corrected,tags,added_at,updated_at';
+const COLUMNS = 'id,title,composer,arranger,filename,source,corrected,tags,added_at,updated_at';
 const REQUEST_COLUMNS = 'id,score_id,kind,tag,reason:note,requested_at'; // the table's note is the reason
-const CHANGE_COLUMNS = 'id,score_id,kind,title,reason,requested_at';
+const CHANGE_COLUMNS = 'id,score_id,kind,title,composer,arranger,reason,requested_at';
 const MAX_PENDING = 200; // changes waiting for the owner, in all
 const MAX_TAGS = 20; // on one score
 const USER_AGENT = 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)'; // Discord wants one
@@ -57,6 +57,8 @@ const CORS = {
 export interface Entry {
   id: string;
   title: string;
+  composer: string; // '' when nobody has said
+  arranger: string;
   filename: string;
   source: (typeof SOURCES)[number];
   corrected: boolean;
@@ -83,12 +85,14 @@ export interface PendingTag {
 }
 
 /** A change to a score someone other than the owner made, waiting for the owner: corrections
- * (the corrected score kept aside until then), a new title, or taking the score away. */
+ * (the corrected score kept aside until then), new details, or taking the score away. */
 export interface Change {
   id: number;
   score_id: string;
-  kind: 'correct' | 'rename' | 'remove';
-  title: string | null; // the new title, for a rename
+  kind: 'correct' | 'rename' | 'remove'; // 'rename': new details, the title among them or not
+  title: string | null; // for new details, each null where unchanged; '' clears a composer
+  composer: string | null;
+  arranger: string | null;
   reason: string;
   requested_at: string;
 }
@@ -111,6 +115,35 @@ function text(value: unknown, name: string, max: number): string {
   const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!cleaned) throw new Refused(400, `${name} is empty`);
   return cleaned.slice(0, max);
+}
+
+/** A composer or arranger: blank clears it. */
+function credit(value: unknown, name: string): string {
+  if (typeof value !== 'string') throw new Refused(400, `${name} must be text`);
+  return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+// "Music by", "Arr. by", "Arranged by:": a label, kept off the name; and a label alone is no name.
+const CREDIT_PREFIX = /^(?:(?:words|lyrics|music|and|&|arr\.?|arranged|arrangement|composed|setting|by)\s*)+:?\s+(?=\S)/i;
+
+/** The composer and arranger a MusicXML file names, as engraving programs write them
+ * (`<creator type="composer">`). Score readers guess at these, so only MusicXML uploads are read. */
+export function credits(xml: Uint8Array): { composer: string; arranger: string } {
+  const head = new TextDecoder().decode(xml.subarray(0, 65_536));
+  const found = { composer: '', arranger: '' };
+  for (const m of head.matchAll(/<creator\b[^>]*\btype\s*=\s*["'](composer|arranger)["'][^>]*>([^<]*)<\/creator>/gi)) {
+    const kind = m[1].toLowerCase() as 'composer' | 'arranger';
+    const name = m[2]
+      .replace(/&(?:#(\d+)|#x([0-9a-f]+)|(\w+));/gi, (all, dec, hex, word) =>
+        dec ? String.fromCodePoint(+dec) : hex ? String.fromCodePoint(parseInt(hex, 16)) : (ENTITIES[word.toLowerCase()] ?? all))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (found[kind] || /(^|\s)by:?$/i.test(name)) continue; // a label printed beside the name
+    const bare = name.replace(CREDIT_PREFIX, '');
+    if (/\p{L}{2}/u.test(bare)) found[kind] = bare.slice(0, 200);
+  }
+  return found;
 }
 
 /** A file's name without its folders, as a browser gives it. */
@@ -548,7 +581,8 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
   const id = newId();
   await project.put(BUCKET, stored(id), gz, false);
   const at = now.toISOString();
-  const row = { id, title, filename: name, source: from, digest: sum, bytes: gz.byteLength, corrected: false, tags: [], added_at: at, updated_at: at };
+  const named = from === 'musicxml' ? credits(xml) : { composer: '', arranger: '' };
+  const row = { id, title, ...named, filename: name, source: from, digest: sum, bytes: gz.byteLength, corrected: false, tags: [], added_at: at, updated_at: at };
   let entry: Entry;
   try {
     [entry] = await project.rows<Entry>('POST', `/rest/v1/${TABLE}?select=${COLUMNS}`, row);
@@ -560,8 +594,8 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
   return { status: 201, body: { entry, added: true } };
 }
 
-/** Rename a score, or keep its corrections: the corrected score takes the place of the old. Its
- * tags, only the owner. */
+/** Change a score's details (title, composer, arranger), or keep its corrections: the corrected
+ * score takes the place of the old. Its tags, only the owner. */
 async function change(project: Project, id: string, sent: Record<string, unknown>, req: Request, env: Env, now: Date, owner: boolean, send: typeof fetch) {
   if (sent.tags !== undefined) {
     ownerOnly(owner, 'Only the owner can change tags directly. Ask for a tag to be added or removed instead.');
@@ -569,21 +603,32 @@ async function change(project: Project, id: string, sent: Record<string, unknown
     return { status: 200, body: await setTags(project, id, sent.tags, now) };
   }
   const title = sent.title === undefined ? null : text(sent.title, 'title', 300);
+  const composer = sent.composer === undefined ? null : credit(sent.composer, 'composer');
+  const arranger = sent.arranger === undefined ? null : credit(sent.arranger, 'arranger');
   const gz = sent.data === undefined ? null : (await unpack(sent.data)).gz;
-  if (title === null && gz === null) throw new Refused(400, 'send a title, tags or the corrected score');
+  if (title === null && composer === null && arranger === null && gz === null) {
+    throw new Refused(400, 'send a title, composer, arranger, tags or the corrected score');
+  }
   const entry = await find(project, id);
-  if (owner) return { status: 200, body: { entry: await apply(project, id, { title, gz }, now) } };
-  // Anyone else's waits for the owner: corrections and a new title are separate changes.
+  if (owner) return { status: 200, body: { entry: await apply(project, id, { title, composer, arranger, gz }, now) } };
+  // Anyone else's waits for the owner: corrections and new details are separate changes, and
+  // only what differs from the score's is asked for.
+  const differs = (wanted: string | null, was: string | undefined) => (wanted !== null && wanted !== (was ?? '') ? wanted : null);
+  const details = { title: differs(title, entry.title), composer: differs(composer, entry.composer), arranger: differs(arranger, entry.arranger) };
   let change: Change | null = null;
   if (gz) change = await propose(project, entry, 'correct', { gz }, req, env, now, send);
-  if (title !== null && title !== entry.title) change = await propose(project, entry, 'rename', { title }, req, env, now, send);
+  if (Object.values(details).some((v) => v !== null)) change = await propose(project, entry, 'rename', details, req, env, now, send);
   return { status: 202, body: { entry, pending: true, change } };
 }
 
-/** Change a score: the owner's own, or one they accepted. */
-async function apply(project: Project, id: string, to: { title?: string | null; gz?: Uint8Array | null }, now: Date) {
+type Details = { title?: string | null; composer?: string | null; arranger?: string | null };
+
+/** Change a score: the owner's own, or one they accepted. Details left null stay as they are. */
+async function apply(project: Project, id: string, to: Details & { gz?: Uint8Array | null }, now: Date) {
   const changes: Record<string, unknown> = {};
   if (to.title) changes.title = to.title;
+  if (to.composer != null) changes.composer = to.composer;
+  if (to.arranger != null) changes.arranger = to.arranger;
   if (to.gz) {
     await project.put(BUCKET, stored(id), to.gz, true);
     Object.assign(changes, { bytes: to.gz.byteLength, corrected: true, updated_at: now.toISOString() });
@@ -629,7 +674,7 @@ async function propose(
   project: Project,
   entry: Entry,
   kind: Change['kind'],
-  what: { gz?: Uint8Array; title?: string; reason?: string },
+  what: Details & { gz?: Uint8Array; reason?: string },
   req: Request,
   env: Env,
   now: Date,
@@ -643,6 +688,8 @@ async function propose(
     if (what.gz) await project.put(BUCKET, pending(waiting.id), what.gz, true);
     const [updated] = await project.rows<Change>('PATCH', `/rest/v1/${CHANGES}?id=eq.${waiting.id}&select=${CHANGE_COLUMNS}`, {
       title: what.title ?? null,
+      composer: what.composer ?? null,
+      arranger: what.arranger ?? null,
       requested_at: now.toISOString(),
     });
     return updated ?? waiting;
@@ -662,6 +709,8 @@ async function propose(
     score_id: entry.id,
     kind,
     title: what.title ?? null,
+    composer: what.composer ?? null,
+    arranger: what.arranger ?? null,
     reason: what.reason ?? '',
     bytes: what.gz?.byteLength ?? null,
     visitor: who,
@@ -679,11 +728,22 @@ async function propose(
   return change;
 }
 
+/** New details asked for, in words: `title “Ave”, no arranger`. */
+export function detailsAsked(change: Pick<Change, 'title' | 'composer' | 'arranger'>): string {
+  const said = (name: string, value: string | null) => (value === null ? '' : value ? `${name} “${plain(value)}”` : `no ${name}`);
+  return [said('title', change.title), said('composer', change.composer), said('arranger', change.arranger)].filter(Boolean).join(', ');
+}
+
+/** Only a new title is a rename, said as before; anything more is new details. */
+const onlyTitle = (c: Change) => c.title !== null && c.composer === null && c.arranger === null;
+
 function tellOfChange(env: Env, entry: Entry, change: Change, send: typeof fetch) {
   const score = `“${plain(entry.title)}”`;
   const content = {
     correct: `**Corrections waiting** for ${score} (change ${change.id}). Look at them, then accept or reject them in the library, signed in as the owner.`,
-    rename: `**Rename asked** (change ${change.id}): ${score} to “${plain(change.title ?? '')}”. Accept or reject it in the library, signed in as the owner.`,
+    rename: onlyTitle(change)
+      ? `**Rename asked** (change ${change.id}): ${score} to “${plain(change.title ?? '')}”. Accept or reject it in the library, signed in as the owner.`
+      : `**New details asked** (change ${change.id}) for ${score}: ${detailsAsked(change)}. Accept or reject them in the library, signed in as the owner.`,
     remove: `**Removal asked** (change ${change.id}) for ${score}\n> Why: ${plain(change.reason)}\nAccept or reject it in the library, signed in as the owner.`,
   }[change.kind];
   return tell(env, send, content, undefined, changeButtons(change));
@@ -720,7 +780,7 @@ async function accept(project: Project, changeId: string | null, now: Date) {
     if (!gz) throw new Refused(404, 'That change has been dealt with already.');
     entry = await apply(project, change.score_id, { gz }, now);
     await project.remove(BUCKET, pending(change.id));
-  } else entry = await apply(project, change.score_id, { title: change.title }, now);
+  } else entry = await apply(project, change.score_id, { title: change.title, composer: change.composer, arranger: change.arranger }, now);
   await project.rows('DELETE', `/rest/v1/${CHANGES}?id=eq.${change.id}&select=id`);
   return { entry };
 }
@@ -1050,7 +1110,7 @@ async function waiting(project: Project, now: Date) {
       key: `c${c.id}`,
       text: {
         correct: `Corrections to “${title(c.score_id)}”`,
-        rename: `Rename “${title(c.score_id)}” to “${plain(c.title ?? '')}”`,
+        rename: onlyTitle(c) ? `Rename “${title(c.score_id)}” to “${plain(c.title ?? '')}”` : `New details for “${title(c.score_id)}”: ${detailsAsked(c)}`,
         remove: `Remove “${title(c.score_id)}”${c.reason ? ` — ${plain(c.reason)}` : ''}`,
       }[c.kind],
       at: c.requested_at,
@@ -1256,7 +1316,8 @@ async function setUpDiscord(env: Env, send: typeof fetch, gateway: typeof identi
  * POST ?tag=<id>         (owner) add a tag to a score: { tag } -> { entry, added }
  * POST ?request=<id>     ask the owner to add a tag: { tag, reason } -> { requested, already }
  * POST ?removal=<id>     ask the owner to remove a tag: { tag, reason } -> { requested, already }
- * PATCH ?id=<id>         { title } renames, { data } keeps corrections, { tags } (owner) -> { entry };
+ * PATCH ?id=<id>         { title?, composer?, arranger? } changes details, { data } keeps corrections,
+ *                        { tags } (owner) -> { entry };
  *                        from anyone but the owner, 202 { entry, pending, change }: it waits
  * DELETE ?id=<id>        remove a score; anyone but the owner says why, { reason }, and it waits
  * POST ?approve=<n>      (owner) add or remove the tag, as a request asks -> { entry, kind }

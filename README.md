@@ -294,8 +294,10 @@ made or opened).
 The page built for GitHub Pages can keep every score read on it in a library in the same
 Supabase project, listed under the upload box. Anyone using the page can open a score from it
 again, with or without a computer on: it's read again as a MusicXML file, so its tracks are made
-fresh each time, and corrections saved in the editor replace the kept score. Corrections,
-renames and removals by anyone but the library's owner wait for the owner to accept them. Only the score as
+fresh each time, and corrections saved in the editor replace the kept score. It lists as a
+table of title, composer, arranger, date modified, voicing and tags, sorted by any column and
+filtered by tags. Corrections, new details and removals by anyone but the library's owner wait
+for the owner to accept them. Only the score as
 read is kept, never the uploaded file, and each score once, found by its digest. The page talks
 to a Supabase Edge Function (`deploy/library/index.ts`), which alone reaches the library's private
 table and bucket (`deploy/library.sql`). An optional `LIBRARY_CODE` secret limits the library to

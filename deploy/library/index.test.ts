@@ -1,7 +1,7 @@
 // deno test deploy/library/ (with LIBRARY_TEST=1, so importing doesn't serve)
 import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1';
 import { decodeBase64, encodeBase64 } from 'jsr:@std/encoding@1/base64';
-import { COMMANDS, type Entry, type Env, handle } from './index.ts';
+import { COMMANDS, credits, detailsAsked, type Entry, type Env, handle } from './index.ts';
 
 const SCORE = '<?xml version="1.0"?>\n<!DOCTYPE score-partwise>\n<score-partwise version="4.0"><part-list/></score-partwise>';
 const OTHER = SCORE.replace('<part-list/>', '<part-list><score-part id="P1"/></part-list>');
@@ -893,4 +893,57 @@ Deno.test('Discord: the owner checks the setup, which names no secret', async ()
   assertMatch(wrong.DISCORD_PUBLIC_KEY, /isn't a public key/);
   assertEquals([wrong.DISCORD_BOT_TOKEN, wrong.DISCORD_CHANNEL_ID], ['missing', "set, but it isn't a channel ID"]);
   assert(!JSON.stringify(wrong).includes('1234567890'));
+});
+
+// --- Composer and arranger --------------------------------------------------------------------
+
+const CREDITED = SCORE.replace(
+  '<part-list/>',
+  '<identification><creator type="composer">Music by J. S. Bach</creator><creator type="lyricist">Anon.</creator>' +
+    '<creator type="arranger">Arr. by Tom &amp; Jerry</creator></identification><part-list/>',
+);
+
+Deno.test('a MusicXML file names its composer and arranger; a reading of a scan is not trusted to', async () => {
+  const bytes = (xml: string) => new TextEncoder().encode(xml);
+  assertEquals(credits(bytes(CREDITED)), { composer: 'J. S. Bach', arranger: 'Tom & Jerry' });
+  assertEquals(credits(bytes(SCORE)), { composer: '', arranger: '' });
+  // A label on its own, or text with no name in it, is no composer.
+  assertEquals(credits(bytes(SCORE.replace('<part-list/>', '<creator type="composer">- p.4</creator><creator type="arranger">Arranged by:</creator>'))), { composer: '', arranger: '' });
+  assertEquals(credits(bytes(SCORE.replace('<part-list/>', "<creator type='composer'>Fauré &#233;</creator>"))).composer, 'Fauré é');
+
+  const db = supabase();
+  const xml = (await added(db, CREDITED, { filename: 'bach.musicxml', source: 'musicxml' })).body.entry;
+  assertEquals([xml.composer, xml.arranger], ['J. S. Bach', 'Tom & Jerry']);
+  const scan = (await added(db, CREDITED.replace('4.0', '4.1'), { filename: 'bach.pdf', source: 'pdf' })).body.entry;
+  assertEquals([scan.composer, scan.arranger], ['', '']);
+});
+
+Deno.test('the owner sets the composer and arranger; anyone else’s wait, as new details', async () => {
+  const db = supabase();
+  const { entry } = (await added(db, SCORE, { title: 'Ave' })).body;
+  const owned = await call(db, request('PATCH', `?id=${entry.id}`, { composer: '  Franz  Biebl ', arranger: 'X' }, asOwner), OWNER);
+  assertEquals(owned.status, 200);
+  assertEquals([db.library()[0].composer, db.library()[0].arranger], ['Franz Biebl', 'X']);
+  await call(db, request('PATCH', `?id=${entry.id}`, { arranger: '' }, asOwner), OWNER); // blank clears it
+  assertEquals([db.library()[0].composer, db.library()[0].arranger, db.library()[0].title], ['Franz Biebl', '', 'Ave']);
+  assertEquals((await call(db, request('PATCH', `?id=${entry.id}`, { composer: 7 }, asOwner), OWNER)).status, 400);
+
+  // Only what differs is asked for; the same details again are no change at all.
+  assertEquals((await (await edit(db, entry.id, { title: 'Ave', composer: 'Franz Biebl', arranger: '' })).json()).change, null);
+  const sent = await edit(db, entry.id, { title: 'Ave', composer: 'Franz Biebl', arranger: 'Someone' });
+  assertEquals(sent.status, 202);
+  const change = (await sent.json()).change;
+  assertEquals([change.kind, change.title, change.composer, change.arranger], ['rename', null, null, 'Someone']);
+  assertEquals(db.library()[0].arranger, ''); // not until the owner says
+  assertMatch(String(db.pings.at(-1)!.body.content), /\*\*New details asked\*\* \(change \d+\) for “Ave”: arranger “Someone”\./);
+  // Sent again with more, it replaces what waits, without another ping.
+  const pings = db.pings.length;
+  const again = (await (await edit(db, entry.id, { title: 'Ave Maria', arranger: '' })).json()).change;
+  assertEquals([again.id, again.title, again.composer, again.arranger, db.pings.length], [change.id, 'Ave Maria', null, null, pings]);
+  await edit(db, entry.id, { title: 'Ave Maria', composer: '', arranger: 'Someone' });
+  const listed = await (await call(db, request('GET', '', undefined, asOwner), OWNER)).json();
+  assertEquals(detailsAsked(listed.changes[0]), 'title “Ave Maria”, no composer, arranger “Someone”');
+
+  const accepted = await (await call(db, request('POST', `?accept=${change.id}`, undefined, asOwner), OWNER)).json();
+  assertEquals([accepted.entry.title, accepted.entry.composer, accepted.entry.arranger], ['Ave Maria', '', 'Someone']);
 });

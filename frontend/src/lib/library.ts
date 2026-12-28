@@ -16,6 +16,8 @@ export const KIND_NAMES: Record<Kind, string> = { pdf: 'PDF scan', video: 'Video
 export interface Entry {
   id: string;
   title: string;
+  composer: string; // '' when nobody has said
+  arranger: string;
   filename: string;
   source: Kind;
   corrected: boolean; // saved from the editor since it was read
@@ -53,11 +55,18 @@ export interface Listing {
 export interface Change {
   id: number;
   score_id: string;
-  kind: 'correct' | 'rename' | 'remove';
-  title: string | null; // the new title, for a rename
+  kind: 'correct' | 'rename' | 'remove'; // 'rename': new details, the title among them or not
+  title: string | null; // for new details, each null where unchanged; '' clears a composer
+  composer: string | null;
+  arranger: string | null;
   reason: string; // why, for a removal
   requested_at: string;
 }
+
+export type Details = Pick<Entry, 'title' | 'composer' | 'arranger'>;
+
+/** An entry as the function sent it, filled in where a function from before left fields out. */
+const entry = (e: Entry): Entry => ({ ...e, composer: e.composer ?? '', arranger: e.arranger ?? '', tags: e.tags ?? [] });
 
 /** A change sent: made (the owner's), or `pending`, waiting for the owner, the entry as it was. */
 export interface Changed {
@@ -222,7 +231,7 @@ export class Library {
   async list(): Promise<Listing> {
     const r = await this.call<Partial<Listing> & { scores: Entry[] }>('GET');
     return {
-      scores: r.scores.map((e) => ({ ...e, tags: e.tags ?? [] })),
+      scores: r.scores.map(entry),
       owner: r.owner === true,
       requests: r.requests ?? [],
       changes: r.changes ?? [],
@@ -269,9 +278,11 @@ export class Library {
     return this.call('POST', '', { filename, source, title, data: await pack(xml) });
   }
 
-  async rename(id: string, title: string): Promise<Changed> {
-    const r = await this.call<{ entry: Entry; pending?: boolean }>('PATCH', `?id=${encodeURIComponent(id)}`, { title });
-    return { entry: r.entry, pending: r.pending === true };
+  /** A score's title, composer and arranger: the owner's straight away; anyone else's wait for
+   * the owner, who is asked only for what differs. A blank composer or arranger clears it. */
+  async details(id: string, details: Details): Promise<Changed> {
+    const r = await this.call<{ entry: Entry; pending?: boolean }>('PATCH', `?id=${encodeURIComponent(id)}`, details);
+    return { entry: entry(r.entry), pending: r.pending === true };
   }
 
   /** Keep corrections: the corrected score takes the place of the one kept, once the owner

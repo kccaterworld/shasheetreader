@@ -347,12 +347,20 @@ How the library behaves:
 - **One copy of each score.** A score read again is found by its digest (the SHA-256 of the
   MusicXML as first read), even after corrections. If the library has that score corrected, the
   new reading isn't kept, and the player offers to open the corrected one instead.
-- **Changes wait for the owner.** Corrections saved in the editor, a new title, or removing a
-  score (saying why), from anyone not signed in as the owner, are kept aside: everyone keeps
+- **The list** is a table: title, composer, arranger, when it last changed, voicing and tags.
+  Click a column's name to sort by it, and again to turn it round. The search box looks in
+  titles, composers, arrangers, file names and tags. **Tags** opens a menu of every tag: **+**
+  shows only scores with it, **−** hides them. Voicing is the tags that name one (SATB, SSA,
+  TTBB, SATB divisi, Solo, Unison, 3-part and the like), so it's set by tagging.
+- **Composer and arranger** come from a MusicXML file's own credits when it's added. Scans and
+  videos start blank, since what the reader makes of a printed credit isn't reliable. Change
+  them with **Edit details** in a score's ⋮ menu.
+- **Changes wait for the owner.** Corrections saved in the editor, new details (title, composer,
+  arranger), or removing a score (saying why), from anyone not signed in as the owner, are kept aside: everyone keeps
   getting the score as it was. Each pings Discord with a change number, and waits at the top of
   the library, under **Waiting for you**, seen only by the owner: **Look** opens corrections in
   the player, **Accept** makes the change, **Reject** drops it. One person saving corrections to
-  a score again and again is one change, the newest; so is their new title. Limits: 200 changes
+  a score again and again is one change, the newest; so are their new details. Limits: 200 changes
   waiting in all, 30 sent an hour (the secret `LIBRARY_CHANGES_PER_HOUR` changes it), and 10
   from each visitor.
 - **Corrections:** the last one accepted wins.
@@ -363,8 +371,8 @@ How the library behaves:
 - **Removing** a score, once the owner does it or accepts it, removes it for everyone, with no
   undo.
 - **Without the code,** a visitor sees the box asking for it, and scores they read aren't kept.
-- **Tags** sort the library: the page shows each tag once, with a count, and picking one shows
-  only its scores. Visitors can request an existing or new tag under **Add tags**, saying why;
+- **Tags** sort the library. Visitors can request an existing or new tag under **Ask for
+  tags** in a score's ⋮ menu, saying why;
   the reason is required. The request waits at the top of the library, seen only by the owner,
   who adds or keeps the tag. Tag removal works the same way. Both requests ping Discord if it is
   set up, and a failed ping does not lose the request. Limits: 30 requests an hour in all (the

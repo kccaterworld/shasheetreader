@@ -6,6 +6,8 @@ const SCORE = '<?xml version="1.0"?><score-partwise><work><work-title>Chœur —
 const ENTRY: Entry = {
   id: 'abcdefghijklmnop',
   title: 'Ave',
+  composer: 'Franz Biebl',
+  arranger: '',
   filename: 'Ave.pdf',
   source: 'pdf',
   corrected: false,
@@ -68,8 +70,15 @@ test('scores travel gzipped in base64, and come back as they went', async () => 
 });
 
 test('the function is asked with the publishable key, and the chorus code once typed', async () => {
-  const t = shelf([200, { scores: [ENTRY], owner: false }], [200, { scores: [] }]);
-  assert.deepEqual(await t.library.list(), { scores: [ENTRY], owner: false, requests: [], changes: [], pending_tags: [] });
+  const { composer: _c, arranger: _a, tags: _t, ...older } = ENTRY; // as a function from before lists it
+  const t = shelf([200, { scores: [ENTRY, older], owner: false }], [200, { scores: [] }]);
+  assert.deepEqual(await t.library.list(), {
+    scores: [ENTRY, { ...ENTRY, composer: '', arranger: '' }],
+    owner: false,
+    requests: [],
+    changes: [],
+    pending_tags: [],
+  });
   assert.equal(t.seen[0].url, 'https://ref.supabase.co/functions/v1/library');
   assert.equal(t.seen[0].method, 'GET');
   assert.deepEqual(t.seen[0].headers, { apikey: 'sb_publishable_x' });
@@ -82,11 +91,11 @@ test('the function is asked with the publishable key, and the chorus code once t
   assert.equal(t.library.code, '');
 });
 
-test('opening, adding, renaming, correcting and removing', async () => {
+test('opening, adding, changing details, correcting and removing', async () => {
   const t = shelf(
     [200, { entry: ENTRY, data: await pack(SCORE) }],
     [201, { entry: ENTRY, added: true }],
-    [200, { entry: { ...ENTRY, title: 'Ave Maria' } }],
+    [200, { entry: { ...ENTRY, title: 'Ave Maria', arranger: 'Someone' } }],
     [200, { entry: { ...ENTRY, corrected: true } }],
     [204, null],
   );
@@ -100,8 +109,9 @@ test('opening, adding, renaming, correcting and removing', async () => {
   assert.deepEqual(rest, { filename: 'Ave.pdf', source: 'pdf', title: 'Ave' });
   assert.equal(await unpack(String(data)), SCORE);
 
-  assert.deepEqual(await t.library.rename(ENTRY.id, 'Ave Maria'), { entry: { ...ENTRY, title: 'Ave Maria' }, pending: false });
-  assert.deepEqual([t.seen[2].method, t.seen[2].body], ['PATCH', { title: 'Ave Maria' }]);
+  const details = { title: 'Ave Maria', composer: 'Franz Biebl', arranger: 'Someone' };
+  assert.deepEqual(await t.library.details(ENTRY.id, details), { entry: { ...ENTRY, ...details }, pending: false });
+  assert.deepEqual([t.seen[2].method, t.seen[2].body], ['PATCH', details]);
   assert.equal((await t.library.correct(ENTRY.id, SCORE)).entry.corrected, true);
   assert.equal(await unpack(String(t.seen[3].body!.data)), SCORE);
   assert.deepEqual(await t.library.remove(ENTRY.id), { pending: false });
@@ -215,7 +225,7 @@ test('tags: anyone adds or asks for a removal; the owner, with their code, sets,
 });
 
 test("changes from anyone but the owner wait for the owner, who looks, accepts and rejects", async () => {
-  const change = { id: 4, score_id: ENTRY.id, kind: 'correct', title: null, reason: '', requested_at: ENTRY.added_at };
+  const change = { id: 4, score_id: ENTRY.id, kind: 'correct', title: null, composer: null, arranger: null, reason: '', requested_at: ENTRY.added_at };
   const t = shelf(
     [202, { entry: ENTRY, pending: true, change }],
     [202, { entry: ENTRY, pending: true, change: { ...change, id: 5, kind: 'remove', reason: 'twice' } }],
@@ -226,7 +236,7 @@ test("changes from anyone but the owner wait for the owner, who looks, accepts a
     [200, { entry: null }],
     [204, null],
   );
-  assert.deepEqual(await t.library.rename(ENTRY.id, 'New'), { entry: ENTRY, pending: true });
+  assert.deepEqual(await t.library.details(ENTRY.id, { ...ENTRY, title: 'New' }), { entry: ENTRY, pending: true });
   assert.deepEqual(await t.library.remove(ENTRY.id, 'twice'), { pending: true });
   assert.deepEqual([t.seen[1].method, t.seen[1].body], ['DELETE', { reason: 'twice' }]);
   t.library.hold('job-8', ENTRY.id);
