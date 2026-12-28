@@ -178,6 +178,8 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .library-page .tab-panel > .library.panel { width: 100%; }
 /* The home page: the upload panel, then the chorus library. */
 .stack { display: grid; gap: 24px; width: min(760px, 100%); justify-items: center; }
+.page:not(.library-page) .stack { width: min(760px, 100%); }
+.page:not(.library-page) .stack > .tab-panel > .panel { width: min(760px, 100%); }
 .panel { width: min(760px, 100%); background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--radius, 12px); overflow: hidden; box-shadow: var(--panel-shadow, none); }
 .panel > .panel-head { margin: 0; padding: 14px 28px; border-bottom: 1px solid var(--line); }
