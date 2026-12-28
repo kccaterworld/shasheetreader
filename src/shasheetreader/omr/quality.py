@@ -21,9 +21,11 @@ from dataclasses import dataclass
 from shasheetreader.omr.base import OmrResult, WarningKind
 
 GRADES = ("digital", "good", "fair", "poor")
-# Staff lines closer than this on a scan, in its own pixels, read poorly: about 200 DPI for a
-# choir score's usual staff size. See eval/RESULTS.md, "Rating a score".
-FAIR_SPACING = 12.0
+# Staff lines closer than this on a scan, in its own pixels, read poorly. On the Mutopia dev
+# pieces scanned at 150 and 200 DPI, half the notes or fewer were right at 8 pixels (median F1
+# 0.24) and most at 10-11 (0.81), about as many as on an ordinary scan. See eval/RESULTS.md,
+# "Rating a score".
+FAIR_SPACING = 10
 
 
 @dataclass(frozen=True)
@@ -46,30 +48,24 @@ def rate(omr: OmrResult | None) -> Quality:
     failed = {w.page for w in omr.warnings if w.kind is WarningKind.PAGE_FAILED}
     spacing = omr.scan_spacing
     if WarningKind.VIDEO in kinds:
-        grade, note = (
-            "poor",
-            (
-                "Read from a score video, whose pictures are small and blurred: expect wrong notes, "
-                "rhythms and words."
-            ),
+        grade = "poor"
+        note = (
+            "Read from a score video, whose pictures are small and blurred: "
+            "expect wrong notes, rhythms and words."
         )
     elif scanned and len(scanned) * 2 >= max(omr.pages, 1):
         apart = None if spacing is None else round(spacing)  # whole pixels, as the note says
         if apart is not None and apart < FAIR_SPACING:
-            grade, note = (
-                "poor",
-                (
-                    f"Read from a low-resolution scan (staff lines {apart} pixels apart; a good scan "
-                    "has 20 or more): expect wrong notes, rhythms and words."
-                ),
+            grade = "poor"
+            note = (
+                f"Read from a low-resolution scan (staff lines {apart} pixels apart; "
+                "a good scan has 20 or more): expect wrong notes, rhythms and words."
             )
         else:
             grade, note = "fair", "Read from a scan: expect some wrong notes and words."
     else:
-        grade, note = (
-            "good",
-            ("Read from a typeset PDF: the notes are usually right, but check the words."),
-        )
+        grade = "good"
+        note = "Read from a typeset PDF: the notes are usually right, but check the words."
     if failed:
         grade = GRADES[min(GRADES.index(grade) + 1, len(GRADES) - 1)]
         n = len(failed)

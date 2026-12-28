@@ -346,7 +346,7 @@ rather than from the result, which nothing can check without the original
 | --- | --- | --- |
 | Digital | MusicXML or MIDI | Nothing was misread. |
 | Good | A typeset PDF (made by notation software) | Notes mostly right; words often wrong. |
-| Fair | A scan whose staff lines are 12 or more pixels apart | Some wrong notes and words. |
+| Fair | A scan whose staff lines are 10 or more pixels apart | Some wrong notes and words. |
 | Poor | A scan with staff lines closer than that, or a score video | Many wrong notes, rhythms and words. |
 
 A page the engine fails on lowers the grade a step, and the note says how many are missing. For

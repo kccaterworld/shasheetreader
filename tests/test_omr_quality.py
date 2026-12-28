@@ -35,7 +35,9 @@ def test_a_scan_is_rated_by_how_far_apart_its_staff_lines_are():
     poor = rate(_read(scanned=[1, 2, 3, 4], spacing=9.0))
     assert poor.grade == "poor"
     assert "staff lines 9 pixels apart" in poor.note
-    assert rate(_read(scanned=[1, 2, 3, 4], spacing=11.6)).grade == "fair"  # "12 pixels apart"
+    assert rate(_read(scanned=[1, 2, 3, 4], spacing=10.2)).grade == "fair"
+    assert rate(_read(scanned=[1, 2, 3, 4], spacing=9.6)).grade == "fair"  # "10 pixels apart"
+    assert rate(_read(scanned=[1, 2, 3, 4], spacing=9.4)).grade == "poor"  # "9 pixels apart"
 
 
 def test_a_video_reads_poorly():
