@@ -29,6 +29,7 @@
   let sort = $state<Sort>('changed');
   let direction = $state<Direction>('desc');
   let only = $state<string[]>([]); // tags the list is narrowed to; entries must have all of them
+  let excluded = $state<string[]>([]); // tags the list must not contain
   let selected = $state<string[]>([]);
   let bulk = $state<'tags' | 'remove' | null>(null);
   let bulkTag = $state('');
@@ -68,6 +69,7 @@
     const found = entries.filter(
       (e) =>
         only.every((tag) => e.tags.includes(tag)) &&
+        !excluded.some((tag) => e.tags.includes(tag)) &&
         words.every((w) => fold(`${e.title} ${e.filename} ${e.tags.join(' ')}`).includes(w)),
     );
     const by: Record<Sort, (a: Entry, b: Entry) => number> = {
@@ -99,6 +101,7 @@
       changes = listing.changes;
       owner = listing.owner;
       only = only.filter((tag) => entries.some((e) => e.tags.includes(tag)));
+      excluded = excluded.filter((tag) => entries.some((e) => e.tags.includes(tag)));
       selected = selected.filter((id) => entries.some((e) => e.id === id));
       view = 'ready';
       kept = true;
@@ -475,12 +478,23 @@
           {#if tags.length}
             <div class="tag-filters" role="group" aria-label="Filter by tags">
               {#each tags as [t, n] (t)}
-                <button class={['chip', 'tag-filter', { on: only.includes(t) }]} aria-pressed={only.includes(t)}
-                  onclick={() => (only = only.includes(t) ? only.filter((x) => x !== t) : [...only, t])}
-                  >{t} <span>{n}</span></button
-                >
+                <span class="tag-filter-item">
+                  <button class={['chip', 'tag-filter', { on: only.includes(t), excluded: excluded.includes(t) }]} aria-pressed={only.includes(t)}
+                    onclick={() => {
+                      excluded = excluded.filter((x) => x !== t);
+                      only = only.includes(t) ? only.filter((x) => x !== t) : [...only, t];
+                    }}
+                    >{t} <span>{n}</span></button
+                  >
+                  <button class={['exclude-tag', { on: excluded.includes(t) }]} aria-pressed={excluded.includes(t)}
+                    aria-label="Exclude {t}" title="Exclude {t}"
+                    onclick={() => {
+                      only = only.filter((x) => x !== t);
+                      excluded = excluded.includes(t) ? excluded.filter((x) => x !== t) : [...excluded, t];
+                    }}>−</button>
+                </span>
               {/each}
-              {#if only.length}<button class="clear-tags" onclick={() => (only = [])}>Clear filters</button>{/if}
+              {#if only.length || excluded.length}<button class="clear-tags" onclick={() => { only = []; excluded = []; }}>Clear filters</button>{/if}
             </div>
           {/if}
         {/if}
@@ -528,7 +542,7 @@
         {#if !entries.length}
           <p class="quiet">Nothing here yet. Every score read on this page is kept here, to open again later.</p>
         {:else if !shown.length}
-          <p class="quiet">No score here matches{find.trim() ? ` “${find.trim()}”` : ''}{only.length ? ` with the tags “${only.join('”, “')}”` : ''}.</p>
+          <p class="quiet">No score here matches{find.trim() ? ` “${find.trim()}”` : ''}{only.length ? ` with the tags “${only.join('”, “')}”` : ''}{excluded.length ? ` without the tags “${excluded.join('”, “')}”` : ''}.</p>
         {:else}
           <ul class="shelf">
             {#each shown as entry (entry.id)}
@@ -728,6 +742,19 @@
     border-radius: var(--radius-in, 10px);
     background: var(--field, var(--surface-2));
   }
+  .tag-filter-item { display: inline-flex; align-items: stretch; }
+  .tag-filter-item .tag-filter { border-radius: 99px 0 0 99px; }
+  .exclude-tag {
+    width: 25px;
+    border: 1px solid transparent;
+    border-left: 0;
+    border-radius: 0 99px 99px 0;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 16px;
+  }
+  .exclude-tag:hover,
+  .exclude-tag.on { border-color: #d14343; background: #d14343; color: #fff; }
   .selection-bar,
   .bulk-form {
     display: flex;
@@ -799,6 +826,7 @@
     box-shadow: 0 3px 8px color-mix(in srgb, var(--accent) 25%, transparent);
   }
   .tag-filter.on span { color: inherit; opacity: .75; }
+  .tag-filter.excluded { border-color: #d14343; color: #d14343; text-decoration: line-through; }
   .clear-tags {
     border: 0;
     background: transparent;
