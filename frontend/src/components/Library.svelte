@@ -660,8 +660,18 @@
           </div>
           {#if only.length || excluded.length}
             <div class="filters" aria-label="Tag filters">
-              {#each only as t (t)}<button class="chip small filter" onclick={() => include(t)} aria-label="Stop showing only {t}">+ {t} <span aria-hidden="true">×</span></button>{/each}
-              {#each excluded as t (t)}<button class="chip small filter off" onclick={() => exclude(t)} aria-label="Stop hiding {t}">− {t} <span aria-hidden="true">×</span></button>{/each}
+              {#each only as t (t)}
+                <span class="filter-group">
+                  <button class="chip small filter" onclick={() => include(t)} aria-label="Stop showing only {t}">+ {t} <span aria-hidden="true">×</span></button>
+                  <button class="filter-opposite off" onclick={() => exclude(t)} aria-label="Hide scores tagged {t}" title="Hide scores tagged {t}">−</button>
+                </span>
+              {/each}
+              {#each excluded as t (t)}
+                <span class="filter-group">
+                  <button class="chip small filter off" onclick={() => exclude(t)} aria-label="Stop hiding {t}">− {t} <span aria-hidden="true">×</span></button>
+                  <button class="filter-opposite on" onclick={() => include(t)} aria-label="Only show scores tagged {t}" title="Only show scores tagged {t}">+</button>
+                </span>
+              {/each}
               <button class="clear-tags" onclick={() => { only = []; excluded = []; }}>Clear filters</button>
             </div>
           {/if}
@@ -1050,6 +1060,11 @@
     gap: 6px;
     margin-top: 8px;
   }
+  .filter-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
   .chip.filter {
     border-color: var(--accent);
     color: var(--accent);
@@ -1061,6 +1076,28 @@
   }
   .chip.filter span {
     color: inherit;
+  }
+  .filter-opposite {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .filter-opposite:hover,
+  .filter-opposite:focus-visible {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .filter-opposite.off:hover,
+  .filter-opposite.off:focus-visible {
+    border-color: #d14343;
+    color: #d14343;
   }
 
   .selection-bar,
