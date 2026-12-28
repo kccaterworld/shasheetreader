@@ -19,6 +19,7 @@ from fractions import Fraction
 from shasheetreader.core.midi import Mix, file_names, note_count, sanitize
 from shasheetreader.core.model import Event, Measure, Score
 from shasheetreader.omr.base import WarningKind
+from shasheetreader.omr.quality import rate
 from shasheetreader.pipeline import Analysis
 
 DEFAULT_TEMPO_BPM = 100
@@ -122,6 +123,8 @@ def player_payload(analysis: Analysis, filename: str = "") -> dict:
             "files": 2 * len(voices),
         },
         "pages": omr.pages if omr else None,
+        # How well it was likely read, for the chorus library to keep with it.
+        "quality": rate(omr).as_dict(),
     }
 
 

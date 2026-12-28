@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -39,6 +40,9 @@ from shasheetreader.omr.base import (
 )
 from shasheetreader.omr.dewarp import render_gray, straighten_page
 from shasheetreader.omr.printed_tempo import restore_tempo
+from shasheetreader.omr.scan_spacing import scan_spacing
+
+_logger = logging.getLogger(__name__)
 
 # Measured on the Mutopia corpus: 400 DPI is needed to see small dots and clef parts.
 PDF_RESOLUTION = "org.audiveris.omr.image.ImageLoading.pdfResolution"
@@ -218,6 +222,17 @@ class PdfInfo:
     pages: int
     scanned_pages: list[int]  # 1-based pages that look like images rather than vector notation
     largest_page_sq_in: float = 0.0
+
+
+def _spacing(pdf: Path, scanned: list[int]) -> float | None:
+    """The scans' staff spacing, for the score's quality rating; never fails the reading."""
+    if not scanned:
+        return None
+    try:
+        return scan_spacing(pdf, scanned)
+    except Exception:  # noqa: BLE001 - a rating left out is better than a reading lost
+        _logger.warning("could not measure the staff spacing of %s", pdf.name, exc_info=True)
+        return None
 
 
 def inspect_pdf(pdf: Path) -> PdfInfo:
@@ -413,6 +428,7 @@ class AudiverisBackend:
             pages=info.pages,
             seconds=time.monotonic() - start,
             warnings=warnings,
+            scan_spacing=_spacing(pdf, info.scanned_pages),
         )
 
     def _read(

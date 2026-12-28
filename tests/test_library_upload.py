@@ -212,6 +212,7 @@ def test_a_folder_is_read_tagged_and_added_with_the_owners_code(tmp_path):
         "Ave Verum",
     ]
     assert gzip.decompress(base64.b64decode(body["data"])).decode() == SATB  # as the page sends it
+    assert body["quality"]["grade"] == "digital"  # not read from a picture
     assert headers["x-library-admin"] == "Owner%20Code" and headers["apikey"] == "sb_publishable_x"
     entry = fake.entries[-1]
     # --tag, the folder spelled as the library has it already, then what the score shows.
@@ -344,6 +345,8 @@ def test_a_video_is_read_from_the_pages_it_shows(tmp_path):
     assert "  Ave verum.mp4: 2 pages found" in said
     [(method, query, body, headers)] = fake.adds()
     assert (body["filename"], body["source"]) == ("Ave verum.mp4", "video")
+    assert body["quality"]["grade"] == "poor"  # videos read worst
+    assert "  reading: poor. Read from a score video" in "\n".join(said)
     assert reports.reports == []  # a clear video, read cleanly: nothing to report
 
     (tmp_path / "Ave verum.mp4").unlink()

@@ -6,12 +6,17 @@
 // only the owner, with their code, removes them. The same function opens shared links while no
 // computer is on.
 import { configured, project, publishableKey } from './supabase.ts';
+import type { Grade, Quality } from './types.ts';
 
 /** What a score in the library was read from. */
 export type Kind = 'pdf' | 'video' | 'musicxml' | 'midi';
 const KINDS: string[] = ['pdf', 'video', 'musicxml', 'midi'] satisfies Kind[];
 
 export const KIND_NAMES: Record<Kind, string> = { pdf: 'PDF scan', video: 'Video scan', musicxml: 'MusicXML', midi: 'MIDI' };
+
+/** Grades, best first (src/shasheetreader/omr/quality.py), as people see them. */
+export const GRADES: Grade[] = ['digital', 'good', 'fair', 'poor'];
+export const GRADE_NAMES: Record<Grade, string> = { digital: 'Digital', good: 'Good', fair: 'Fair', poor: 'Poor' };
 
 export interface Entry {
   id: string;
@@ -22,6 +27,8 @@ export interface Entry {
   source: Kind;
   corrected: boolean; // saved from the editor since it was read
   tags: string[];
+  quality: Grade | ''; // how well it was likely read; '' when kept before scores were rated
+  quality_note: string; // why, in a sentence or two
   added_at: string;
   updated_at: string;
 }
@@ -66,7 +73,14 @@ export interface Change {
 export type Details = Pick<Entry, 'title' | 'composer' | 'arranger'>;
 
 /** An entry as the function sent it, filled in where a function from before left fields out. */
-const entry = (e: Entry): Entry => ({ ...e, composer: e.composer ?? '', arranger: e.arranger ?? '', tags: e.tags ?? [] });
+const entry = (e: Entry): Entry => ({
+  ...e,
+  composer: e.composer ?? '',
+  arranger: e.arranger ?? '',
+  tags: e.tags ?? [],
+  quality: e.quality ?? '',
+  quality_note: e.quality_note ?? '',
+});
 
 /** A change sent: made (the owner's), or `pending`, waiting for the owner, the entry as it was. */
 export interface Changed {
@@ -274,8 +288,8 @@ export class Library {
   }
 
   /** Keep a score. The same score read before comes back as it is kept, with `added` false. */
-  async add(xml: string, filename: string, source: Kind, title: string): Promise<{ entry: Entry; added: boolean }> {
-    return this.call('POST', '', { filename, source, title, data: await pack(xml) });
+  async add(xml: string, filename: string, source: Kind, title: string, quality?: Quality): Promise<{ entry: Entry; added: boolean }> {
+    return this.call('POST', '', { filename, source, title, data: await pack(xml), ...(quality ? { quality } : {}) });
   }
 
   /** A score's title, composer and arranger: the owner's straight away; anyone else's wait for
@@ -361,10 +375,10 @@ export class Library {
 
   /** Keep a score just read, once per job. A score opened from the library or a shared link is
    * held already, or isn't one to keep. Never throws. */
-  async keep(jobId: string, source: string, filename: string, title: string, xml: string): Promise<Keeping> {
+  async keep(jobId: string, source: string, filename: string, title: string, xml: string, quality?: Quality): Promise<Keeping> {
     if (!this.available || !KINDS.includes(source) || this.heldBy(jobId) !== null) return { kept: 'no' };
     try {
-      const { entry, added } = await this.add(xml, filename, source as Kind, title);
+      const { entry, added } = await this.add(xml, filename, source as Kind, title, quality);
       if (!added && entry.corrected) {
         this.hold(jobId, '');
         return { kept: 'corrected', entry };

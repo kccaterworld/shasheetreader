@@ -32,7 +32,7 @@ const CHANGES = 'library_changes';
 const BUCKET = 'library-scores';
 const SHARED_TABLE = 'shared_scores'; // web/shares.py's
 const SHARED_BUCKET = 'shared-scores';
-const COLUMNS = 'id,title,composer,arranger,filename,source,corrected,tags,added_at,updated_at';
+const COLUMNS = 'id,title,composer,arranger,filename,source,corrected,tags,quality,quality_note,added_at,updated_at';
 const REQUEST_COLUMNS = 'id,score_id,kind,tag,reason:note,requested_at'; // the table's note is the reason
 const CHANGE_COLUMNS = 'id,score_id,kind,title,composer,arranger,reason,requested_at';
 const MAX_PENDING = 200; // changes waiting for the owner, in all
@@ -64,6 +64,8 @@ export interface Entry {
   source: (typeof SOURCES)[number];
   corrected: boolean;
   tags: string[];
+  quality: (typeof GRADES)[number] | ''; // how well it was likely read; '' before it was rated
+  quality_note: string; // why, in a sentence or two
   added_at: string;
   updated_at: string;
 }
@@ -145,6 +147,18 @@ export function credits(xml: Uint8Array): { composer: string; arranger: string }
     if (/\p{L}{2}/u.test(bare)) found[kind] = bare.slice(0, 200);
   }
   return found;
+}
+
+const GRADES = ['digital', 'good', 'fair', 'poor'] as const;
+
+/** How well a score was likely read, as the reader rates it (src/shasheetreader/omr/quality.py). */
+function quality(value: unknown): { quality: Entry['quality']; quality_note: string } {
+  const sent = (value ?? {}) as Record<string, unknown>;
+  if (typeof value !== 'object' || value === null || !(GRADES as readonly unknown[]).includes(sent.grade)) {
+    throw new Refused(400, `quality must have a grade: one of ${GRADES.join(', ')}`);
+  }
+  const note = sent.note === undefined ? '' : text(sent.note, 'quality note', 300);
+  return { quality: sent.grade as Entry['quality'], quality_note: note };
 }
 
 /** A file's name without its folders, as a browser gives it. */
@@ -492,13 +506,15 @@ const KINDS: Record<Entry['source'], string> = { pdf: 'a PDF', video: 'a score v
 /** A new score, by Discord and email. Not when the owner added it: they know. */
 function announce(env: Env, entry: Entry, send: typeof fetch) {
   const from = `read from ${KINDS[entry.source]}, “${plain(entry.filename)}”`;
-  return tell(env, send, `**New score** in the chorus library: “${plain(entry.title)}”, ${from}`, {
+  const reading = entry.quality ? ` (reading: ${entry.quality})` : '';
+  return tell(env, send, `**New score** in the chorus library: “${plain(entry.title)}”, ${from}${reading}`, {
     subject: `[shasheetreader library] New score: ${entry.title.replace(/\s+/g, ' ').slice(0, 120)}`,
     text: [
       `A score was added to the chorus library.`,
       '',
       `Title: ${entry.title}`,
       `File: ${entry.filename} (${KINDS[entry.source]})`,
+      ...(entry.quality ? [`Reading: ${entry.quality}. ${entry.quality_note}`] : []),
       `Added: ${entry.added_at}`,
       '',
       'It is listed in the chorus library on the page, where you can tag, rename or remove it.',
@@ -567,9 +583,15 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
   const name = filename(sent.filename);
   const from = source(sent.source);
   const title = sent.title === undefined || sent.title === '' ? stem(name) : text(sent.title, 'title', 300);
+  const rated = sent.quality === undefined ? null : quality(sent.quality);
   const { gz, xml } = await unpack(sent.data);
   const sum = await digest(xml);
   const [known] = await project.rows<Entry>('GET', `/rest/v1/${TABLE}?digest=eq.${sum}&select=${COLUMNS}&order=added_at.asc&limit=1`);
+  if (known && rated && !known.quality) {
+    // Kept before scores were rated: the same reading, read again, rates it.
+    const [entry] = await project.rows<Entry>('PATCH', `/rest/v1/${TABLE}?id=eq.${known.id}&select=${COLUMNS}`, rated);
+    return { status: 200, body: { entry: entry ?? known, added: false } };
+  }
   if (known) return { status: 200, body: { entry: known, added: false } };
 
   if ((await project.count(`/rest/v1/${TABLE}?select=id`)) >= whole(env, 'LIBRARY_MAX_SCORES', 2000)) {
@@ -583,7 +605,7 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
   await project.put(BUCKET, stored(id), gz, false);
   const at = now.toISOString();
   const named = from === 'musicxml' ? credits(xml) : { composer: '', arranger: '' };
-  const row = { id, title, ...named, filename: name, source: from, digest: sum, bytes: gz.byteLength, corrected: false, tags: [], added_at: at, updated_at: at };
+  const row = { id, title, ...named, ...(rated ?? {}), filename: name, source: from, digest: sum, bytes: gz.byteLength, corrected: false, tags: [], added_at: at, updated_at: at };
   let entry: Entry;
   try {
     [entry] = await project.rows<Entry>('POST', `/rest/v1/${TABLE}?select=${COLUMNS}`, row);
@@ -603,12 +625,20 @@ async function change(project: Project, id: string, sent: Record<string, unknown
     await find(project, id);
     return { status: 200, body: await setTags(project, id, sent.tags, now) };
   }
+  if (sent.quality !== undefined) {
+    // The owner rates scores kept before ratings, from their own copies of the files.
+    ownerOnly(owner, 'Only the owner can rate a score.');
+    const rated = quality(sent.quality);
+    const [entry] = await project.rows<Entry>('PATCH', `/rest/v1/${TABLE}?id=eq.${id}&select=${COLUMNS}`, rated);
+    if (!entry) throw new Refused(404, GONE);
+    return { status: 200, body: { entry } };
+  }
   const title = sent.title === undefined ? null : text(sent.title, 'title', 300);
   const composer = sent.composer === undefined ? null : credit(sent.composer, 'composer');
   const arranger = sent.arranger === undefined ? null : credit(sent.arranger, 'arranger');
   const gz = sent.data === undefined ? null : (await unpack(sent.data)).gz;
   if (title === null && composer === null && arranger === null && gz === null) {
-    throw new Refused(400, 'send a title, composer, arranger, tags or the corrected score');
+    throw new Refused(400, 'send a title, composer, arranger, tags, a rating or the corrected score');
   }
   const entry = await find(project, id);
   // `hold`: the owner's change waits like anyone's, for a ping with buttons to accept it from

@@ -17,6 +17,8 @@ create table if not exists public.library_scores (
   tags text[] not null default '{}',                        -- the owner's; anyone else asks
   composer text not null default '' check (char_length(composer) <= 200),
   arranger text not null default '' check (char_length(arranger) <= 200),
+  quality text not null default '' check (quality in ('', 'digital', 'good', 'fair', 'poor')),
+  quality_note text not null default '' check (char_length(quality_note) <= 300),
   added_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -28,6 +30,9 @@ alter table public.library_scores add column if not exists tags text[] not null 
 -- For a library made before composers and arrangers were kept: blank until someone fills them in.
 alter table public.library_scores add column if not exists composer text not null default '' check (char_length(composer) <= 200);
 alter table public.library_scores add column if not exists arranger text not null default '' check (char_length(arranger) <= 200);
+-- For a library made before scores were rated: how well each was likely read, blank until rated.
+alter table public.library_scores add column if not exists quality text not null default '' check (quality in ('', 'digital', 'good', 'fair', 'poor'));
+alter table public.library_scores add column if not exists quality_note text not null default '' check (char_length(quality_note) <= 300);
 
 alter table public.library_scores enable row level security;
 revoke all on public.library_scores from anon, authenticated;

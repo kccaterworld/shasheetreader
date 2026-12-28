@@ -13,6 +13,7 @@ const SOURCES = import.meta.glob(
     '../../../src/shasheetreader/core/*.py',
     '../../../src/shasheetreader/omr/__init__.py',
     '../../../src/shasheetreader/omr/base.py',
+    '../../../src/shasheetreader/omr/quality.py',
     '../../../src/shasheetreader/reporting/*.py',
     '../../../src/shasheetreader/web/__init__.py',
     '../../../src/shasheetreader/web/browser.py',

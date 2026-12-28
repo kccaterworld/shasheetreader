@@ -12,6 +12,8 @@ const ENTRY: Entry = {
   source: 'pdf',
   corrected: false,
   tags: [],
+  quality: 'good',
+  quality_note: 'Read from a typeset PDF: the notes are usually right, but check the words.',
   added_at: '2026-12-27T12:00:00.000Z',
   updated_at: '2026-12-27T12:00:00.000Z',
 };
@@ -70,10 +72,10 @@ test('scores travel gzipped in base64, and come back as they went', async () => 
 });
 
 test('the function is asked with the publishable key, and the chorus code once typed', async () => {
-  const { composer: _c, arranger: _a, tags: _t, ...older } = ENTRY; // as a function from before lists it
+  const { composer: _c, arranger: _a, tags: _t, quality: _q, quality_note: _n, ...older } = ENTRY; // as a function from before lists it
   const t = shelf([200, { scores: [ENTRY, older], owner: false }], [200, { scores: [] }]);
   assert.deepEqual(await t.library.list(), {
-    scores: [ENTRY, { ...ENTRY, composer: '', arranger: '' }],
+    scores: [ENTRY, { ...ENTRY, composer: '', arranger: '', quality: '', quality_note: '' }],
     owner: false,
     requests: [],
     changes: [],
@@ -133,7 +135,9 @@ test("the function's refusals reach the page as messages to show", async () => {
 
 test('a score just read is kept once, and the job holds it for its corrections', async () => {
   const t = shelf([201, { entry: ENTRY, added: true }], [200, { entry: { ...ENTRY, corrected: true } }]);
-  assert.deepEqual(await t.library.keep('job-1', 'pdf', 'Ave.pdf', 'Ave', SCORE), { kept: 'yes', entry: ENTRY });
+  const quality = { grade: 'good' as const, note: ENTRY.quality_note };
+  assert.deepEqual(await t.library.keep('job-1', 'pdf', 'Ave.pdf', 'Ave', SCORE, quality), { kept: 'yes', entry: ENTRY });
+  assert.deepEqual(t.seen[0].body!.quality, quality); // the rating it was read with goes along
   assert.equal(t.library.heldBy('job-1'), ENTRY.id);
   assert.deepEqual(await t.library.keep('job-1', 'pdf', 'Ave.pdf', 'Ave', SCORE), { kept: 'no' }); // after a reload
   assert.equal(t.seen.length, 1);

@@ -347,11 +347,16 @@ How the library behaves:
 - **One copy of each score.** A score read again is found by its digest (the SHA-256 of the
   MusicXML as first read), even after corrections. If the library has that score corrected, the
   new reading isn't kept, and the player offers to open the corrected one instead.
-- **The list** is a table: title, composer, arranger, when it last changed, voicing and tags.
+- **The list** is a table: title, composer, arranger, when it last changed, voicing, reading and tags.
   Click a column's name to sort by it, and again to turn it round. The search box looks in
   titles, composers, arrangers, file names and tags. **Tags** opens a menu of every tag: **+**
   shows only scores with it, **−** hides them. Voicing is the tags that name one (SATB, SSA,
   TTBB, SATB divisi, Solo, Unison, 3-part and the like), so it's set by tagging.
+- **Reading** is each score's grade for how well it was likely read (Digital, Good, Fair,
+  Poor; see the README's Reading grades). The page sends it with each score it keeps. Hover over
+  a grade to see why it got it. Scores kept before grades existed show none until read again;
+  the owner can rate them with a `PATCH ?id=<id>` of `{"quality": {"grade": "fair", "note":
+  "..."}}`. Rerun `deploy/library.sql` before deploying the function that keeps grades.
 - **Composer and arranger** come from a MusicXML file's own credits when it's added. Scans and
   videos start blank, since what the reader makes of a printed credit isn't reliable. Change
   them with **Edit details** in a score's ⋮ menu.

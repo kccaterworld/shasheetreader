@@ -5,6 +5,13 @@ export type Stage = 'finding_pages' | 'rendering' | 'recognizing' | 'analyzing' 
 export type Order = 'performed' | 'written';
 export type Source = 'pdf' | 'video' | 'musicxml' | 'midi' | 'shared'; // what was uploaded, or a link
 
+/** How well a score was likely read (src/shasheetreader/omr/quality.py), and why. */
+export type Grade = 'digital' | 'good' | 'fair' | 'poor';
+export interface Quality {
+  grade: Grade;
+  note: string;
+}
+
 export interface JobStatus {
   id: string;
   filename: string;
@@ -88,6 +95,7 @@ export interface Player {
   warnings: Warning[];
   downloads: { zip: string; files: number };
   pages: number | null;
+  quality?: Quality; // how well it was likely read, for the chorus library (older servers: none)
 }
 
 export interface ReportResult {

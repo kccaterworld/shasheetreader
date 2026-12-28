@@ -78,6 +78,7 @@ class VideoPdf:
         "page looks scanned" goes from every page, since every page of a video is an image."""
         omr.warnings = [w for w in omr.warnings if w.kind != WarningKind.SCANNED_PAGES]
         omr.warnings[:0] = [OmrWarning(WarningKind.VIDEO, text) for text in self.warnings]
+        omr.scan_spacing = round(self.interline, 1)  # as the video shows it, before enlarging
 
 
 def _joined(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:

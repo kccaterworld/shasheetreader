@@ -45,6 +45,7 @@ from shasheetreader.core.midi_import import midi_to_musicxml
 from shasheetreader.core.model import Score
 from shasheetreader.core.normalize import MusicXmlError
 from shasheetreader.omr.base import InvalidPdfError, OmrBackend, OmrError, OmrResult
+from shasheetreader.omr.quality import rate
 from shasheetreader.pipeline import Analysis, analyze, title_from_filename
 from shasheetreader.reporting.report import ErrorReport
 from shasheetreader.reporting.service import (
@@ -312,10 +313,14 @@ class Library:
     def scores(self) -> list[dict]:
         return self.call("GET")["scores"]
 
-    def add(self, xml: bytes, filename: str, source: str, title: str) -> tuple[dict, bool]:
+    def add(
+        self, xml: bytes, filename: str, source: str, title: str, quality: dict | None = None
+    ) -> tuple[dict, bool]:
         data = base64.b64encode(gzip.compress(xml, 6)).decode()
-        answer = self.call("POST", "", {"filename": filename, "source": source, "title": title,
-                                        "data": data})  # fmt: skip
+        sent = {"filename": filename, "source": source, "title": title, "data": data}
+        if quality:
+            sent["quality"] = quality
+        answer = self.call("POST", "", sent)
         return answer["entry"], answer["added"]
 
     def tag(self, entry: dict, tags: list[str]) -> dict:
@@ -432,10 +437,12 @@ class Upload:
             title = self.title or analysis.score.title or title_from_filename(name)
             tags = merged([], given + (auto_tags(title, analysis.score) if self.auto else []),
                           self.known)  # fmt: skip
+            quality = rate(omr)
+            self.say(f"  reading: {quality.grade}. {quality.note}")
             if self.dry_run:
                 self.say(f"  would add “{title}”{shown({'tags': tags})}")
                 return "added"
-            entry, added = self.library.add(xml, name, found.source, title)
+            entry, added = self.library.add(xml, name, found.source, title, quality.as_dict())
             entry = self.library.tag(entry, merged(entry.get("tags", []), tags, self.known))
             self.done.keep(digest, entry["id"])
             self.entries[entry["id"]] = entry

@@ -191,6 +191,7 @@ def test_upload_reads_the_score_and_serves_the_player(make):
     player = client.get(f"/api/jobs/{status['id']}/player").json()
     assert player["title"] == "Test Hymn" and player["filename"] == "hymn.pdf"
     assert [v["name"] for v in player["voices"]] == ["Soprano", "Alto"]  # piano left out
+    assert player["quality"]["grade"] == "good"  # a typeset PDF, every page read
     assert [p["kind"] for p in player["parts"]] == ["vocal", "accompaniment"]
     assert [p["measure"] for p in player["performed"]] == [0, 1, 0, 1, 2]
     assert player["voices"][0]["mix"] == {"volume": 1.0, "pan": 0.0}
@@ -303,6 +304,7 @@ def test_musicxml_is_played_as_written_without_the_engine(make):
     assert client.get(f"/api/jobs/{status['id']}/score.musicxml").text == SCORE
     player = client.get(f"/api/jobs/{status['id']}/player").json()
     assert player["title"] == "Test Hymn" and player["voices"]
+    assert player["quality"]["grade"] == "digital"
 
 
 def test_musicxml_does_not_wait_behind_a_scan(make):

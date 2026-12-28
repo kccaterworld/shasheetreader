@@ -63,6 +63,9 @@ class OmrResult:
     pages: int
     seconds: float
     warnings: list[OmrWarning] = field(default_factory=list)
+    # Pixels between staff lines on its scanned pages, as scanned (or as a video shows them):
+    # how sharp the pictures it read were. None for a typeset PDF.
+    scan_spacing: float | None = None
 
     @property
     def needs_report(self) -> bool:

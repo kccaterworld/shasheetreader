@@ -94,6 +94,7 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
           if (options.failInsert) return json({ message: 'insert failed' }, 500);
           const row = JSON.parse(String(init.body));
           if (name === 'library_tag_requests' || name === 'library_changes') row.id = ++serial; // Postgres numbers them
+          if (name === 'library_scores') Object.assign(row, { quality: row.quality ?? '', quality_note: row.quality_note ?? '' }); // the columns' defaults
           rows.push(row);
           return json([pick(row)], 201);
         }
@@ -192,6 +193,52 @@ Deno.test('the same score read again is kept once', async () => {
   assertEquals(db.library().length, 1);
   assertEquals((await added(db, OTHER)).status, 201);
   assertEquals(db.library().length, 2);
+});
+
+Deno.test('a score keeps the rating it was read with, and one kept unrated is rated when read again', async () => {
+  const db = supabase();
+  const poor = { grade: 'poor', note: 'Read from a low-resolution scan.' };
+  const { status, body } = await added(db, SCORE, { quality: poor });
+  assertEquals(status, 201);
+  assertEquals([body.entry.quality, body.entry.quality_note], ['poor', 'Read from a low-resolution scan.']);
+  // Read again, the rating it was kept with stands.
+  const again = await added(db, SCORE, { quality: { grade: 'good', note: 'x' } });
+  assertEquals([again.body.added, again.body.entry.quality], [false, 'poor']);
+
+  const unrated = await added(db, OTHER);
+  assertEquals([unrated.body.entry.quality, unrated.body.entry.quality_note], ['', '']);
+  const rated = await added(db, OTHER, { quality: { grade: 'fair', note: 'Read from a scan.' } });
+  assertEquals([rated.body.added, rated.body.entry.quality, rated.body.entry.quality_note], [false, 'fair', 'Read from a scan.']);
+  assertEquals(db.library().find((r) => r.id === unrated.body.entry.id)?.quality, 'fair');
+});
+
+Deno.test('a rating must be one of the grades; a long note is cut short', async () => {
+  const db = supabase();
+  for (const quality of ['good', { grade: 'great' }, { note: 'x' }, null]) {
+    const { status, body } = await added(db, SCORE, { quality });
+    assertEquals(status, 400, JSON.stringify(quality));
+    assertMatch(body.error, /quality/);
+  }
+  assertEquals(db.library().length, 0);
+  const { body } = await added(db, SCORE, { quality: { grade: 'good', note: 'x'.repeat(301) } });
+  assertEquals(body.entry.quality_note.length, 300);
+});
+
+Deno.test('only the owner rates a score already kept', async () => {
+  const db = supabase();
+  const { body } = await added(db);
+  const id = body.entry.id;
+  const rate = (headers: Record<string, string>, quality: unknown) =>
+    call(db, request('PATCH', `?id=${id}`, { quality }, headers), OWNER);
+  const refused = await rate({}, { grade: 'good', note: 'Read from a typeset PDF.' });
+  assertEquals(refused.status, 403);
+  assertEquals(db.library()[0].quality, '');
+  const done = await rate(asOwner, { grade: 'good', note: 'Read from a typeset PDF.' });
+  assertEquals(done.status, 200);
+  assertEquals((await done.json()).entry.quality, 'good');
+  assertEquals([db.library()[0].quality, db.library()[0].quality_note], ['good', 'Read from a typeset PDF.']);
+  assertEquals((await rate(asOwner, { grade: 'excellent' })).status, 400);
+  assertEquals((await call(db, request('PATCH', '?id=AAAAAAAAAAAAAAAA', { quality: { grade: 'good' } }, asOwner), OWNER)).status, 404);
 });
 
 Deno.test('names: folders are dropped, and the title comes from the file name when none is sent', async () => {
@@ -549,6 +596,13 @@ Deno.test('a new score is announced on Discord and by email, once', async () => 
   assertEquals((await added(db, SCORE, {}, TELL)).body.added, false);
   assertEquals([db.pings.length, db.emails.length], [1, 1]);
   assertEquals(body.entry.title, 'My `Way`');
+});
+
+Deno.test('a new score’s rating is in its announcement', async () => {
+  const db = supabase();
+  await added(db, SCORE, { title: 'Time', filename: 'Time.pdf', quality: { grade: 'poor', note: 'Read from a low-resolution scan.' } }, TELL);
+  assertEquals(db.pings[0].body.content, '<@123456789012345678> **New score** in the chorus library: “Time”, read from a PDF, “Time.pdf” (reading: poor)');
+  assertMatch(String(db.emails[0].body.textContent), /File: Time.pdf \(a PDF\)\nReading: poor. Read from a low-resolution scan.\nAdded:/);
 });
 
 Deno.test('a score the owner adds is not announced; LIBRARY_EMAIL_TO picks the address', async () => {

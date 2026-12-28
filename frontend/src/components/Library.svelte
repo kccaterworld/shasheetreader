@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError, openPending } from '../lib/api';
-  import { type Change, type Entry, KIND_NAMES, library, LibraryError, type PendingTag, type TagRequest } from '../lib/library';
+  import { type Change, type Entry, GRADE_NAMES, GRADES, KIND_NAMES, library, LibraryError, type PendingTag, type TagRequest } from '../lib/library';
   import type { JobStatus } from '../lib/types';
 
   // The chorus library (lib/library.ts): every score read on this page, to open again. Opening
@@ -21,7 +21,7 @@
     $props();
 
   type Doing = 'details' | 'remove' | 'tags' | 'removal' | 'change';
-  type Sort = 'title' | 'composer' | 'arranger' | 'changed' | 'voicing';
+  type Sort = 'title' | 'composer' | 'arranger' | 'changed' | 'voicing' | 'reading';
   type Direction = 'asc' | 'desc';
   const COLUMNS: { key: Sort; label: string }[] = [
     { key: 'title', label: 'Title' },
@@ -29,6 +29,7 @@
     { key: 'arranger', label: 'Arranger' },
     { key: 'changed', label: 'Date modified' },
     { key: 'voicing', label: 'Voicing' },
+    { key: 'reading', label: 'Reading' },
   ];
   // Tags that say who sings it: SATB, SSA, TTBB, SATB divisi, Solo, Unison, 3-part...
   const VOICING = /^(?:[SATB]{2,8}(?: divisi)?|solo|unison|(?:two|three|four|[2-8])[- ]part)$/i;
@@ -102,6 +103,8 @@
       arranger: (e) => e.arranger ?? '',
       changed: (e) => e.updated_at,
       voicing: voicingOf,
+      // Best first: digital, good, fair, poor; unrated last.
+      reading: (e) => (e.quality ? String(GRADES.indexOf(e.quality)) : ''),
     };
     // Blanks go last either way, so a column sorted shows what it has first; ties by title.
     const ordered = found.sort((a, b) => {
@@ -740,6 +743,12 @@
                     <td class="col-arranger">{entry.arranger}</td>
                     <td class="col-changed" title={new Date(entry.updated_at).toLocaleString()}>{when(entry.updated_at)}</td>
                     <td class="col-voicing">{voicingOf(entry)}</td>
+                    <td class="col-reading">
+                      {#if entry.quality}
+                        <span class="grade {entry.quality}" title={entry.quality_note}>{GRADE_NAMES[entry.quality]}</span>
+                        <span class="hidden-label">: {entry.quality_note}</span>
+                      {/if}
+                    </td>
                     <td class="col-tags">
                       <span class="tags">
                         {#each otherTags(entry) as t (t)}
@@ -766,7 +775,7 @@
                   </tr>
                   {#if editing?.id === entry.id}
                     <tr class="editing">
-                      <td colspan="9">
+                      <td colspan="10">
                         {#if editing.doing === 'details'}
                           <form class="details-form" onsubmit={(e) => saveDetails(e, entry)}>
                             <label>Title <input bind:value={title} maxlength="300" required /></label>
@@ -863,6 +872,12 @@
             </table>
           </div>
         {/if}
+        <p class="quiet">
+          Reading says how well a score was likely read: Digital came from notation software, so
+          nothing was misread; Good is a typeset PDF, whose notes are usually right but whose words
+          need checking; Fair is a scan; Poor is a low-resolution scan or a video, with many
+          mistakes likely. Hover over a grade to see why.
+        </p>
         <p class="quiet">
           Opening a score makes its practice tracks afresh.
           {owner
@@ -1128,9 +1143,36 @@
     width: 1%;
     white-space: nowrap;
   }
-  .col-voicing {
+  .col-voicing,
+  .col-reading {
     width: 1%;
     white-space: nowrap;
+  }
+  /* How well a score was likely read: a dot coloured by grade, and its name. */
+  .grade {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: help;
+  }
+  .grade::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--grade);
+  }
+  .grade.digital {
+    --grade: #3b82c4;
+  }
+  .grade.good {
+    --grade: #2e9d5b;
+  }
+  .grade.fair {
+    --grade: #d39b21;
+  }
+  .grade.poor {
+    --grade: var(--danger, #d14343);
   }
   .col-menu {
     width: 40px;

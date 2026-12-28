@@ -102,7 +102,7 @@
         if (looking !== null) {
           libraryNote = `These are corrections to “${looking}” waiting for you, not yet in the chorus library. Accept or reject them there.`;
         }
-        void library.keep(jobId, status.source, status.filename, title, text).then((r) => {
+        void library.keep(jobId, status.source, status.filename, title, text, p.quality).then((r) => {
           if (!alive) return;
           if (r.kept === 'corrected') correctedCopy = r.entry;
           else if (r.kept === 'failed') libraryNote = `This score couldn't be kept in the chorus library: ${r.message}`;

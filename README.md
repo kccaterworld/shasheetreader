@@ -295,8 +295,9 @@ The page built for GitHub Pages can keep every score read on it in a library in 
 Supabase project, listed under the upload box. Anyone using the page can open a score from it
 again, with or without a computer on: it's read again as a MusicXML file, so its tracks are made
 fresh each time, and corrections saved in the editor replace the kept score. It lists as a
-table of title, composer, arranger, date modified, voicing and tags, sorted by any column and
-filtered by tags. Corrections, new details and removals by anyone but the library's owner wait
+table of title, composer, arranger, date modified, voicing, reading and tags, sorted by any
+column and filtered by tags. Reading rates how well each score was likely read (see
+[Reading grades](#reading-grades)), so people know which scores to check before rehearsal. Corrections, new details and removals by anyone but the library's owner wait
 for the owner to accept them. Only the score as
 read is kept, never the uploaded file, and each score once, found by its digest. The page talks
 to a Supabase Edge Function (`deploy/library/index.ts`), which alone reaches the library's private
@@ -331,7 +332,25 @@ Files added before are remembered by their contents, in
 `~/.cache/shasheetreader/library-uploads.json`, and not read again, though new tags are still
 added; `--again` reads them anyway. Problems are emailed and pinged as the server's are (see
 [Error reporting](#error-reporting)): a reading that fails, or one with warnings worth a look,
-whose score is still added. `--no-reports` turns that off, and a dry run sends nothing.
+whose score is still added. `--no-reports` turns that off, and a dry run sends nothing. Each
+score goes in with its [reading grade](#reading-grades), which the script prints.
+
+#### Reading grades
+
+Every score read gets a grade for how well it was likely read, from what decides accuracy
+rather than from the result, which nothing can check without the original
+(`src/shasheetreader/omr/quality.py`; measurements in
+[eval/RESULTS.md](eval/RESULTS.md#rating-a-score-2026-12-28)):
+
+| Grade | What was read | What to expect |
+| --- | --- | --- |
+| Digital | MusicXML or MIDI | Nothing was misread. |
+| Good | A typeset PDF (made by notation software) | Notes mostly right; words often wrong. |
+| Fair | A scan whose staff lines are 12 or more pixels apart | Some wrong notes and words. |
+| Poor | A scan with staff lines closer than that, or a score video | Many wrong notes, rhythms and words. |
+
+A page the engine fails on lowers the grade a step, and the note says how many are missing. For
+a scan, a better copy helps more than anything else: scan at 300-400 DPI.
 
 ### Diagnostics CLI
 
