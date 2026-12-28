@@ -172,7 +172,7 @@
   }
 
   /* --- Landing, progress and the chooser: big friendly cards --- */
-  .page .topbar { grid-area: auto; display: flex; align-items: center; justify-content: space-between; width: min(1200px, calc(100% - 32px));
+  .page .topbar { grid-area: auto; display: flex; align-items: center; justify-content: space-between; width: min(1480px, calc(100% - 32px));
     margin: 18px auto 0; padding: 10px 12px; border-radius: 22px; }
   .page .topbar { justify-content: flex-start; }
   .page .brand { grid-row: auto; padding: 6px 12px 6px 6px; }
@@ -181,8 +181,8 @@
   .tabs { gap: 8px; }
   .tabs button { border-radius: 99px; border: 0; padding: 10px 18px; }
   .tabs button.active { background: var(--surface); box-shadow: 0 4px 14px rgba(60, 30, 120, .14); }
-  .stack { width: min(1200px, 100%); }
-  .stack > .tab-panel > .panel { width: min(1200px, 100%); }
+  .stack { width: min(1480px, 100%); }
+  .stack > .tab-panel > .panel { width: min(1480px, 100%); }
   .stack > .tab-panel:first-child > .panel { background: transparent; border: 0; box-shadow: none; }
   .stack > .tab-panel:first-child > .panel > .panel-head { background: transparent; border: 0; }
   .panel { border: 0; }
