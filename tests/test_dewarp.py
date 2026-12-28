@@ -6,7 +6,13 @@ import numpy as np
 import pymupdf
 import pytest
 
-from shasheetreader.omr.audiveris import ENLARGE_TO, MAX_SHEET_PIXELS, PIXEL_HEADROOM, prepare_pages
+from shasheetreader.omr.audiveris import (
+    ENLARGE_TO,
+    MAX_SHEET_PIXELS,
+    PIXEL_HEADROOM,
+    prepare_pages,
+    scan_pixels,
+)
 from shasheetreader.omr.dewarp import (
     ink_mask,
     line_spacings,
@@ -187,6 +193,21 @@ def test_prepare_pages_enlarges_scans_whose_staff_lines_are_too_close(tmp_path):
         assert page_spacing(render_gray(out[0], 200 / 72)) == pytest.approx(8 * factor, rel=0.05)
         [info] = out[1].get_image_info()
         assert (info["width"], info["height"]) == (W, H)  # 20 pixels apart already: left alone
+
+
+def test_a_scan_is_enlarged_from_its_own_pixels_not_a_rendering_of_them(tmp_path):
+    """Rendering resamples by a fraction of a pixel and smears the strokes enlarging must keep."""
+    img = page(interlines=(8.0,) * 6)
+    pdf = _pdf_with([img], tmp_path / "score.pdf", dpi=150)
+    with pymupdf.open(pdf) as doc:
+        assert np.array_equal(scan_pixels(doc[0]), img)
+    # An image on part of a page is rendered, at its own resolution.
+    doc = pymupdf.open()
+    p = doc.new_page(width=W * 72 / 150 + 200, height=H * 72 / 150 + 200)
+    rect = pymupdf.Rect(100, 100, 100 + W * 72 / 150, 100 + H * 72 / 150)
+    p.insert_image(rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, W, H, img.tobytes(), 0))
+    rendered = scan_pixels(p)
+    assert rendered.shape[1] == pytest.approx(W + 2 * 100 * 150 / 72, abs=3)
 
 
 def test_prepare_pages_writes_nothing_when_nothing_changes(tmp_path):

@@ -105,15 +105,52 @@ def native_zoom(page: pymupdf.Page) -> float | None:
     return max(w, h) / max(rects[0].width, rects[0].height)
 
 
+def scan_pixels(page: pymupdf.Page):
+    """The scan's own pixels, grey: its one image, when that fills the page upright, else the
+    page rendered at the image's resolution.
+
+    Rendering resamples, if only by a fraction of a pixel, and smears the thin strokes (flags,
+    beams, dots) that enlarging must keep: on the dev split's 150 DPI scans, enlarging the
+    rendered page lost a third of what enlarging the image itself gained, most of it rhythm."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    zoom = native_zoom(page)
+    if zoom is None:
+        return None
+    rendered = render_gray(page, zoom)
+    images = page.get_images(full=True)
+    if len(images) != 1 or page.rotation:
+        return rendered
+    placed = page.get_image_rects(images[0][0], transform=True)
+    if len(placed) != 1:
+        return rendered
+    rect, m = placed[0]
+    upright = m.a > 0 and m.d > 0 and abs(m.b) < 1e-6 and abs(m.c) < 1e-6
+    if not upright or rect.get_area() < 0.95 * page.rect.get_area():
+        return rendered
+    try:
+        data = page.parent.extract_image(images[0][0])["image"]
+        own = np.asarray(Image.open(io.BytesIO(data)).convert("L"))
+    except Exception:  # noqa: BLE001 - an image PIL can't open is rendered instead
+        return rendered
+    # An image drawn other than as stored (inverted, odd colours, masked) looks different.
+    same_size = abs(own.shape[0] - rendered.shape[0]) <= 0.02 * rendered.shape[0]
+    if not same_size or abs(float(own.mean()) - float(rendered.mean())) > 25:
+        return rendered
+    return own
+
+
 def scan_image(page: pymupdf.Page, zoom: float) -> tuple:
     """A scanned page as grey pixels to read, and whether it was enlarged.
 
     Rendered at zoom, as the engine would render it, unless its staff lines sit under
     FAIR_SPACING pixels apart in the scan's own pixels: then the scan's own pixels are enlarged
     until they sit ENLARGE_TO apart, within the engine's pixel limit."""
-    native = native_zoom(page)
-    if native:
-        small = render_gray(page, native)
+    small = scan_pixels(page)
+    if small is not None:
         spacing = page_spacing(small)
         if spacing is not None and spacing < FAIR_SPACING:
             h, w = small.shape
