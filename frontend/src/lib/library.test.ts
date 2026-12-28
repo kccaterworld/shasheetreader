@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Entry, fileFor, Library, LibraryError, library, pack, type Store, unpack } from './library.ts';
+import { type Entry, fileFor, Library, LibraryError, library, pack, type Store, tagChoices, unpack } from './library.ts';
 
 const SCORE = '<?xml version="1.0"?><score-partwise><work><work-title>Chœur — “Ave”</work-title></work></score-partwise>';
 const ENTRY: Entry = {
@@ -261,4 +261,19 @@ test("changes from anyone but the owner wait for the owner, who looks, accepts a
   assert.equal(t.library.lookingAt('job-9'), null);
   t.library.look('job-9', 'Ave');
   assert.equal(t.library.lookingAt('job-9'), 'Ave');
+});
+
+test('every tag is offered, a tag just accepted on one score too, but not those the score has', () => {
+  const scores = [
+    ...Array.from({ length: 9 }, (_, i) => ({ tags: [`Common ${i}`, 'SATB'] })),
+    { tags: ['SATB', 'Needs Review'] }, // a new tag someone asked for, accepted
+  ];
+  const all = tagChoices(scores);
+  assert.equal(all.length, 11);
+  assert.deepEqual(all[0], ['SATB', 10]);
+  assert.deepEqual(all.at(-1), ['Needs Review', 1]);
+  assert.deepEqual(tagChoices(scores, '  needs '), [['Needs Review', 1]]);
+  const forThatScore = tagChoices(scores, '', ['satb', 'Needs Review']);
+  assert.equal(forThatScore.length, 9);
+  assert.ok(forThatScore.every(([t]) => t.startsWith('Common')));
 });

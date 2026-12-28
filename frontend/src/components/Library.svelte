@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError, openPending } from '../lib/api';
-  import { type Change, type Entry, GRADE_NAMES, GRADES, KIND_NAMES, library, LibraryError, type PendingTag, type TagRequest } from '../lib/library';
+  import { type Change, type Entry, GRADE_NAMES, GRADES, KIND_NAMES, library, LibraryError, type PendingTag, tagChoices, type TagRequest } from '../lib/library';
   import type { JobStatus } from '../lib/types';
 
   // The chorus library (lib/library.ts): every score read on this page, to open again. Opening
@@ -74,17 +74,8 @@
 
   const fold = (s: string) => s.toLocaleLowerCase();
   /** Every tag in use, with how many scores have it, most used first. */
-  const tags = $derived.by(() => {
-    const counts = new Map<string, number>();
-    for (const e of entries) for (const t of e.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
-    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }));
-  });
-  const tagSuggestions = $derived(
-    tags.filter(([tag]) => !newTag.trim() || fold(tag).includes(fold(newTag.trim()))).slice(0, 8),
-  );
-  const bulkTagSuggestions = $derived(
-    tags.filter(([tag]) => !bulkTag.trim() || fold(tag).includes(fold(bulkTag.trim()))).slice(0, 8),
-  );
+  const tags = $derived(tagChoices(entries));
+  const bulkTagSuggestions = $derived(tagChoices(entries, bulkTag));
   const isVoicing = (tag: string) => VOICING.test(tag.trim());
   const voicingOf = (e: Entry) => e.tags.filter(isVoicing).join(', ');
   const otherTags = (e: Entry) => e.tags.filter((t) => !isVoicing(t));
@@ -822,9 +813,9 @@
                                 onkeydown={(e) => e.key === 'Enter' && newTag.trim() && addToDraft(e)} />
                               <button type="button" class="btn ghost" onclick={() => addToDraft()}>Add</button>
                             </div>
-                            {#if tags.length}
+                            {#if tagChoices(entries, newTag, draft).length}
                               <div class="tag-suggestions" aria-label="Existing tags">
-                                {#each tagSuggestions as [tag, count] (tag)}
+                                {#each tagChoices(entries, newTag, draft) as [tag, count] (tag)}
                                   <button type="button" onclick={() => chooseTag(tag)}>{tag} <small>{count}</small></button>
                                 {/each}
                               </div>
@@ -847,9 +838,9 @@
                                 <input placeholder="Choose or type a tag" aria-label="Add a tag" maxlength="40" bind:value={newTag} required />
                                 <button class="btn primary" disabled={busy !== null}>{doing(entry, 'tags') ? 'Asking…' : 'Ask to add'}</button>
                               </div>
-                              {#if tags.length}
+                              {#if tagChoices(entries, newTag, entry.tags).length}
                                 <div class="tag-suggestions" aria-label="Existing tags">
-                                  {#each tagSuggestions as [tag, count] (tag)}
+                                  {#each tagChoices(entries, newTag, entry.tags) as [tag, count] (tag)}
                                     <button type="button" onclick={() => chooseTag(tag)}>{tag} <small>{count}</small></button>
                                   {/each}
                                 </div>
@@ -1321,6 +1312,8 @@
     flex-wrap: wrap;
     gap: 5px;
     padding: 5px 0 0;
+    max-height: 7.5em; /* every tag is offered: past a few rows, they scroll */
+    overflow-y: auto;
   }
   .tag-suggestions button {
     border: 1px solid var(--line);

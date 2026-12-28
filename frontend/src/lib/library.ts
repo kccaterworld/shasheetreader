@@ -18,6 +18,22 @@ export const KIND_NAMES: Record<Kind, string> = { pdf: 'PDF scan', video: 'Video
 export const GRADES: Grade[] = ['digital', 'good', 'fair', 'poor'];
 export const GRADE_NAMES: Record<Grade, string> = { digital: 'Digital', good: 'Good', fair: 'Fair', poor: 'Poor' };
 
+/**
+ * Every tag in use, with how many scores have it, most used first: all of them, so a tag only
+ * just added (one asked for and accepted, say) is offered like the rest. Narrowed to those
+ * containing `typed`, and without those in `have`, the tags the score has already.
+ */
+export function tagChoices(entries: { tags: string[] }[], typed = '', have: string[] = []): [string, number][] {
+  const fold = (s: string) => s.toLocaleLowerCase();
+  const counts = new Map<string, number>();
+  for (const e of entries) for (const t of e.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+  const want = fold(typed.trim());
+  const owned = new Set(have.map(fold));
+  return [...counts]
+    .filter(([t]) => !owned.has(fold(t)) && (!want || fold(t).includes(want)))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }));
+}
+
 export interface Entry {
   id: string;
   title: string;
