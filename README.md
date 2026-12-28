@@ -1,5 +1,7 @@
 # shasheetreader
 
+[![Server status](https://img.shields.io/endpoint?url=https%3A%2F%2Fovmgtjdxlorurfviyoec.supabase.co%2Ffunctions%2Fv1%2Flibrary%3Fstatus)](https://kccaterworld.github.io/shasheetreader/)
+
 Turns choral sheet-music PDFs into per-voice rehearsal tracks (isolated and part-predominant
 MIDI, plus in-browser playback). See [the spec](choral_pdf_to_midi_agent_spec.md) for the full
 design and [eval/README.md](eval/README.md) for the OMR evaluation setup.

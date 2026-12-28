@@ -1386,6 +1386,43 @@ async function setUpDiscord(env: Env, send: typeof fetch, gateway: typeof identi
  *
  * The owner sends their code in x-library-admin, which also stands for the chorus code.
  */
+// --- Whether the computers are on, for the README's badge --------------------------------------
+
+const STATUS_SECONDS = 60;
+/** The last answer, kept a minute: however often the badge is asked for, each computer is asked
+ * once a minute at most. Exported for the tests to clear. */
+export const statusKept: { at: number; servers: string; body: Record<string, unknown> | null } = { at: 0, servers: '', body: null };
+
+/**
+ * The computers that read scores (the LIBRARY_SERVERS secret: their addresses, as in the page's
+ * SERVERS, between commas or spaces), each asked for /api/health, as a shields.io endpoint badge
+ * (https://shields.io/badges/endpoint-badge). Only how many are on is said, never where they are.
+ */
+export async function serverStatus(env: Env, send: typeof fetch, now: number): Promise<Record<string, unknown>> {
+  const listed = env.get('LIBRARY_SERVERS') ?? '';
+  if (statusKept.body && statusKept.servers === listed && now - statusKept.at < STATUS_SECONDS * 1000) return statusKept.body;
+  const servers = listed.split(/[\s,]+/).filter((s) => /^https:\/\/[^/\s]+\/?$/.test(s));
+  const on = await Promise.all(
+    servers.map(async (url) => {
+      try {
+        const r = await send(`${url.replace(/\/+$/, '')}/api/health`, {
+          headers: { 'User-Agent': USER_AGENT },
+          signal: AbortSignal.timeout(5000),
+        });
+        return r.ok && (await r.json())?.ok === true;
+      } catch {
+        return false; // off, asleep, or not answering in time
+      }
+    }),
+  );
+  const up = on.filter(Boolean).length;
+  const message = !servers.length ? 'not set up' : !up ? 'offline' : servers.length > 1 ? `online (${up} of ${servers.length})` : 'online';
+  const color = !servers.length ? 'lightgrey' : up ? 'brightgreen' : 'red';
+  const body = { schemaVersion: 1, label: 'server', message, color, cacheSeconds: 300 };
+  Object.assign(statusKept, { at: now, servers: listed, body });
+  return body;
+}
+
 export async function handle(
   req: Request,
   env: Env,
@@ -1403,6 +1440,14 @@ export async function handle(
       console.error(e);
       return new Response('the library failed', { status: 500 });
     }
+  }
+  // The README's badge, asked for by shields.io, which sends no key.
+  if (req.method === 'GET' && new URL(req.url).searchParams.has('status')) {
+    const body = await serverStatus(env, send, now().getTime());
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${STATUS_SECONDS}` },
+    });
   }
   try {
     checkKey(req, env);

@@ -1,7 +1,7 @@
 // deno test deploy/library/ (with LIBRARY_TEST=1, so importing doesn't serve)
 import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1';
 import { decodeBase64, encodeBase64 } from 'jsr:@std/encoding@1/base64';
-import { COMMANDS, credits, detailsAsked, type Entry, type Env, handle } from './index.ts';
+import { COMMANDS, credits, detailsAsked, type Entry, type Env, handle, statusKept } from './index.ts';
 
 const SCORE = '<?xml version="1.0"?>\n<!DOCTYPE score-partwise>\n<score-partwise version="4.0"><part-list/></score-partwise>';
 const OTHER = SCORE.replace('<part-list/>', '<part-list><score-part id="P1"/></part-list>');
@@ -1058,4 +1058,40 @@ Deno.test('the owner may hold their own details for a ping with buttons, without
   const first = db.changes()[0];
   await fromDiscord(db, press(`change:accept:${first.id}`));
   assertEquals(db.library().find((e) => e.id === first.score_id)!.composer, 'Ana Ruiz');
+});
+
+Deno.test("the README's badge says how many computers are on, never where, and asks them once a minute", async () => {
+  const asked: string[] = [];
+  const health: Record<string, () => Response> = {
+    'https://shasheet-pc.tail.ts.net/api/health': () => new Response(JSON.stringify({ ok: true, omr: true })),
+    'https://shasheet-laptop.tail.ts.net/api/health': () => new Response('Bad gateway', { status: 502 }),
+    'https://shasheet-friend.other.ts.net/api/health': () => { throw new TypeError('connection refused'); },
+  };
+  const send = ((input: string) => {
+    asked.push(String(input));
+    return Promise.resolve(health[String(input)]());
+  }) as typeof fetch;
+  const servers = 'https://shasheet-pc.tail.ts.net, https://shasheet-laptop.tail.ts.net/\nhttps://shasheet-friend.other.ts.net not-a-url';
+  const badge = async (list: string | undefined, at = NOW) => {
+    const res = await handle(new Request(`${FUNCTION}?status`), env({ LIBRARY_SERVERS: list }), send, () => at);
+    assertEquals(res.status, 200); // no key: shields.io sends none
+    return { body: await res.json(), cache: res.headers.get('Cache-Control') };
+  };
+  statusKept.body = null;
+  const first = await badge(servers);
+  assertEquals(first.body, { schemaVersion: 1, label: 'server', message: 'online (1 of 3)', color: 'brightgreen', cacheSeconds: 300 });
+  assertEquals(first.cache, 'public, max-age=60');
+  assert(!JSON.stringify(first.body).includes('ts.net'));
+  assertEquals(asked.length, 3);
+  await badge(servers, new Date(NOW.getTime() + 30_000)); // within the minute: kept
+  assertEquals(asked.length, 3);
+  await badge(servers, new Date(NOW.getTime() + 61_000));
+  assertEquals(asked.length, 6);
+
+  const off = await badge('https://shasheet-laptop.tail.ts.net');
+  assertEquals([off.body.message, off.body.color], ['offline', 'red']);
+  const one = await badge('https://shasheet-pc.tail.ts.net');
+  assertEquals([one.body.message, one.body.color], ['online', 'brightgreen']);
+  const none = await badge(undefined);
+  assertEquals([none.body.message, none.body.color], ['not set up', 'lightgrey']);
 });

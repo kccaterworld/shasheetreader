@@ -216,6 +216,13 @@ log remains in `logs/server.log`.
   Then rebuild the page: Actions > CI > Run workflow, on `main`. The list is built into the page,
   so a change takes effect only after this.
 - **To remove a computer:** delete its line and run the workflow again.
+- **The README's status badge** says whether any computer is on ("online (1 of 3)", or
+  "offline"). The library's Supabase function asks each computer for `/api/health`, at most once
+  a minute, and shields.io draws the answer; the addresses never appear in the README. In
+  Supabase, Edge Functions > Secrets, add `LIBRARY_SERVERS` with the same addresses as `SERVERS`,
+  separated by spaces or commas, and change it whenever you change `SERVERS`. Until it is set,
+  the badge says "not set up". The badge can lag a few minutes behind: shields.io keeps each
+  answer for five.
 
 ### Setting up the page, once
 
