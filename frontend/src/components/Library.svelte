@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError, openPending } from '../lib/api';
-  import { type Change, type Entry, GRADE_NAMES, GRADES, KIND_NAMES, library, LibraryError, type PendingTag, tagChoices, type TagRequest } from '../lib/library';
+  import { type Change, type Entry, GRADE_NAMES, GRADES, KIND_NAMES, library, LibraryError, type PendingTag, tagChoices, tagsFrom, type TagRequest } from '../lib/library';
   import type { JobStatus } from '../lib/types';
 
   // The chorus library (lib/library.ts): every score read on this page, to open again. Opening
@@ -63,6 +63,8 @@
   let tagMenu = $state<HTMLElement>();
   let draft = $state<string[]>([]); // the owner's tags for the score being edited
   let newTag = $state('');
+  let asking = $state<string[]>([]); // the tags someone is about to ask for
+  let tagCode = $state(''); // the owner's code, typed where tags are asked for: added straight away
   let unwanted = $state(''); // the tag someone asks to have removed
   let reason = $state('');
   let removalReason = $state(''); // apart from `reason`: both tag forms show at once
@@ -170,7 +172,7 @@
       kept = true;
     } catch (e) {
       if (e instanceof LibraryError && e.needsOwner && library.ownerCode) {
-        // The owner's code changed since this device kept it: carry on without it.
+        // The owner's code changed since this tab kept it: carry on without it.
         library.ownerCode = '';
         ownerRefusal = e.message;
         signingIn = true;
@@ -293,6 +295,8 @@
     arranger = entry.arranger ?? '';
     draft = [...entry.tags];
     newTag = '';
+    asking = [];
+    tagCode = '';
     unwanted = entry.tags[0] ?? '';
     reason = '';
     removalReason = '';
@@ -345,10 +349,21 @@
     });
   }
 
+  /** The tags typed (several between commas), added to a list without those it has already. */
+  const joined = (list: string[], text: string) => [
+    ...list,
+    ...tagsFrom(text).filter((t) => !list.some((x) => fold(x) === fold(t))),
+  ];
+
   function addToDraft(e?: Event) {
     e?.preventDefault();
-    const t = newTag.trim().replace(/\s+/g, ' ');
-    if (t && !draft.some((x) => fold(x) === fold(t))) draft = [...draft, t];
+    draft = joined(draft, newTag);
+    newTag = '';
+  }
+
+  function addToAsking(e: Event | undefined, entry: Entry) {
+    e?.preventDefault();
+    asking = joined(asking, newTag).filter((t) => !entry.tags.some((x) => fold(x) === fold(t)));
     newTag = '';
   }
 
@@ -362,17 +377,48 @@
     });
   }
 
-  /** Anyone but the owner asks for a tag, with a reason for the owner to review. */
-  function addTag(e: SubmitEvent, entry: Entry) {
+  /** Anyone but the owner asks for tags, with a reason for the owner to review. With the owner's
+   * code, they go on at once, and the tab is signed in as the owner from then on. */
+  function addTags(e: SubmitEvent, entry: Entry) {
     e.preventDefault();
-    const t = newTag.trim();
+    addToAsking(undefined, entry); // tags typed and not yet added count
+    const tags = asking;
+    const code = tagCode.trim();
     const why = reason.trim();
-    if (!t || !why) return;
+    if (!tags.length || (!code && !why)) return;
     void act(entry, 'tags', async () => {
-      const r = await library.askTag(entry.id, t, why);
-      note(entry, r.already ? `Someone already asked the owner to add “${t}”.` : `Asked the owner to add “${t}”.`);
-      if (!r.already) markPending(entry.id, 'add', t);
-      newTag = '';
+      if (code) {
+        library.ownerCode = code;
+        try {
+          for (const t of tags) replace((await library.addTag(entry.id, t)).entry);
+        } catch (e) {
+          if (e instanceof LibraryError && e.needsOwner) library.ownerCode = ''; // not the code
+          throw e;
+        }
+        tagCode = '';
+        asking = [];
+        note(entry, `Added ${tags.map((t) => `“${t}”`).join(', ')}.`);
+        editing = null;
+        await load(); // as the owner now
+        return;
+      }
+      const asked: string[] = [];
+      const already: string[] = [];
+      try {
+        for (const t of tags) {
+          const r = await library.askTag(entry.id, t, why);
+          (r.already ? already : asked).push(t);
+          if (!r.already) markPending(entry.id, 'add', t);
+        }
+      } finally {
+        const quoted = (list: string[]) => list.map((t) => `“${t}”`).join(', ');
+        const said = [
+          asked.length ? `Asked the owner to add ${quoted(asked)}.` : '',
+          already.length ? `Someone already asked for ${quoted(already)}.` : '',
+        ].filter(Boolean);
+        if (said.length) note(entry, said.join(' '));
+        asking = asking.filter((t) => !asked.includes(t) && !already.includes(t));
+      }
       reason = '';
       editing = null;
     });
@@ -399,8 +445,11 @@
     selected = selected.length === shown.length ? [] : shown.map((entry) => entry.id);
   }
 
-  function chooseTag(tag: string) {
+  /** A suggested tag, clicked: onto the list being made. */
+  function chooseTag(tag: string, into: 'draft' | 'asking', entry?: Entry) {
     newTag = tag;
+    if (into === 'draft') addToDraft();
+    else if (entry) addToAsking(undefined, entry);
   }
 
   function markPending(id: string, kind: PendingTag['kind'], tag: string) {
@@ -809,14 +858,14 @@
                               {#if !draft.length}<small class="quiet">No tags.</small>{/if}
                             </div>
                             <div class="pair">
-                              <input placeholder="Choose or type a tag" aria-label="Add a tag" maxlength="40" bind:value={newTag}
+                              <input placeholder="Choose or type tags, between commas" aria-label="Add tags" maxlength="300" bind:value={newTag}
                                 onkeydown={(e) => e.key === 'Enter' && newTag.trim() && addToDraft(e)} />
                               <button type="button" class="btn ghost" onclick={() => addToDraft()}>Add</button>
                             </div>
                             {#if tagChoices(entries, newTag, draft).length}
                               <div class="tag-suggestions" aria-label="Existing tags">
                                 {#each tagChoices(entries, newTag, draft) as [tag, count] (tag)}
-                                  <button type="button" onclick={() => chooseTag(tag)}>{tag} <small>{count}</small></button>
+                                  <button type="button" onclick={() => chooseTag(tag, 'draft')}>{tag} <small>{count}</small></button>
                                 {/each}
                               </div>
                             {/if}
@@ -832,20 +881,40 @@
                               {#each entry.tags as t (t)}<span class="chip small">{t}</span>{/each}
                               {#if !entry.tags.length}<small class="quiet">No tags yet.</small>{/if}
                             </div>
-                            <form class="tagger" onsubmit={(e) => addTag(e, entry)}>
-                              <p class="quiet">A tag it should have? Ask the owner to add it, and say why.</p>
-                              <div class="pair">
-                                <input placeholder="Choose or type a tag" aria-label="Add a tag" maxlength="40" bind:value={newTag} required />
-                                <button class="btn primary" disabled={busy !== null}>{doing(entry, 'tags') ? 'Asking…' : 'Ask to add'}</button>
-                              </div>
-                              {#if tagChoices(entries, newTag, entry.tags).length}
-                                <div class="tag-suggestions" aria-label="Existing tags">
-                                  {#each tagChoices(entries, newTag, entry.tags) as [tag, count] (tag)}
-                                    <button type="button" onclick={() => chooseTag(tag)}>{tag} <small>{count}</small></button>
+                            <form class="tagger" onsubmit={(e) => addTags(e, entry)}>
+                              <p class="quiet">Tags it should have? Ask the owner to add them, and say why.</p>
+                              {#if asking.length}
+                                <div class="chips">
+                                  {#each asking as t (t)}
+                                    <span class="chip on"
+                                      >{t}<button type="button" aria-label="Don't ask for {t}" onclick={() => (asking = asking.filter((x) => x !== t))}
+                                        >×</button
+                                      ></span
+                                    >
                                   {/each}
                                 </div>
                               {/if}
-                              <input placeholder="Why should this tag be added?" aria-label="Reason for adding this tag" maxlength="300" bind:value={reason} required />
+                              <div class="pair">
+                                <input placeholder="Choose or type tags, between commas" aria-label="Tags to ask for" maxlength="300" bind:value={newTag}
+                                  required={!asking.length} onkeydown={(e) => e.key === 'Enter' && newTag.trim() && addToAsking(e, entry)} />
+                                <button type="button" class="btn ghost" onclick={() => addToAsking(undefined, entry)}>Add</button>
+                              </div>
+                              {#if tagChoices(entries, newTag, [...entry.tags, ...asking]).length}
+                                <div class="tag-suggestions" aria-label="Existing tags">
+                                  {#each tagChoices(entries, newTag, [...entry.tags, ...asking]) as [tag, count] (tag)}
+                                    <button type="button" onclick={() => chooseTag(tag, 'asking', entry)}>{tag} <small>{count}</small></button>
+                                  {/each}
+                                </div>
+                              {/if}
+                              <input placeholder="Why should they be added?" aria-label="Reason for adding these tags" maxlength="300" bind:value={reason}
+                                required={!tagCode.trim()} />
+                              <input type="password" autocomplete="off" placeholder="The owner's code, to add them now (optional)"
+                                aria-label="The owner's code, to add the tags without asking" bind:value={tagCode} />
+                              <div class="row-buttons">
+                                <button class="btn primary" disabled={busy !== null}
+                                  >{doing(entry, 'tags') ? (tagCode.trim() ? 'Adding…' : 'Asking…') : tagCode.trim() ? 'Add tags' : 'Ask to add'}</button
+                                >
+                              </div>
                             </form>
                             {#if entry.tags.length}
                               <form class="removal" onsubmit={(e) => askRemoval(e, entry)}>

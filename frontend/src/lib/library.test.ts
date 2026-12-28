@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type Entry, fileFor, Library, LibraryError, library, pack, type Store, tagChoices, unpack } from './library.ts';
+import { type Entry, fileFor, Library, LibraryError, library, pack, type Store, tagChoices, tagsFrom, unpack } from './library.ts';
 
 const SCORE = '<?xml version="1.0"?><score-partwise><work><work-title>Chœur — “Ave”</work-title></work></score-partwise>';
 const ENTRY: Entry = {
@@ -226,6 +226,7 @@ test('tags: anyone adds or asks for a removal; the owner, with their code, sets,
   await assert.rejects(t.library.list(), (e: LibraryError) => e.needsOwner && !e.needsCode);
   t.library.ownerCode = '';
   assert.equal(t.codes.items.has('shasheetreader:library-owner'), false);
+  assert.equal(t.jobs.items.has('shasheetreader:library-owner'), false);
 });
 
 test("changes from anyone but the owner wait for the owner, who looks, accepts and rejects", async () => {
@@ -276,4 +277,24 @@ test('every tag is offered, a tag just accepted on one score too, but not those 
   const forThatScore = tagChoices(scores, '', ['satb', 'Needs Review']);
   assert.equal(forThatScore.length, 9);
   assert.ok(forThatScore.every(([t]) => t.startsWith('Common')));
+});
+
+test("the owner's code lasts a tab: kept in the tab's storage, never the browser's", () => {
+  const t = shelf();
+  t.library.ownerCode = ' Treble Clef ';
+  assert.equal(t.jobs.items.get('shasheetreader:library-owner'), 'Treble Clef');
+  assert.equal(t.codes.items.has('shasheetreader:library-owner'), false);
+  // One kept for good by an older page moves into this tab, and out of the browser's storage.
+  const codes = memory();
+  const tab = memory();
+  codes.setItem('shasheetreader:library-owner', 'Old Code');
+  const moved = new Library('https://ref.supabase.co', 'sb_publishable_x', fetch, codes, tab);
+  assert.equal(moved.ownerCode, 'Old Code');
+  assert.equal(codes.items.has('shasheetreader:library-owner'), false);
+  assert.equal(new Library('https://ref.supabase.co', 'sb_publishable_x', fetch, codes, memory()).ownerCode, '');
+});
+
+test('several tags typed at once, between commas or semicolons, each once', () => {
+  assert.deepEqual(tagsFrom(' SATB,  Christmas ;spring  concert, satb,, '), ['SATB', 'Christmas', 'spring concert']);
+  assert.deepEqual(tagsFrom('   '), []);
 });

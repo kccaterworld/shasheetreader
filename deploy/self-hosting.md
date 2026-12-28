@@ -377,15 +377,17 @@ How the library behaves:
   undo.
 - **Without the code,** a visitor sees the box asking for it, and scores they read aren't kept.
 - **Tags** sort the library. Visitors can request an existing or new tag under **Ask for
-  tags** in a score's ⋮ menu, saying why;
+  tags** in a score's ⋮ menu, saying why (several tags can be asked for at once, between commas);
   the reason is required. The request waits at the top of the library, seen only by the owner,
   who adds or keeps the tag. Tag removal works the same way. Both requests ping Discord if it is
   set up, and a failed ping does not lose the request. Limits: 30 requests an hour in all (the
   secret `LIBRARY_REQUESTS_PER_HOUR` changes it), and 5 from each visitor. Removing a score removes
   its requests.
 - **Signing in as the owner:** choose **Owner sign-in** under the library and type
-  `LIBRARY_ADMIN_CODE`; the device remembers it until you sign out. The owner edits a score's
-  tags freely, and the owner's code also opens the library without the chorus code.
+  `LIBRARY_ADMIN_CODE`, or type it in the owner's code box where tags are asked for: those tags
+  go on at once, without asking. The code is kept for that tab only: a new tab, or the same one
+  after the browser closes, asks for it again. The owner edits a score's tags freely, and the
+  owner's code also opens the library without the chorus code.
 - **New scores** are announced by Discord and email (step 6) with their title and file name,
   only the first time a score is read; one read again is found, not added. Scores added while
   signed in as the owner aren't announced. A failed ping or email doesn't lose the score.

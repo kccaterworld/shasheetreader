@@ -23,6 +23,20 @@ export const GRADE_NAMES: Record<Grade, string> = { digital: 'Digital', good: 'G
  * just added (one asked for and accepted, say) is offered like the rest. Narrowed to those
  * containing `typed`, and without those in `have`, the tags the score has already.
  */
+/** Tags as typed: several at once, between commas or semicolons, spaces tidied, each once. */
+export function tagsFrom(text: string): string[] {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const part of text.split(/[,;]/)) {
+    const tag = part.trim().replace(/\s+/g, ' ');
+    if (tag && !seen.has(tag.toLocaleLowerCase())) {
+      seen.add(tag.toLocaleLowerCase());
+      tags.push(tag);
+    }
+  }
+  return tags;
+}
+
 export function tagChoices(entries: { tags: string[] }[], typed = '', have: string[] = []): [string, number][] {
   const fold = (s: string) => s.toLocaleLowerCase();
   const counts = new Map<string, number>();
@@ -181,6 +195,16 @@ export class Library {
     this.codes = codes;
     this.jobs = jobs;
     this.ms = ms;
+    // The owner's code was once kept in this browser for good: it now lasts a tab, this one.
+    try {
+      const kept = codes?.getItem(OWNER);
+      if (kept) {
+        if (!jobs?.getItem(OWNER)) jobs?.setItem(OWNER, kept);
+        codes?.removeItem(OWNER);
+      }
+    } catch {
+      /* storage refused: nothing kept to move */
+    }
   }
 
   /** Whether this page was built with a library to use. */
@@ -200,22 +224,23 @@ export class Library {
     this.remember(CODE, value);
   }
 
-  /** The owner's code, on the owner's own devices: with it, they set tags. */
+  /** The owner's code, with which they set tags and skip asking. Kept for this tab only: typed
+   * once a tab, never kept in a new tab or once the tab or browser is closed. */
   get ownerCode(): string {
     try {
-      return this.codes?.getItem(OWNER) ?? '';
+      return this.jobs?.getItem(OWNER) ?? '';
     } catch {
       return '';
     }
   }
   set ownerCode(value: string) {
-    this.remember(OWNER, value);
+    this.remember(OWNER, value, this.jobs);
   }
 
-  private remember(key: string, value: string) {
+  private remember(key: string, value: string, store = this.codes) {
     try {
-      if (value.trim()) this.codes?.setItem(key, value.trim());
-      else this.codes?.removeItem(key);
+      if (value.trim()) store?.setItem(key, value.trim());
+      else store?.removeItem(key);
     } catch {
       /* not kept: asked for again next time */
     }
