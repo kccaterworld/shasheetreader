@@ -153,6 +153,7 @@
   /* --- Landing, progress and the chooser: a title page set in type --- */
   .page .topbar { grid-area: auto; display: flex; align-items: center; justify-content: space-between; width: min(1360px, 100%);
     margin: 0 auto; padding: 22px 32px 16px; border-bottom: 3px double var(--rule); }
+  .page .topbar { justify-content: flex-start; }
   .page .brand { grid-column: auto; margin: 0; padding: 0; border: 0; }
   .tabs { gap: 0; border-bottom: 1px solid var(--rule); }
   .tabs button { border-radius: 0; font: 500 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; }

@@ -169,6 +169,7 @@
 
   /* --- Landing, progress and the chooser: the programme of the evening --- */
   .page .topbar { grid-area: auto; display: flex; align-items: center; justify-content: space-between; padding: 20px 28px 16px; }
+  .page .topbar { justify-content: flex-start; }
   .page .brand { grid-column: auto; }
   .tabs button { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; }
   .tabs button.active { color: var(--accent); }
