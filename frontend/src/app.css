@@ -164,6 +164,9 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .tab-panel[hidden] { display: none; }
 .library.panel { background: transparent; border: 0; box-shadow: none; }
 .library.panel > .panel-head { background: transparent; border: 0; }
+.library-page .stage-wrap { display: block; padding: 32px clamp(20px, 5vw, 64px) 64px; }
+.library-page .stack { width: min(1200px, 100%); margin: 0 auto; }
+.library-page .tab-panel > .library.panel { width: 100%; }
 /* The home page: the upload panel, then the chorus library. */
 .stack { display: grid; gap: 24px; width: min(760px, 100%); justify-items: center; }
 .panel { width: min(760px, 100%); background: var(--surface); border: 1px solid var(--line);

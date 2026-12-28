@@ -652,10 +652,8 @@
   .shelf {
     display: grid;
     gap: 8px;
-    max-height: 520px;
     margin: 0;
     padding: 0;
-    overflow-y: auto;
     list-style: none;
   }
   .shelf li {

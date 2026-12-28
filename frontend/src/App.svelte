@@ -173,7 +173,7 @@
     <JobView {jobId} initial={initial?.id === jobId ? initial : null} onleave={leave} />
   {/key}
 {:else}
-  <div class="page">
+  <div class={['page', { 'library-page': activeTab === 'library' }]}>
     <header class="topbar">
       <Brand />
       <div class="tabs" role="tablist" aria-label="Home">
