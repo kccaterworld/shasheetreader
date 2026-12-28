@@ -34,12 +34,19 @@ export interface TagRequest {
   requested_at: string;
 }
 
+export interface PendingTag {
+  score_id: string;
+  kind: 'add' | 'remove';
+  tag: string;
+}
+
 /** The library as listed: the owner also gets the requests waiting for them. */
 export interface Listing {
   scores: Entry[];
   owner: boolean;
   requests: TagRequest[];
   changes: Change[];
+  pending_tags: PendingTag[];
 }
 
 /** A change to a score by anyone but the owner, waiting for the owner to accept or reject. */
@@ -219,6 +226,7 @@ export class Library {
       owner: r.owner === true,
       requests: r.requests ?? [],
       changes: r.changes ?? [],
+      pending_tags: r.pending_tags ?? [],
     };
   }
 

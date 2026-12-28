@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError, openFromLibrary, openPending } from '../lib/api';
-  import { type Change, type Entry, KIND_NAMES, library, LibraryError, type TagRequest } from '../lib/library';
+  import { type Change, type Entry, KIND_NAMES, library, LibraryError, type PendingTag, type TagRequest } from '../lib/library';
   import type { JobStatus } from '../lib/types';
 
   // The chorus library (lib/library.ts): every score read on this page, to open again. Opening
@@ -23,6 +23,7 @@
   let view = $state<'loading' | 'locked' | 'ready' | 'failed'>('loading');
   let entries = $state<Entry[]>([]);
   let requests = $state<TagRequest[]>([]);
+  let pendingTags = $state<Record<string, PendingTag[]>>({});
   let changes = $state<Change[]>([]);
   let owner = $state(false);
   let find = $state('');
@@ -81,6 +82,7 @@
     return direction === 'asc' ? ordered : ordered.reverse();
   });
   const titleOf = (id: string) => entries.find((e) => e.id === id)?.title ?? 'a score no longer here';
+  const pendingFor = (id: string) => pendingTags[id] ?? [];
 
   const say = (e: unknown) =>
     e instanceof ApiError ? [e.message, e.notice].filter(Boolean).join(' ') : e instanceof Error ? e.message : String(e);
@@ -99,6 +101,10 @@
       entries = listing.scores;
       requests = listing.requests;
       changes = listing.changes;
+      pendingTags = listing.pending_tags.reduce<Record<string, PendingTag[]>>((all, tag) => {
+        (all[tag.score_id] ??= []).push(tag);
+        return all;
+      }, {});
       owner = listing.owner;
       only = only.filter((tag) => entries.some((e) => e.tags.includes(tag)));
       excluded = excluded.filter((tag) => entries.some((e) => e.tags.includes(tag)));
@@ -257,6 +263,7 @@
     void act(entry, 'tags', async () => {
       const r = await library.askTag(entry.id, t, why);
       note(entry, r.already ? `Someone already asked the owner to add “${t}”.` : `Asked the owner to add “${t}”.`);
+      if (!r.already) markPending(entry.id, 'add', t);
       newTag = '';
       reason = '';
       editing = null;
@@ -271,6 +278,7 @@
     void act(entry, 'removal', async () => {
       const r = await library.askRemoval(entry.id, t, why);
       note(entry, r.already ? `Someone asked for “${t}” to be removed already.` : `Asked the owner to remove “${t}”.`);
+      if (!r.already) markPending(entry.id, 'remove', t);
       editing = null;
     });
   }
@@ -285,6 +293,18 @@
 
   function chooseTag(tag: string) {
     newTag = tag;
+  }
+
+  function markPending(id: string, kind: PendingTag['kind'], tag: string) {
+    const current = pendingFor(id);
+    if (!current.some((item) => item.kind === kind && fold(item.tag) === fold(tag))) {
+      pendingTags = { ...pendingTags, [id]: [...current, { score_id: id, kind, tag }] };
+    }
+  }
+
+  function clearPending(id: string, kind: PendingTag['kind'], tag: string) {
+    const left = pendingFor(id).filter((item) => item.kind !== kind || fold(item.tag) !== fold(tag));
+    pendingTags = { ...pendingTags, [id]: left };
   }
 
   async function bulkAddTag(e: SubmitEvent) {
@@ -302,6 +322,7 @@
         else {
           const result = await library.askTag(id, tag, bulkReason.trim());
           note(entry, result.already ? `Someone already asked the owner to add “${tag}”.` : `Asked the owner to add “${tag}”.`);
+          if (!result.already) markPending(id, 'add', tag);
         }
       }
       selected = [];
@@ -345,6 +366,7 @@
     if (!entry) return;
     await act(entry, 'tags', async () => {
       replace(await library.approve(r.id));
+      clearPending(r.score_id, r.kind, r.tag);
       requests = requests.filter((x) => x.id !== r.id);
     });
   }
@@ -395,6 +417,7 @@
       try {
         await library.dismiss(r.id);
       } finally {
+        clearPending(r.score_id, r.kind, r.tag);
         requests = requests.filter((x) => x.id !== r.id); // gone either way: dealt with already
       }
     });
@@ -651,8 +674,13 @@
                       <small class="entry-meta">{doing(entry, 'open') ? 'Opening…' : doing(entry, 'remove') ? 'Removing…' : details(entry)}</small>
                     </span>
                     <span class="tags">
-                      {#if entry.tags.length}
+                      {#if entry.tags.length || pendingFor(entry.id).length}
                         {#each entry.tags as t (t)}<span class="chip small">{t}</span>{/each}
+                        {#each pendingFor(entry.id) as pending (pending.kind + pending.tag)}
+                          <span class={['chip', 'small', 'pending-tag', pending.kind]} title="Pending tag: {pending.kind === 'add' ? 'add' : 'remove'} {pending.tag}">
+                            {pending.tag} <small>pending</small>
+                          </span>
+                        {/each}
                       {:else}
                         <span class="untagged">No tags yet</span>
                       {/if}
@@ -1034,6 +1062,19 @@
     font-size: 12px;
     font-style: italic;
   }
+  .pending-tag {
+    border-style: dashed;
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    color: var(--accent);
+  }
+  .pending-tag.remove {
+    border-color: #d14343;
+    background: color-mix(in srgb, #d14343 10%, var(--surface));
+    color: #d14343;
+    text-decoration: line-through;
+  }
+  .pending-tag small { color: inherit; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
   .open .asked {
     color: var(--accent);
   }

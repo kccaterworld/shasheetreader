@@ -75,6 +75,13 @@ export interface TagRequest {
   requested_at: string;
 }
 
+/** A pending tag change safe to show to every library user; it contains no visitor or reason. */
+export interface PendingTag {
+  score_id: string;
+  kind: 'add' | 'remove';
+  tag: string;
+}
+
 /** A change to a score someone other than the owner made, waiting for the owner: corrections
  * (the corrected score kept aside until then), a new title, or taking the score away. */
 export interface Change {
@@ -331,6 +338,9 @@ function tagList(value: unknown): string[] {
 
 const requests = (project: Project) =>
   project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?select=${REQUEST_COLUMNS}&order=requested_at.asc&limit=500`);
+
+const pendingTags = (project: Project) =>
+  project.rows<PendingTag>('GET', `/rest/v1/${REQUESTS}?select=score_id,kind,tag&order=requested_at.asc&limit=500`);
 
 /** The owner may change tags directly; other people send a reasoned request. */
 async function addTag(project: Project, id: string, sent: Record<string, unknown>, now: Date) {
@@ -1295,8 +1305,8 @@ export async function handle(
         return answer(
           200,
           owner
-            ? { scores: await list(project), owner, requests: await requests(project), changes: await changes(project) }
-            : { scores: await list(project), owner },
+            ? { scores: await list(project), owner, requests: await requests(project), changes: await changes(project), pending_tags: await pendingTags(project) }
+            : { scores: await list(project), owner, pending_tags: await pendingTags(project) },
         );
       case 'POST': {
         if (query.has('tag')) {
