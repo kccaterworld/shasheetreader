@@ -571,6 +571,7 @@
     <div class="panel-head">
       <h2 id="library-title">Chorus library</h2>
       {#if view === 'ready'}<span class="badge">{entries.length}</span>{/if}
+      <p>Some scores, especially hand scanned scores, have serious errors. If you see one, please correct it or report it.</p>
     </div>
     <div class="panel-body">
       {#if view === 'loading'}
