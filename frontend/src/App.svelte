@@ -14,8 +14,11 @@
   // shared link (#/s/<id>) opens as a job of its own, whose address then takes its place.
   const read = () => /^#\/score\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
   const readLink = () => /^#\/s\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
+  type HomeTab = 'upload' | 'library';
+  const readTab = (): HomeTab => (location.hash === '#/library' ? 'library' : 'upload');
   let jobId = $state<string | null>(read());
   let link = $state<string | null>(readLink());
+  let activeTab = $state<HomeTab>(readTab());
   let initial = $state<JobStatus | null>(null);
   let message = $state('');
   // Whether scores read now go into the chorus library (components/Library.svelte).
@@ -44,6 +47,7 @@
     const sync = () => {
       jobId = read();
       link = readLink();
+      activeTab = readTab();
     };
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
@@ -99,6 +103,11 @@
     initial = null;
     history.replaceState(null, '', location.pathname + location.search);
     jobId = null;
+    activeTab = 'upload';
+  }
+
+  function selectTab(tab: HomeTab) {
+    location.hash = `#/${tab}`;
   }
 </script>
 
@@ -158,9 +167,19 @@
   <div class="page">
     <header class="topbar"><Brand /><ThemePicker /></header>
     <div class="stage-wrap">
+      <div class="tabs" role="tablist" aria-label="Home">
+        <button id="tab-upload" class={activeTab === 'upload' ? 'active' : ''} role="tab" aria-selected={activeTab === 'upload'}
+          tabindex={activeTab === 'upload' ? 0 : -1} onclick={() => selectTab('upload')}>New score</button>
+        <button id="tab-library" class={activeTab === 'library' ? 'active' : ''} role="tab" aria-selected={activeTab === 'library'}
+          tabindex={activeTab === 'library' ? 0 : -1} onclick={() => selectTab('library')}>Library</button>
+      </div>
       <div class="stack">
-        <Upload onstarted={started} {message} offline={reach === 'offline'} onretry={find} {kept} />
-        <Library onstarted={started} bind:kept />
+        <div class="tab-panel" role="tabpanel" aria-labelledby="tab-upload" hidden={activeTab !== 'upload'}>
+          <Upload onstarted={started} {message} offline={reach === 'offline'} onretry={find} {kept} />
+        </div>
+        <div class="tab-panel" role="tabpanel" aria-labelledby="tab-library" hidden={activeTab !== 'library'}>
+          <Library onstarted={started} bind:kept />
+        </div>
       </div>
     </div>
     {@render credits()}
