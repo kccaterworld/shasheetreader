@@ -1,10 +1,11 @@
-/* Nocturne — a concert hall at night. Warm black, a cream score sheet, gold leaf. */
+/* Nocturne — a concert hall at night. Velvet black with a wine cast, a cream score sheet, gold leaf.
+   Soft, rounded and glowing, where Folio is flat, square and printed. */
 @keyframes beat { from { background: var(--accent); box-shadow: 0 0 12px var(--accent); } to { background: var(--track); } }
 :root[data-theme="nocturne"] {
-  --bg: #100e0c;
-  --surface: #1a1714;
-  --surface-2: #221e1a;
-  --line: rgba(255, 236, 205, .09);
+  --bg: #130a0e;
+  --surface: #211319;
+  --surface-2: #2c1a21;
+  --line: rgba(255, 222, 205, .10);
   --text: #efe6d8;
   --muted: #a69a88;
   --accent: #d6b06a;
@@ -32,8 +33,9 @@
 
   & body {
     background:
-      radial-gradient(1200px 600px at 75% -10%, rgba(214, 176, 106, .10), transparent 60%),
-      radial-gradient(900px 500px at 0% 100%, rgba(160, 60, 70, .08), transparent 60%),
+      radial-gradient(1200px 600px at 80% -10%, rgba(214, 176, 106, .12), transparent 60%),
+      radial-gradient(900px 700px at -5% 10%, rgba(150, 32, 58, .22), transparent 62%),
+      radial-gradient(1000px 600px at 20% 110%, rgba(150, 32, 58, .16), transparent 62%),
       var(--bg);
     min-height: 100vh;
   }
@@ -67,7 +69,7 @@
   .btn.primary { background: linear-gradient(180deg, #e3c27e, #c99a3c); color: var(--accent-ink);
     box-shadow: 0 6px 20px rgba(214, 176, 106, .25); }
   .btn.ghost { background: transparent; border-color: var(--line); color: var(--text); }
-  .btn.ghost:hover { border-color: rgba(255, 236, 205, .25); }
+  .btn.ghost:hover { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 
   .panel-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
   .panel-head h2 { font: 600 24px/1 var(--display); }
@@ -129,7 +131,7 @@
   .dl-list li { display: grid; grid-template-columns: auto 1fr auto auto; gap: 10px; align-items: center; padding: 8px 4px;
     border-bottom: 1px solid var(--line); font-size: 14px; }
   .dl { font-size: 12px; color: var(--muted); text-decoration: none; padding: 4px 9px; border-radius: 99px; border: 1px solid var(--line); }
-  .dl:hover { color: var(--text); border-color: rgba(255, 236, 205, .3); }
+  .dl:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 
   .transport { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5;
     width: min(1100px, calc(100vw - 32px)); display: grid; grid-template-columns: auto 1fr 240px auto; gap: 22px;
@@ -195,43 +197,59 @@
   .step.done .led { box-shadow: 0 0 8px var(--accent); }
   .queue { color: var(--accent); }
   .kind-body strong { font: 600 21px/1.05 var(--display); }
-  .kind:hover .kind-body { border-color: rgba(255, 236, 205, .25); }
+  .kind:hover .kind-body { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
   .kind input:checked + .kind-body { border-color: rgba(214, 176, 106, .6); box-shadow: none;
     background: linear-gradient(180deg, rgba(214, 176, 106, .16), var(--surface-2)); }
-  .foot { background: #171a21; border-top-color: #303744; font-size: 12px; letter-spacing: .02em; }
+  .foot { background: var(--surface); border-top-color: var(--line); font-size: 12px; letter-spacing: .02em; }
   .foot th { color: var(--accent); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
   .foot td { padding: 5px 12px; }
   .empty { font: italic 500 17px/1.4 var(--display); }
 }
 
-/* Nocturne's alternate daylight palette keeps the warm concert-hall character. */
+/* Nocturne by day: a matinee. Blush and ivory, wine-dark ink, the same gold; still soft and
+   rounded. Not cream paper and black ink: that is Folio. */
 :root[data-theme="nocturne"][data-mode="light"] {
-  --bg: #f5f0e7;
-  --surface: #fffdf8;
-  --surface-2: #eee7d9;
-  --line: #d8cdbb;
-  --text: #2d261f;
-  --muted: #756a5d;
-  --accent: #9a681b;
-  --accent-ink: #fffdf8;
-  --paper: #fffdf8;
-  --score-ink: #3b332a;
-  --lyric-ink: #5d5144;
-  --mark-ink: #2d261f;
-  --cursor: #9a681b;
-  --cursor-text: #fffdf8;
-  --flag-bg: rgba(154, 104, 27, .12);
-  --flag-line: #9a681b;
-  --switch-off: #cfc3b0;
-  --switch-knob: #fffdf8;
-  --track: #cfc3b0;
-  --thumb: #9a681b;
-  --panel-shadow: 0 22px 55px -36px rgba(73, 50, 25, .35);
+  --bg: #f3e6e3;
+  --surface: #fdf6f3;
+  --surface-2: #f2e2dd;
+  --line: #e2c8c1;
+  --text: #3a1720;
+  --muted: #805d65;
+  --accent: #a26c12;
+  --accent-ink: #fffaf2;
+  --field: var(--surface-2);
+  --paper: #fffaf1;
+  --score-ink: #3b2a2a;
+  --lyric-ink: #5e4446;
+  --mark-ink: #3a1720;
+  --cursor: #a26c12;
+  --cursor-glow: rgba(214, 176, 106, .45);
+  --cursor-text: #fffaf2;
+  --flag-bg: rgba(162, 108, 18, .12);
+  --flag-line: #a26c12;
+  --switch-off: #dcc3bc;
+  --switch-knob: #fffaf2;
+  --track: #e2c8c1;
+  --thumb: #a26c12;
+  /* voices as printed on the score: the lifted ones are for the dark hall */
+  --v1: var(--v1n); --v2: var(--v2n); --v3: var(--v3n); --v4: var(--v4n);
+  --v5: var(--v5n); --v6: var(--v6n); --v7: var(--v7n); --v8: var(--v8n);
+  --panel-shadow: 0 26px 60px -38px rgba(90, 28, 44, .45);
+  --danger: #a3263b; --danger-bg: rgba(163, 38, 59, .08); --danger-text: #7a1c2c;
+
+  & body {
+    background:
+      radial-gradient(1000px 520px at 78% -12%, rgba(214, 176, 106, .22), transparent 62%),
+      radial-gradient(900px 560px at 0% 105%, rgba(163, 38, 59, .12), transparent 62%),
+      var(--bg);
+  }
+  .drop { background: radial-gradient(500px 160px at 50% 0%, rgba(214, 176, 106, .16), transparent 70%), var(--surface); }
+  .drop:hover, .drop.over, .drop:focus-within { background: #fff5ee; }
+  .transport { background: rgba(253, 246, 243, .86); box-shadow: 0 20px 50px -18px rgba(90, 28, 44, .35); }
+  .tempo output { color: var(--text); }
+  .score { box-shadow: 0 1px 0 rgba(255, 255, 255, .6) inset, 0 26px 50px -24px rgba(90, 28, 44, .35), 0 0 0 1px var(--line); }
+  .tog.mute.on { background: #a3263b; color: #fff; }
+  .notice { background: rgba(214, 176, 106, .16); border-color: rgba(162, 108, 18, .35); color: #6b4708; }
+  .sent { color: #2b7650; }
+  .kind input:checked + .kind-body { background: linear-gradient(180deg, rgba(214, 176, 106, .22), var(--surface)); }
 }
-:root[data-theme="nocturne"][data-mode="light"] body {
-  background: radial-gradient(900px 500px at 75% -10%, rgba(214, 176, 106, .14), transparent 60%), var(--bg);
-}
-:root[data-theme="nocturne"][data-mode="light"] .drop { background: var(--surface-2); }
-:root[data-theme="nocturne"][data-mode="light"] .drop:hover,
-:root[data-theme="nocturne"][data-mode="light"] .drop.over,
-:root[data-theme="nocturne"][data-mode="light"] .drop:focus-within { background: #f5eee0; }

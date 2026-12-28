@@ -3,8 +3,8 @@
 
 export const THEMES = [
   { id: 'studio', name: 'Studio', paper: '#0a0c0f', accent: '#2ef2b8' },
-  { id: 'nocturne', name: 'Nocturne', paper: '#100e0c', accent: '#d6b06a' },
-  { id: 'folio', name: 'Folio', paper: '#f3efe6', accent: '#e0412b' },
+  { id: 'nocturne', name: 'Nocturne', paper: '#130a0e', accent: '#d6b06a' },
+  { id: 'folio', name: 'Folio', paper: '#f0eee9', accent: '#e0412b' },
   { id: 'chorus', name: 'Chorus', paper: '#f7f3ff', accent: '#7c4dff' },
 ] as const;
 

@@ -1,12 +1,13 @@
-/* Folio — editorial print. Paper, ink, hairline rules and one vermilion accent. */
+/* Folio — editorial print. Neutral paper, true black ink, hairline rules and one vermilion accent.
+   Flat, square and set in type, where Nocturne is soft, rounded and warm. */
 @keyframes dot { from { background: var(--accent); transform: scale(1.6); } to { background: #47433d; transform: none; } }
 :root[data-theme="folio"] {
-  --bg: #f3efe6;
-  --surface: #fbf9f4;
-  --line: #d8d1c2;
+  --bg: #f0eee9;
+  --surface: #faf9f6;
+  --line: #d3d0c8;
   --rule: #161513;
   --text: #161513;
-  --muted: #6d675c;
+  --muted: #64615a;
   --accent: #e0412b;
   --accent-ink: #fff;
   --ui-font: "IBM Plex Sans", system-ui, sans-serif;
@@ -21,7 +22,7 @@
   --switch-off: #cfc7b6; --switch-knob: #fff;
   --track: #d8d1c2; --thumb: #161513;
 
-  --surface-2: #f6f2ea;
+  --surface-2: #f4f2ed;
   --v5: #6b3fa0; --v6: #b5502a; --v7: #1f7a74; --v8: #8a7d12;
   --radius: 0; --radius-in: 0; --field: #fff;
   --danger: var(--accent); --danger-bg: #fbe9e4; --danger-text: var(--text);
@@ -199,34 +200,46 @@
   .themes .sw { border-radius: 0; }
 }
 
-/* Folio's night palette: ink becomes paper and the vermilion accent stays sharp. */
+/* Folio at night: newsprint reversed. Neutral charcoal, white type and the same vermilion; no warmth,
+   which is Nocturne's. The score stays a printed white sheet, black ink on it. */
 :root[data-theme="folio"][data-mode="dark"] {
-  --bg: #12110f;
-  --surface: #1d1b18;
-  --surface-2: #28241f;
-  --line: #4a443b;
-  --rule: #f0e8d9;
-  --text: #f0e8d9;
-  --muted: #b5aa99;
-  --accent: #ef6b58;
-  --accent-ink: #1d1b18;
-  --field: #28241f;
-  --score-ink: #e8dfd0;
-  --lyric-ink: #c8bdae;
-  --mark-ink: #f0e8d9;
-  --flag-bg: rgba(239, 107, 88, .14);
-  --flag-line: #ef6b58;
-  --switch-off: #4a443b;
-  --switch-knob: #f0e8d9;
-  --track: #4a443b;
-  --thumb: #ef6b58;
-  --danger: #ef6b58;
-  --danger-bg: rgba(239, 107, 88, .14);
-  --danger-text: #ffd0c8;
+  --bg: #0d0e10;
+  --surface: #16171a;
+  --surface-2: #1e2023;
+  --line: #393b40;
+  --rule: #f4f3ef;
+  --text: #f4f3ef;
+  --muted: #a6a59f;
+  --accent: #ff5a3f;
+  --accent-ink: #0d0e10;
+  --field: #1e2023;
+  --mark-ink: #f4f3ef;
+  --cursor: #ff5a3f; --cursor-glow: rgba(255, 90, 63, .3);
+  --flag-bg: rgba(255, 90, 63, .14);
+  --flag-line: #ff5a3f;
+  --switch-off: #393b40;
+  --switch-knob: #f4f3ef;
+  --track: #393b40;
+  --thumb: #ff5a3f;
+  --danger: #ff5a3f;
+  --danger-bg: rgba(255, 90, 63, .14);
+  --danger-text: #ffd2c9;
+  /* the sheet keeps print's voices; the type around it gets brighter ones */
+  --v1n: #d23a26; --v2n: #24478c; --v3n: #4f7424; --v4n: #9a6212;
+  --v5n: #6b3fa0; --v6n: #b5502a; --v7n: #1f7a74; --v8n: #8a7d12;
+  --v1: #ff6a55; --v2: #7aa2f0; --v3: #94c463; --v4: #e5ab4a;
+  --v5: #b48ef0; --v6: #f08a5f; --v7: #5cc6be; --v8: #e0d05a;
+
+  & body { background: var(--bg); }
+  .score { background: #fff; --score-ink: #1d1b18; --lyric-ink: #3a3631; box-shadow: 0 0 0 1px var(--line), 12px 12px 0 -1px #26282c; }
+  .panel { box-shadow: 10px 10px 0 -1.5px #26282c; }
+  .transport .tempo label { color: #64615a; }
+  .transport .tempo { --track: #b9b7b0; --thumb: #0d0e10; }
+  .transport .scrub, .transport .beat { background: #b9b7b0; }
+  .transport .toggles { --switch-off: #b9b7b0; }
+  .drop { background: var(--surface-2); border-color: var(--rule); }
+  .drop:hover, .drop.over, .drop:focus-within { background: #26282c; }
+  .kind input:checked + .kind-body small { color: #64615a; }
+  .report-form textarea, .report-form input, .report-form select { background: var(--field); color: var(--text); }
+  .notice { background: rgba(255, 90, 63, .12); color: var(--text); }
 }
-:root[data-theme="folio"][data-mode="dark"] body { background: var(--bg); }
-:root[data-theme="folio"][data-mode="dark"] .drop { background: var(--surface-2); border-color: var(--rule); }
-:root[data-theme="folio"][data-mode="dark"] .drop:hover,
-:root[data-theme="folio"][data-mode="dark"] .drop.over,
-:root[data-theme="folio"][data-mode="dark"] .drop:focus-within { background: #332d26; }
-:root[data-theme="folio"][data-mode="dark"] .kind input:checked + .kind-body small { color: var(--muted); }
