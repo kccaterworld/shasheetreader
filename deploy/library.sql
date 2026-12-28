@@ -28,15 +28,19 @@ alter table public.library_scores enable row level security;
 revoke all on public.library_scores from anon, authenticated;
 grant select, insert, update, delete on public.library_scores to service_role;
 
--- Tags people asked to have removed, for the owner to remove or keep. The note is the reason.
+-- Tags people asked to add or remove, for the owner to approve or dismiss. The note is the reason.
 create table if not exists public.library_tag_requests (
   id bigint generated always as identity primary key,
   score_id text not null references public.library_scores (id) on delete cascade,
+  kind text not null default 'remove' check (kind in ('add', 'remove')),
   tag text not null check (char_length(tag) between 1 and 40),
   note text not null default '' check (char_length(note) <= 300),
   visitor text not null,                                    -- a hash of their address, to limit
   requested_at timestamptz not null default now()
 );
+alter table public.library_tag_requests add column if not exists kind text not null default 'remove';
+alter table public.library_tag_requests drop constraint if exists library_tag_requests_kind_check;
+alter table public.library_tag_requests add constraint library_tag_requests_kind_check check (kind in ('add', 'remove'));
 create index if not exists library_tag_requests_requested_at on public.library_tag_requests (requested_at);
 
 alter table public.library_tag_requests enable row level security;

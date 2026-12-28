@@ -248,16 +248,18 @@
     });
   }
 
-  /** Anyone's: the tag goes on straight away, and the tagger stays open for another. */
+  /** Anyone but the owner asks for a tag, with a reason for the owner to review. */
   function addTag(e: SubmitEvent, entry: Entry) {
     e.preventDefault();
     const t = newTag.trim();
-    if (!t) return;
+    const why = reason.trim();
+    if (!t || !why) return;
     void act(entry, 'tags', async () => {
-      const r = await library.addTag(entry.id, t);
-      replace(r.entry);
+      const r = await library.askTag(entry.id, t, why);
+      note(entry, r.already ? `Someone already asked the owner to add “${t}”.` : `Asked the owner to add “${t}”.`);
       newTag = '';
-      if (!unwanted) unwanted = r.entry.tags[0] ?? '';
+      reason = '';
+      editing = null;
     });
   }
 
@@ -288,14 +290,23 @@
   async function bulkAddTag(e: SubmitEvent) {
     e.preventDefault();
     const tag = bulkTag.trim();
-    if (!tag || !selected.length) return;
+    if (!tag || !selected.length || (!owner && !bulkReason.trim())) return;
     const ids = [...selected];
     busy = { id: 'bulk', doing: 'tags' };
     problem = '';
     try {
-      for (const id of ids) replace((await library.addTag(id, tag)).entry);
+      for (const id of ids) {
+        const entry = entries.find((x) => x.id === id);
+        if (!entry) continue;
+        if (owner) replace(await library.setTags(id, [...entry.tags, tag]));
+        else {
+          const result = await library.askTag(id, tag, bulkReason.trim());
+          note(entry, result.already ? `Someone already asked the owner to add “${tag}”.` : `Asked the owner to add “${tag}”.`);
+        }
+      }
       selected = [];
       bulkTag = '';
+      bulkReason = '';
       bulk = null;
     } catch (e) {
       problem = say(e);
@@ -449,11 +460,11 @@
               {#each requests as r (r.id)}
                 <li>
                   <p>
-                    <strong>Remove the tag “{r.tag}”</strong> from {titleOf(r.score_id)}
+                    <strong>{r.kind === 'add' ? 'Add' : 'Remove'} the tag “{r.tag}” {r.kind === 'add' ? 'to' : 'from'} {titleOf(r.score_id)}</strong>
                     <small>— {r.reason}</small>
                   </p>
                   <div class="tools">
-                    <button class="btn primary" onclick={() => approve(r)} disabled={busy !== null}>Remove it</button>
+                    <button class="btn primary" onclick={() => approve(r)} disabled={busy !== null}>{r.kind === 'add' ? 'Add it' : 'Remove it'}</button>
                     <button class="btn ghost" onclick={() => dismiss(r)} disabled={busy !== null}>Keep it</button>
                   </div>
                 </li>
@@ -520,6 +531,7 @@
               <button class="btn primary" disabled={busy !== null}>Add tag</button>
               <button type="button" class="btn ghost" onclick={() => (bulk = null)}>Cancel</button>
             </div>
+            {#if !owner}<input placeholder="Why should this tag be added?" aria-label="Reason for adding this tag to selected scores" maxlength="300" bind:value={bulkReason} required />{/if}
             {#if tags.length}
               <div class="tag-suggestions" aria-label="Existing tags">
                 {#each bulkTagSuggestions as [tag, count] (tag)}
@@ -611,6 +623,7 @@
                         {/each}
                       </div>
                     {/if}
+                    <input placeholder="Why should this tag be added?" aria-label="Reason for adding this tag" maxlength="300" bind:value={reason} required />
                     {#if entry.tags.length}
                       <form class="removal" onsubmit={(e) => askRemoval(e, entry)}>
                         <p class="quiet">A tag that doesn't fit? Ask the owner to remove it, and say why.</p>

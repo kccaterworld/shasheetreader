@@ -28,6 +28,7 @@ export interface Entry {
 export interface TagRequest {
   id: number;
   score_id: string;
+  kind: 'add' | 'remove';
   tag: string;
   reason: string;
   requested_at: string;
@@ -224,6 +225,10 @@ export class Library {
   /** Anyone's: add a tag to a score. `added` is false when it had it already. */
   addTag(id: string, tag: string): Promise<{ entry: Entry; added: boolean }> {
     return this.call('POST', `?tag=${encodeURIComponent(id)}`, { tag });
+  }
+
+  askTag(id: string, tag: string, reason: string): Promise<{ requested: boolean; already: boolean }> {
+    return this.call('POST', `?request=${encodeURIComponent(id)}`, { tag, reason });
   }
 
   /** Ask the owner to remove a tag, saying why. `already`: someone asked before. */

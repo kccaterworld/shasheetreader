@@ -33,7 +33,7 @@ const BUCKET = 'library-scores';
 const SHARED_TABLE = 'shared_scores'; // web/shares.py's
 const SHARED_BUCKET = 'shared-scores';
 const COLUMNS = 'id,title,filename,source,corrected,tags,added_at,updated_at';
-const REQUEST_COLUMNS = 'id,score_id,tag,reason:note,requested_at'; // the table's note is the reason
+const REQUEST_COLUMNS = 'id,score_id,kind,tag,reason:note,requested_at'; // the table's note is the reason
 const CHANGE_COLUMNS = 'id,score_id,kind,title,reason,requested_at';
 const MAX_PENDING = 200; // changes waiting for the owner, in all
 const MAX_TAGS = 20; // on one score
@@ -69,6 +69,7 @@ export interface Entry {
 export interface TagRequest {
   id: number;
   score_id: string;
+  kind: 'add' | 'remove';
   tag: string;
   reason: string;
   requested_at: string;
@@ -331,7 +332,7 @@ function tagList(value: unknown): string[] {
 const requests = (project: Project) =>
   project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?select=${REQUEST_COLUMNS}&order=requested_at.asc&limit=500`);
 
-/** Anyone may add a tag, as on AO3; only the owner takes one away. */
+/** The owner may change tags directly; other people send a reasoned request. */
 async function addTag(project: Project, id: string, sent: Record<string, unknown>, now: Date) {
   const wanted = tag(sent.tag);
   const entry = await find(project, id);
@@ -349,7 +350,7 @@ async function askRemoval(project: Project, id: string, sent: Record<string, unk
   const has = entry.tags.find((t) => same(t, named));
   if (!has) throw new Refused(409, `This score isn't tagged “${named}”.`);
   const waiting = await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?score_id=eq.${id}&select=${REQUEST_COLUMNS}`);
-  if (waiting.some((r) => same(r.tag, has))) return { status: 200, body: { requested: true, already: true } };
+  if (waiting.some((r) => r.kind === 'remove' && same(r.tag, has))) return { status: 200, body: { requested: true, already: true } };
 
   const who = await visitor(req);
   const hourAgo = encodeURIComponent(new Date(now.getTime() - 3_600_000).toISOString());
@@ -359,8 +360,31 @@ async function askRemoval(project: Project, id: string, sent: Record<string, unk
   if ((await project.count(`/rest/v1/${REQUESTS}?select=id&visitor=eq.${who}&requested_at=gte.${hourAgo}`)) >= 5) {
     throw new Refused(429, "You've asked for several removals this hour. Please try again later.");
   }
-  const [kept] = await project.rows<{ id: number }>('POST', `/rest/v1/${REQUESTS}?select=id`, { score_id: id, tag: has, note: reason, visitor: who, requested_at: now.toISOString() });
-  await ping(env, entry, has, reason, kept.id, send);
+  const [kept] = await project.rows<{ id: number }>('POST', `/rest/v1/${REQUESTS}?select=id`, { kind: 'remove', score_id: id, tag: has, note: reason, visitor: who, requested_at: now.toISOString() });
+  await ping(env, entry, 'remove', has, reason, kept.id, send);
+  return { status: 201, body: { requested: true, already: false } };
+}
+
+/** Ask the owner to add a tag, even when it has never been used in the library. */
+async function askAddition(project: Project, id: string, sent: Record<string, unknown>, req: Request, env: Env, now: Date, send: typeof fetch) {
+  const wanted = tag(sent.tag);
+  if (typeof sent.reason !== 'string' || !sent.reason.trim()) throw new Refused(400, 'Say why the tag should be added.');
+  const reason = text(sent.reason, 'reason', 300);
+  const entry = await find(project, id);
+  if (entry.tags.some((t) => same(t, wanted))) return { status: 200, body: { requested: true, already: true } };
+  const waiting = await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?score_id=eq.${id}&select=${REQUEST_COLUMNS}`);
+  if (waiting.some((r) => r.kind === 'add' && same(r.tag, wanted))) return { status: 200, body: { requested: true, already: true } };
+
+  const who = await visitor(req);
+  const hourAgo = encodeURIComponent(new Date(now.getTime() - 3_600_000).toISOString());
+  if ((await project.count(`/rest/v1/${REQUESTS}?select=id&requested_at=gte.${hourAgo}`)) >= whole(env, 'LIBRARY_REQUESTS_PER_HOUR', 30)) {
+    throw new Refused(429, 'Many tag requests were sent this hour. Please try again later.');
+  }
+  if ((await project.count(`/rest/v1/${REQUESTS}?select=id&visitor=eq.${who}&requested_at=gte.${hourAgo}`)) >= 5) {
+    throw new Refused(429, "You've sent several tag requests this hour. Please try again later.");
+  }
+  const [kept] = await project.rows<{ id: number }>('POST', `/rest/v1/${REQUESTS}?select=id`, { kind: 'add', score_id: id, tag: wanted, note: reason, visitor: who, requested_at: now.toISOString() });
+  await ping(env, entry, 'add', wanted, reason, kept.id, send);
   return { status: 201, body: { requested: true, already: false } };
 }
 
@@ -410,11 +434,11 @@ async function post(name: string, send: typeof fetch, url: string, headers: Reco
 }
 
 /** A removal asked for: Discord only, since the owner deals with it in the library. */
-function ping(env: Env, entry: Entry, named: string, reason: string, request: number, send: typeof fetch) {
+function ping(env: Env, entry: Entry, kind: TagRequest['kind'], named: string, reason: string, request: number, send: typeof fetch) {
   const content = [
-    `**Tag removal asked for** in the chorus library: \`${plain(named)}\` on “${plain(entry.title)}”`,
+    `**Tag ${kind === 'add' ? 'addition' : 'removal'} asked for** in the chorus library: \`${plain(named)}\` on “${plain(entry.title)}”`,
     `> Why: ${plain(reason)}`,
-    'Remove it or keep it in the library, signed in as the owner.',
+    `${kind === 'add' ? 'Add it or decline it' : 'Remove it or keep it'} in the library, signed in as the owner.`,
   ].join('\n');
   return tell(env, send, content, undefined, tagButtons(request));
 }
@@ -438,14 +462,15 @@ function announce(env: Env, entry: Entry, send: typeof fetch) {
   });
 }
 
-/** Do as a removal request asks. */
+/** Do as a tag request asks. */
 async function approve(project: Project, requestId: string | null, now: Date) {
   const [request] = /^\d{1,18}$/.test(requestId ?? '')
     ? await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?id=eq.${requestId}&select=${REQUEST_COLUMNS}`)
     : [];
   if (!request) throw new Refused(404, 'That request has been dealt with already.');
   const entry = await find(project, request.score_id);
-  return setTags(project, entry.id, entry.tags.filter((t) => !same(t, request.tag)), now);
+  const tags = request.kind === 'add' ? [...entry.tags, request.tag] : entry.tags.filter((t) => !same(t, request.tag));
+  return setTags(project, entry.id, tags, now);
 }
 
 /** Keep the tag a removal request was about. */
@@ -1212,7 +1237,8 @@ async function setUpDiscord(env: Env, send: typeof fetch, gateway: typeof identi
  * GET ?change=<n>        (owner) corrections waiting: { change, entry, data }
  * POST                   keep a score just read: { filename, source, title?, data } -> { entry, added };
  *                        a new one is announced to the owner, unless they added it
- * POST ?tag=<id>         add a tag to a score: { tag } -> { entry, added }
+ * POST ?tag=<id>         (owner) add a tag to a score: { tag } -> { entry, added }
+ * POST ?request=<id>     ask the owner to add a tag: { tag, reason } -> { requested, already }
  * POST ?removal=<id>     ask the owner to remove a tag: { tag, reason } -> { requested, already }
  * PATCH ?id=<id>         { title } renames, { data } keeps corrections, { tags } (owner) -> { entry };
  *                        from anyone but the owner, 202 { entry, pending, change }: it waits
@@ -1267,15 +1293,17 @@ export async function handle(
             : { scores: await list(project), owner },
         );
       case 'POST': {
-        if (query.has('tag')) return answer(200, await addTag(project, entryId(query.get('tag')), await body(req), now()));
+        if (query.has('tag')) {
+          ownerOnly(owner);
+          return answer(200, await addTag(project, entryId(query.get('tag')), await body(req), now()));
+        }
+        if (query.has('request')) {
+          const asked = await askAddition(project, entryId(query.get('request')), await body(req), req, env, now(), send);
+          return answer(asked.status, asked.body);
+        }
         if (query.has('removal')) {
           const asked = await askRemoval(project, entryId(query.get('removal')), await body(req), req, env, now(), send);
           return answer(asked.status, asked.body);
-        }
-        if (query.has('request')) {
-          // A page from before anyone could add tags asks for one: add it.
-          const { added } = await addTag(project, entryId(query.get('request')), await body(req), now());
-          return answer(200, { requested: true, already: !added });
         }
         if (query.has('approve')) {
           ownerOnly(owner);
