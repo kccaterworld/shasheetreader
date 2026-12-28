@@ -127,10 +127,9 @@
     only = only.includes(t) ? only.filter((x) => x !== t) : [...only, t];
   }
 
-  /** Clicking a score's tag narrows the list without toggling an existing filter off. */
+  /** Clicking a score's tag toggles the include filter for it. */
   function filterByTag(t: string) {
-    excluded = excluded.filter((x) => x !== t);
-    if (!only.includes(t)) only = [...only, t];
+    include(t);
   }
 
   function exclude(t: string) {
@@ -667,7 +666,7 @@
                 </span>
               {/each}
               {#each excluded as t (t)}
-                <span class="filter-group">
+                <span class="filter-group off">
                   <button class="chip small filter off" onclick={() => exclude(t)} aria-label="Stop hiding {t}">− {t} <span aria-hidden="true">×</span></button>
                   <button class="filter-opposite on" onclick={() => include(t)} aria-label="Only show scores tagged {t}" title="Only show scores tagged {t}">+</button>
                 </span>
@@ -1063,27 +1062,36 @@
   .filter-group {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    overflow: hidden;
+    border: 1px solid var(--accent);
+    border-radius: 99px;
+    background: var(--field, var(--surface-2));
   }
   .chip.filter {
-    border-color: var(--accent);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
     color: var(--accent);
     cursor: pointer;
   }
   .chip.filter.off {
-    border-color: #d14343;
+    border-color: transparent;
     color: #d14343;
+  }
+  .filter-group.off {
+    border-color: #d14343;
   }
   .chip.filter span {
     color: inherit;
   }
   .filter-opposite {
-    width: 24px;
-    height: 24px;
+    width: 27px;
+    height: 26px;
     padding: 0;
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    background: var(--surface);
+    border: 0;
+    border-left: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    border-radius: 0;
+    background: transparent;
     color: var(--muted);
     font-size: 15px;
     line-height: 1;
@@ -1098,6 +1106,9 @@
   .filter-opposite.off:focus-visible {
     border-color: #d14343;
     color: #d14343;
+  }
+  .filter-group.off .filter-opposite {
+    border-left-color: color-mix(in srgb, #d14343 45%, transparent);
   }
 
   .selection-bar,
