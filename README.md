@@ -330,7 +330,9 @@ the score shows: its voicing (SATB, SSAA, SSA, TTBB, TTB, SAB) from its title or
 (`--no-auto-tags` turns these off). A tag the library already has keeps the library's spelling.
 Files added before are remembered by their contents, in
 `~/.cache/shasheetreader/library-uploads.json`, and not read again, though new tags are still
-added; `--again` reads them anyway. Problems are emailed and pinged as the server's are (see
+added. `--again` reads them anyway; with the owner's code, the new reading takes the old one's
+place in the library, keeping its title, credits and tags (a score corrected by hand is left as
+it is). Problems are emailed and pinged as the server's are (see
 [Error reporting](#error-reporting)): a reading that fails, or one with warnings worth a look,
 whose score is still added. `--no-reports` turns that off, and a dry run sends nothing. Each
 score goes in with its [reading grade](#reading-grades), which the script prints.

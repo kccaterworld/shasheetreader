@@ -89,6 +89,13 @@ class FakeLibrary:
             self.entries.append(entry)
             self.digests[digest] = entry
             return RawResponse(201, json.dumps({"entry": entry, "added": True}).encode())
+        if method == "PATCH" and body.get("reread"):
+            entry = next(e for e in self.entries if e["id"] == parsed.query[3:])
+            if entry.get("corrected"):
+                return RawResponse(409, b'{"error":"This score was corrected by hand."}')
+            entry["xml"] = gzip.decompress(base64.b64decode(body["data"])).decode()
+            entry["quality"] = body["quality"]
+            return RawResponse(200, json.dumps({"entry": entry}).encode())
         if method == "POST" and parsed.query.startswith("tag="):
             entry = next(e for e in self.entries if e["id"] == parsed.query[4:])
             entry["tags"].append(body["tag"])
@@ -204,7 +211,7 @@ def test_a_folder_is_read_tagged_and_added_with_the_owners_code(tmp_path):
     (folder / "Ave.musicxml").write_text(SATB)
     upload, fake, backend, said, _ = setup(tmp_path, tags=["Spring Concert"])
     counts = run(upload, find_scores([tmp_path / "scores"]))
-    assert counts == {"added": 1, "there": 0, "failed": 0}
+    assert counts == {"added": 1, "reread": 0, "there": 0, "failed": 0}
     [(method, query, body, headers)] = fake.adds()
     assert [body["filename"], body["source"], body["title"]] == [
         "Ave.musicxml",
@@ -230,13 +237,46 @@ def test_a_file_added_before_is_not_read_again(tmp_path):
     assert any("page 1 of 3" in line for line in said)
 
     again, fake2, backend2, said2, _ = setup(tmp_path, fake=fake, tags=["Fall"])
-    assert run(again, find_scores([tmp_path / "a.pdf"])) == {"added": 0, "there": 1, "failed": 0}
+    assert run(again, find_scores([tmp_path / "a.pdf"])) == {
+        "added": 0,
+        "reread": 0,
+        "there": 1,
+        "failed": 0,
+    }
     assert backend2.read == [] and len(fake.adds()) == 1
     assert said2[-1] == "[1/1] a.pdf: in the library already as “Ave Verum” · tags: SATB, Fall"
-    # --again reads it, and the library finds it is the same score.
-    forced, _, backend3, said3, _ = setup(tmp_path, fake=fake, again=True)
-    assert run(forced, find_scores([tmp_path / "a.pdf"])) == {"added": 0, "there": 1, "failed": 0}
-    assert backend3.read == ["a.pdf"]
+
+
+def test_again_puts_the_new_reading_in_the_old_ones_place(tmp_path):
+    """A newer reader reads better: the owner's --again replaces the score, keeping its entry."""
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4")
+    upload, fake, _, _, _ = setup(tmp_path)
+    run(upload, find_scores([tmp_path / "a.pdf"]))
+    entry = fake.entries[-1]
+    entry["title"] = "Ave Verum (SATB)"  # renamed in the library since
+    better = SATB.replace("<step>C</step>", "<step>D</step>")
+    forced, _, backend, said, _ = setup(
+        tmp_path, fake=fake, backend=FakeBackend(better), again=True
+    )
+    counts = run(forced, find_scores([tmp_path / "a.pdf"]))
+    assert counts == {"added": 0, "reread": 1, "there": 0, "failed": 0}
+    assert backend.read == ["a.pdf"] and len(fake.adds()) == 1  # no second copy
+    [(_, query, body, headers)] = [c for c in fake.calls if c[0] == "PATCH"]
+    assert query == f"id={entry['id']}" and body["reread"] is True and "title" not in body
+    assert headers["x-library-admin"] == "Owner%20Code"
+    assert entry["xml"] == better and entry["quality"]["grade"] == "good"
+    assert said[-1] == "  read again: “Ave Verum (SATB)” · tags: SATB"
+
+    dry, _, _, said, _ = setup(tmp_path, fake=fake, again=True, dry_run=True)
+    assert run(dry, find_scores([tmp_path / "a.pdf"]))["reread"] == 1
+    assert said[-1] == "  would read “Ave Verum (SATB)” again"
+    assert len([c for c in fake.calls if c[0] == "PATCH"]) == 1  # a dry run sends nothing
+
+    entry["corrected"] = True  # corrected by hand: never read over
+    kept, _, backend, said, _ = setup(tmp_path, fake=fake, again=True)
+    assert run(kept, find_scores([tmp_path / "a.pdf"]))["there"] == 1
+    assert backend.read == [] and entry["xml"] == better
+    assert said[-1] == "[1/1] a.pdf: corrected by hand in the library, so not read again"
 
 
 def test_a_dry_run_reads_and_says_but_sends_nothing(tmp_path):
@@ -258,7 +298,7 @@ def test_busy_waits_refusals_say_why_and_failures_dont_stop_the_rest(tmp_path):
     backend = FakeBackend(fail=OmrError("engine died"))
     upload, fake, _, said, slept = setup(tmp_path, fake=FakeLibrary(busy=1), backend=backend)
     counts = run(upload, find_scores([tmp_path]))
-    assert counts == {"added": 1, "there": 0, "failed": 2}
+    assert counts == {"added": 1, "reread": 0, "there": 0, "failed": 2}
     assert slept == [300]
     assert "  Many scores were added this hour. Trying again in 5 minutes." in said
     assert "  failed: Something went wrong while reading the score." in said  # not the detail
@@ -303,7 +343,12 @@ def test_problems_are_reported_as_the_server_reports_them(tmp_path):
     reports = Reports()
     crash = FakeBackend(fail=OmrError("engine died at page 2"))
     upload, fake, _, said, _ = setup(tmp_path, backend=crash, report=reports)
-    assert run(upload, find_scores([tmp_path])) == {"added": 0, "there": 0, "failed": 3}
+    assert run(upload, find_scores([tmp_path])) == {
+        "added": 0,
+        "reread": 0,
+        "there": 0,
+        "failed": 3,
+    }
 
     [(crashed, files), (unsung, _)] = reports.reports  # the empty file is its own fault
     assert (crashed.trigger, crashed.error_type, crashed.stage) == ("crash", "OmrError", "omr")

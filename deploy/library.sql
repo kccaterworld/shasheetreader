@@ -11,7 +11,7 @@ create table if not exists public.library_scores (
   title text not null check (char_length(title) between 1 and 300),
   filename text not null check (char_length(filename) between 1 and 200),
   source text not null check (source in ('pdf', 'video', 'musicxml', 'midi')),
-  digest text not null check (digest ~ '^[0-9a-f]{64}$'),  -- SHA-256 of the score as first read
+  digest text not null check (digest ~ '^[0-9a-f]{64}$'),  -- SHA-256 of the score as read (the owner may read it again)
   bytes integer not null check (bytes > 0),                 -- the stored score, compressed
   corrected boolean not null default false,                 -- saved from the editor since
   tags text[] not null default '{}',                        -- the owner's; anyone else asks

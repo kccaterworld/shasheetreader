@@ -18,7 +18,9 @@ reported. --no-reports turns this off; a dry run sends nothing.
 Tags come from --tag, the folders a file sits in below the folder given, and the score itself:
 its voicing (SATB, SSAA...) from its title or the names of its parts, Christmas from its title,
 Classical from its composer or a title like Requiem. Files added before, by their contents, are
-remembered and not read again; --again reads them anyway.
+remembered and not read again. --again reads them anyway, and with the owner's code the new
+reading takes the old one's place in the library, keeping its title, credits and tags; a score
+corrected by hand in the library is left as it is.
 """
 
 from __future__ import annotations
@@ -323,6 +325,12 @@ class Library:
         answer = self.call("POST", "", sent)
         return answer["entry"], answer["added"]
 
+    def reread(self, entry_id: str, xml: bytes, quality: dict) -> dict:
+        """Put a new reading of a score in the old one's place (the owner only)."""
+        data = base64.b64encode(gzip.compress(xml, 6)).decode()
+        sent = {"reread": True, "data": data, "quality": quality}
+        return self.call("PATCH", f"?id={urllib.parse.quote(entry_id)}", sent)["entry"]
+
     def tag(self, entry: dict, tags: list[str]) -> dict:
         """Add each tag the score lacks; none is taken away. Only the owner adds tags directly
         (anyone else asks, with a reason), so without the owner's code there are none."""
@@ -402,13 +410,16 @@ class Upload:
                 self.known.setdefault(tag.lower(), tag)
 
     def one(self, found: Found, n: int, of: int) -> str:
-        """Read one file and add it. What became of it: added, there, failed or skipped."""
+        """Read one file and add it. What became of it: added, reread, there or failed."""
         name = found.path.name
         given = tags_for(found, self.tags, self.folder_tags)
         digest = Done.digest(found.path)
-        earlier = None if self.again else self.done.get(digest)
-        if earlier and earlier in self.entries:
-            entry = self.entries[earlier]
+        earlier = self.entries.get(self.done.get(digest) or "")
+        if earlier and self.again and earlier.get("corrected"):
+            self.say(f"[{n}/{of}] {name}: corrected by hand in the library, so not read again")
+            return "there"
+        if earlier and not self.again:
+            entry = earlier
             if self.dry_run or not given:
                 self.say(f"[{n}/{of}] {name}: in the library already as “{entry['title']}”")
                 return "there"
@@ -418,11 +429,16 @@ class Upload:
             return "there"
 
         self.say(f"[{n}/{of}] {name}: reading ({SOURCES[found.source]})")
+        # Read again: the new reading replaces the old, which only the owner may do.
+        replace = earlier if earlier and self.library and self.library.owner_code else None
         with tempfile.TemporaryDirectory(prefix="shasheetreader-") as work:
-            return self.read_and_add(found, Path(work), digest, given)
+            return self.read_and_add(found, Path(work), digest, given, replace)
 
-    def read_and_add(self, found: Found, work: Path, digest: str, given: list[str]) -> str:
-        """Read, as a server job does, report as it would, then add. Never raises."""
+    def read_and_add(
+        self, found: Found, work: Path, digest: str, given: list[str], replace: dict | None = None
+    ) -> str:
+        """Read, as a server job does, report as it would, then add, or put the reading in the
+        place of the `replace` entry's. Never raises."""
         name, files = found.path.name, {}
         try:
             xml, omr = read(found, self.backend, self.say, work, files)
@@ -439,9 +455,18 @@ class Upload:
                           self.known)  # fmt: skip
             quality = rate(omr)
             self.say(f"  reading: {quality.grade}. {quality.note}")
+            if self.dry_run and replace:
+                self.say(f"  would read “{replace['title']}” again")
+                return "reread"
             if self.dry_run:
                 self.say(f"  would add “{title}”{shown({'tags': tags})}")
                 return "added"
+            if replace:
+                entry = self.library.reread(replace["id"], xml, quality.as_dict())
+                entry = self.library.tag(entry, merged(entry.get("tags", []), tags, self.known))
+                self.entries[entry["id"]] = entry
+                self.say(f"  read again: “{entry['title']}”{shown(entry)}")
+                return "reread"
             entry, added = self.library.add(xml, name, found.source, title, quality.as_dict())
             entry = self.library.tag(entry, merged(entry.get("tags", []), tags, self.known))
             self.done.keep(digest, entry["id"])
@@ -497,7 +522,7 @@ def shown(entry: dict) -> str:
 
 def run(upload: Upload, found: list[Found], jobs: int = 1) -> dict[str, int]:
     upload.start()
-    counts = {"added": 0, "there": 0, "failed": 0}
+    counts = {"added": 0, "reread": 0, "there": 0, "failed": 0}
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for what in pool.map(lambda nf: upload.one(nf[1], nf[0], len(found)),
                              enumerate(found, start=1)):  # fmt: skip
@@ -601,7 +626,8 @@ def main(argv: list[str] | None = None) -> int:
     except LibraryError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"{'Would add' if args.dry_run else 'Added'} {counts['added']}, "
+    reread = f"read again {counts['reread']}, " if counts["reread"] else ""
+    print(f"{'Would add' if args.dry_run else 'Added'} {counts['added']}, {reread}"
           f"in the library already {counts['there']}, failed {counts['failed']}.")  # fmt: skip
     return 1 if counts["failed"] else 0
 

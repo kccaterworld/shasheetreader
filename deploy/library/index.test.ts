@@ -296,6 +296,37 @@ Deno.test('the owner renames, and corrections take the old score’s place', asy
   assertEquals(db.changes().length, 0);
 });
 
+Deno.test('the owner reads a score again: the new reading takes its place, and is found by it', async () => {
+  const db = supabase();
+  const { entry } = (await added(db, SCORE, { title: 'My Way' })).body;
+  const later = at('2026-12-28T09:30:00Z');
+  const reread = async (body: Record<string, unknown>, headers: Record<string, string> = asOwner) =>
+    call(db, request('PATCH', `?id=${entry.id}`, { reread: true, ...body }, headers), OWNER, later);
+  const rating = { grade: 'fair', note: 'Read from a scan.' };
+
+  assertEquals((await reread({ data: await packed(OTHER), quality: rating }, {})).status, 403);
+  assertEquals((await reread({ data: await packed(OTHER), quality: { grade: 'great' } })).status, 400);
+  assertEquals((await reread({ quality: rating })).status, 400); // no score
+  assertEquals(db.library()[0].digest, await sha256(SCORE)); // nothing changed yet
+
+  const done = await reread({ data: await packed(OTHER), quality: rating });
+  assertEquals(done.status, 200);
+  const kept = (await done.json()).entry;
+  assertEquals([kept.id, kept.title, kept.corrected, kept.quality, kept.quality_note, kept.updated_at, kept.added_at],
+    [entry.id, 'My Way', false, 'fair', 'Read from a scan.', '2026-12-28T09:30:00.000Z', entry.added_at]);
+  const opened = await (await call(db, request('GET', `?id=${entry.id}`))).json();
+  assertEquals(await unsqueeze(decodeBase64(opened.data)), OTHER);
+  assertEquals(db.library()[0].digest, await sha256(OTHER));
+  const again = await added(db, OTHER); // the same file, read by the newer reader
+  assertEquals([again.status, again.body.entry.id, db.library().length], [200, entry.id, 1]);
+
+  await call(db, request('PATCH', `?id=${entry.id}`, { data: await packed(SCORE) }, asOwner), OWNER);
+  const refused = await reread({ data: await packed(OTHER) });
+  assertEquals(refused.status, 409); // corrected by hand: never read over
+  assertEquals(await unsqueeze(decodeBase64((await (await call(db, request('GET', `?id=${entry.id}`))).json()).data)), SCORE);
+  assertEquals((await call(db, request('PATCH', '?id=AAAAAAAAAAAAAAAA', { reread: true, data: await packed(OTHER) }, asOwner), OWNER)).status, 404);
+});
+
 Deno.test('the owner removing takes the score, its row, and what waits for it', async () => {
   const db = supabase();
   const { entry } = (await added(db)).body;

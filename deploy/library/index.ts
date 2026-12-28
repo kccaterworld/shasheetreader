@@ -625,6 +625,7 @@ async function change(project: Project, id: string, sent: Record<string, unknown
     await find(project, id);
     return { status: 200, body: await setTags(project, id, sent.tags, now) };
   }
+  if (sent.reread === true) return { status: 200, body: { entry: await reread(project, id, sent, now, owner) } };
   if (sent.quality !== undefined) {
     // The owner rates scores kept before ratings, from their own copies of the files.
     ownerOnly(owner, 'Only the owner can rate a score.');
@@ -653,6 +654,24 @@ async function change(project: Project, id: string, sent: Record<string, unknown
   if (gz) change = await propose(project, entry, 'correct', { gz }, req, env, now, send, hold);
   if (Object.values(details).some((v) => v !== null)) change = await propose(project, entry, 'rename', details, req, env, now, send, hold);
   return { status: 202, body: { entry, pending: true, change } };
+}
+
+/**
+ * The owner's own copy of a score read again by a newer reader: the new reading, and its rating,
+ * take the old one's place, and the same file read now is found by it. Its title, credits and
+ * tags stay, and it is not marked corrected; a score corrected by hand is never read over.
+ */
+async function reread(project: Project, id: string, sent: Record<string, unknown>, now: Date, owner: boolean) {
+  ownerOnly(owner, 'Only the owner can read a score again.');
+  const { gz, xml } = await unpack(sent.data);
+  const rated = sent.quality === undefined ? {} : quality(sent.quality);
+  const entry = await find(project, id);
+  if (entry.corrected) throw new Refused(409, 'This score was corrected by hand since it was read, so it was kept as it is.');
+  await project.put(BUCKET, stored(id), gz, true);
+  const changes = { ...rated, digest: await digest(xml), bytes: gz.byteLength, updated_at: now.toISOString() };
+  const [kept] = await project.rows<Entry>('PATCH', `/rest/v1/${TABLE}?id=eq.${id}&select=${COLUMNS}`, changes);
+  if (!kept) throw new Refused(404, GONE);
+  return kept;
 }
 
 type Details = { title?: string | null; composer?: string | null; arranger?: string | null };
