@@ -18,6 +18,7 @@
 
   type Doing = 'open' | 'rename' | 'remove' | 'tags' | 'removal' | 'change';
   type Sort = 'changed' | 'title' | 'added';
+  type Direction = 'asc' | 'desc';
 
   let view = $state<'loading' | 'locked' | 'ready' | 'failed'>('loading');
   let entries = $state<Entry[]>([]);
@@ -26,7 +27,12 @@
   let owner = $state(false);
   let find = $state('');
   let sort = $state<Sort>('changed');
-  let only = $state<string | null>(null); // the tag the list is narrowed to
+  let direction = $state<Direction>('desc');
+  let only = $state<string[]>([]); // tags the list is narrowed to; entries must have all of them
+  let selected = $state<string[]>([]);
+  let bulk = $state<'tags' | 'remove' | null>(null);
+  let bulkTag = $state('');
+  let bulkReason = $state('');
   let failure = $state(''); // the library could not be listed
   let problem = $state(''); // something done to a score failed
   let code = $state('');
@@ -51,19 +57,26 @@
     for (const e of entries) for (const t of e.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
     return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }));
   });
+  const tagSuggestions = $derived(
+    tags.filter(([tag]) => !newTag.trim() || fold(tag).includes(fold(newTag.trim()))).slice(0, 8),
+  );
+  const bulkTagSuggestions = $derived(
+    tags.filter(([tag]) => !bulkTag.trim() || fold(tag).includes(fold(bulkTag.trim()))).slice(0, 8),
+  );
   const shown = $derived.by(() => {
     const words = fold(find.trim()).split(/\s+/).filter(Boolean);
     const found = entries.filter(
       (e) =>
-        (only === null || e.tags.includes(only)) &&
+        only.every((tag) => e.tags.includes(tag)) &&
         words.every((w) => fold(`${e.title} ${e.filename} ${e.tags.join(' ')}`).includes(w)),
     );
     const by: Record<Sort, (a: Entry, b: Entry) => number> = {
-      changed: (a, b) => b.updated_at.localeCompare(a.updated_at),
-      added: (a, b) => b.added_at.localeCompare(a.added_at),
+      changed: (a, b) => a.updated_at.localeCompare(b.updated_at),
+      added: (a, b) => a.added_at.localeCompare(b.added_at),
       title: (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' }),
     };
-    return found.sort(by[sort]);
+    const ordered = found.sort(by[sort]);
+    return direction === 'asc' ? ordered : ordered.reverse();
   });
   const titleOf = (id: string) => entries.find((e) => e.id === id)?.title ?? 'a score no longer here';
 
@@ -85,7 +98,8 @@
       requests = listing.requests;
       changes = listing.changes;
       owner = listing.owner;
-      if (only && !entries.some((e) => e.tags.includes(only!))) only = null;
+      only = only.filter((tag) => entries.some((e) => e.tags.includes(tag)));
+      selected = selected.filter((id) => entries.some((e) => e.id === id));
       view = 'ready';
       kept = true;
     } catch (e) {
@@ -187,6 +201,7 @@
   const note = (entry: Entry, said: string) => (asked = { ...asked, [entry.id]: said });
   const drop = (id: string) => {
     entries = entries.filter((x) => x.id !== id);
+    selected = selected.filter((x) => x !== id);
     requests = requests.filter((r) => r.score_id !== id);
     changes = changes.filter((c) => c.score_id !== id);
   };
@@ -253,6 +268,62 @@
       note(entry, r.already ? `Someone asked for “${t}” to be removed already.` : `Asked the owner to remove “${t}”.`);
       editing = null;
     });
+  }
+
+  function toggleSelected(id: string) {
+    selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+  }
+
+  function selectShown() {
+    selected = selected.length === shown.length ? [] : shown.map((entry) => entry.id);
+  }
+
+  function chooseTag(tag: string) {
+    newTag = tag;
+  }
+
+  async function bulkAddTag(e: SubmitEvent) {
+    e.preventDefault();
+    const tag = bulkTag.trim();
+    if (!tag || !selected.length) return;
+    const ids = [...selected];
+    busy = { id: 'bulk', doing: 'tags' };
+    problem = '';
+    try {
+      for (const id of ids) replace((await library.addTag(id, tag)).entry);
+      selected = [];
+      bulkTag = '';
+      bulk = null;
+    } catch (e) {
+      problem = say(e);
+    } finally {
+      busy = null;
+    }
+  }
+
+  async function bulkRemove(e: SubmitEvent) {
+    e.preventDefault();
+    if (!selected.length || (!owner && !bulkReason.trim())) return;
+    if (owner && !confirm(`Remove ${selected.length} selected scores from the chorus library?`)) return;
+    const ids = [...selected];
+    busy = { id: 'bulk', doing: 'remove' };
+    problem = '';
+    try {
+      for (const id of ids) {
+        const entry = entries.find((x) => x.id === id);
+        if (!entry) continue;
+        const result = await library.remove(id, owner ? undefined : bulkReason.trim());
+        if (result.pending) note(entry, 'Asked the owner to remove this score.');
+        else drop(id);
+      }
+      selected = [];
+      bulkReason = '';
+      bulk = null;
+    } catch (e) {
+      problem = say(e);
+    } finally {
+      busy = null;
+    }
   }
 
   async function approve(r: TagRequest) {
@@ -393,25 +464,71 @@
             <input class="find" type="search" placeholder="Find a score" aria-label="Find a score" bind:value={find} />
             <select bind:value={sort} aria-label="Sort by">
               <option value="changed">Recently changed</option>
-              <option value="title">Title, A to Z</option>
+              <option value="title">Title</option>
               <option value="added">Recently added</option>
+            </select>
+            <select bind:value={direction} aria-label="Sort direction">
+              <option value="desc">Descending</option>
+              <option value="asc">Ascending</option>
             </select>
           </div>
           {#if tags.length}
-            <div class="chips" role="group" aria-label="Show only scores tagged">
+            <div class="tag-filters" role="group" aria-label="Filter by tags">
               {#each tags as [t, n] (t)}
-                <button class={['chip', { on: only === t }]} aria-pressed={only === t} onclick={() => (only = only === t ? null : t)}
+                <button class={['chip', 'tag-filter', { on: only.includes(t) }]} aria-pressed={only.includes(t)}
+                  onclick={() => (only = only.includes(t) ? only.filter((x) => x !== t) : [...only, t])}
                   >{t} <span>{n}</span></button
                 >
               {/each}
+              {#if only.length}<button class="clear-tags" onclick={() => (only = [])}>Clear filters</button>{/if}
             </div>
           {/if}
+        {/if}
+        {#if shown.length}
+          <div class="selection-bar">
+            <label class="select-all">
+              <input type="checkbox" checked={selected.length === shown.length && shown.length > 0} onchange={selectShown} />
+              Select all visible
+            </label>
+            {#if selected.length}<span>{selected.length} selected</span>{/if}
+            {#if selected.length}
+              <button class="btn ghost" onclick={() => (bulk = 'tags')}>Add tag to selected</button>
+              <button class="btn ghost" onclick={() => (bulk = 'remove')}>Remove selected</button>
+              <button class="clear-tags" onclick={() => (selected = [])}>Clear selection</button>
+            {/if}
+          </div>
+        {/if}
+        {#if bulk === 'tags'}
+          <form class="bulk-form" onsubmit={bulkAddTag}>
+            <strong>Add a tag to {selected.length} scores</strong>
+            <div class="tag-input-row">
+              <input placeholder="Choose or type a tag" aria-label="Tag to add to selected scores" maxlength="40" bind:value={bulkTag} required />
+              <button class="btn primary" disabled={busy !== null}>Add tag</button>
+              <button type="button" class="btn ghost" onclick={() => (bulk = null)}>Cancel</button>
+            </div>
+            {#if tags.length}
+              <div class="tag-suggestions" aria-label="Existing tags">
+                {#each bulkTagSuggestions as [tag, count] (tag)}
+                  <button type="button" onclick={() => (bulkTag = tag)}>{tag} <small>{count}</small></button>
+                {/each}
+              </div>
+            {/if}
+          </form>
+        {:else if bulk === 'remove'}
+          <form class="bulk-form" onsubmit={bulkRemove}>
+            <strong>Remove {selected.length} selected scores</strong>
+            {#if !owner}<input placeholder="Why should these scores go?" aria-label="Reason for removing selected scores" maxlength="300" bind:value={bulkReason} required />{/if}
+            <div class="row-buttons">
+              <button class="btn primary" disabled={busy !== null}>Remove selected</button>
+              <button type="button" class="btn ghost" onclick={() => (bulk = null)}>Cancel</button>
+            </div>
+          </form>
         {/if}
         {#if problem}<p class="error" role="alert">{problem}</p>{/if}
         {#if !entries.length}
           <p class="quiet">Nothing here yet. Every score read on this page is kept here, to open again later.</p>
         {:else if !shown.length}
-          <p class="quiet">No score here matches{find.trim() ? ` “${find.trim()}”` : ''}{only ? ` with the tag “${only}”` : ''}.</p>
+          <p class="quiet">No score here matches{find.trim() ? ` “${find.trim()}”` : ''}{only.length ? ` with the tags “${only.join('”, “')}”` : ''}.</p>
         {:else}
           <ul class="shelf">
             {#each shown as entry (entry.id)}
@@ -445,10 +562,17 @@
                       {#if !draft.length}<small class="quiet">No tags.</small>{/if}
                     </div>
                     <div class="pair">
-                      <input list="library-tags" placeholder="Add a tag" aria-label="Add a tag" maxlength="40" bind:value={newTag}
+                      <input placeholder="Choose or type a tag" aria-label="Add a tag" maxlength="40" bind:value={newTag}
                         onkeydown={(e) => e.key === 'Enter' && newTag.trim() && addToDraft(e)} />
                       <button type="button" class="btn ghost" onclick={() => addToDraft()}>Add</button>
                     </div>
+                    {#if tags.length}
+                      <div class="tag-suggestions" aria-label="Existing tags">
+                        {#each tagSuggestions as [tag, count] (tag)}
+                          <button type="button" onclick={() => chooseTag(tag)}>{tag} <small>{count}</small></button>
+                        {/each}
+                      </div>
+                    {/if}
                     <div class="row-buttons">
                       <button class="btn primary" disabled={busy !== null}>{doing(entry, 'tags') ? 'Saving…' : 'Save tags'}</button>
                       <button type="button" class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
@@ -462,10 +586,17 @@
                       {#if !entry.tags.length}<small class="quiet">No tags yet.</small>{/if}
                     </div>
                     <form class="pair" onsubmit={(e) => addTag(e, entry)}>
-                      <input list="library-tags" placeholder="Add a tag, such as Hadestown or SATB" aria-label="Add a tag" maxlength="40"
+                      <input placeholder="Choose or type a tag" aria-label="Add a tag" maxlength="40"
                         bind:value={newTag} required />
                       <button class="btn primary" disabled={busy !== null}>{doing(entry, 'tags') ? 'Adding…' : 'Add'}</button>
                     </form>
+                    {#if tags.length}
+                      <div class="tag-suggestions" aria-label="Existing tags">
+                        {#each tagSuggestions as [tag, count] (tag)}
+                          <button type="button" onclick={() => chooseTag(tag)}>{tag} <small>{count}</small></button>
+                        {/each}
+                      </div>
+                    {/if}
                     {#if entry.tags.length}
                       <form class="removal" onsubmit={(e) => askRemoval(e, entry)}>
                         <p class="quiet">A tag that doesn't fit? Ask the owner to remove it, and say why.</p>
@@ -483,6 +614,9 @@
                     </div>
                   </div>
                 {:else}
+                  <label class="select-entry">
+                    <input type="checkbox" checked={selected.includes(entry.id)} onchange={() => toggleSelected(entry.id)} aria-label="Select {entry.title}" />
+                  </label>
                   <span class="score-thumb" aria-hidden="true"><i></i><i></i><i></i></span>
                   <button class="open" onclick={() => open(entry)} disabled={busy !== null}>
                     <span class="entry-heading">
@@ -498,16 +632,18 @@
                     </span>
                     {#if asked[entry.id]}<small class="asked">{asked[entry.id]}</small>{/if}
                   </button>
-                  <div class="tools">
-                    <button class="btn ghost" onclick={() => edit(entry, 'tags')} disabled={busy !== null}>Add tags</button>
-                    <button class="btn ghost" onclick={() => edit(entry, 'rename')} disabled={busy !== null}>Rename</button>
-                    <button class="btn ghost" onclick={() => remove(entry)} disabled={busy !== null}>Remove</button>
-                  </div>
+                  <details class="entry-menu">
+                    <summary aria-label="Actions for {entry.title}">⋮</summary>
+                    <div class="menu-items">
+                      <button onclick={() => edit(entry, 'tags')} disabled={busy !== null}>Add tags</button>
+                      <button onclick={() => edit(entry, 'rename')} disabled={busy !== null}>Rename</button>
+                      <button onclick={() => remove(entry)} disabled={busy !== null}>Remove</button>
+                    </div>
+                  </details>
                 {/if}
               </li>
             {/each}
           </ul>
-          <datalist id="library-tags">{#each tags as [t] (t)}<option value={t}></option>{/each}</datalist>
         {/if}
         <p class="quiet">
           Opening a score makes its practice tracks afresh.
@@ -561,7 +697,7 @@
   }
   .controls {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 8px;
   }
   input,
@@ -581,6 +717,55 @@
     flex-wrap: wrap;
     gap: 6px;
   }
+  .tag-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    margin-top: 10px;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-in, 10px);
+    background: var(--field, var(--surface-2));
+  }
+  .selection-bar,
+  .bulk-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-in, 10px);
+    background: var(--field, var(--surface-2));
+  }
+  .selection-bar { color: var(--muted); font-size: 13px; }
+  .selection-bar > .btn:first-of-type { margin-left: auto; }
+  .select-all,
+  .select-entry { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+  .select-entry { justify-self: center; }
+  .select-all input,
+  .select-entry input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  .bulk-form { display: grid; align-items: stretch; }
+  .bulk-form strong { color: var(--text); }
+  .tag-input-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+  .tag-suggestions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 5px 0 0;
+  }
+  .tag-suggestions button {
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    padding: 4px 9px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12px;
+  }
+  .tag-suggestions button:hover { border-color: var(--accent); color: var(--accent); }
+  .tag-suggestions small { color: var(--muted); }
   .chip {
     display: inline-flex;
     align-items: center;
@@ -600,6 +785,27 @@
   .chip.on {
     border-color: var(--accent);
     box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .tag-filter {
+    border-color: transparent;
+    background: var(--surface);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 10%, transparent);
+  }
+  .tag-filter:hover,
+  .tag-filter.on { border-color: var(--accent); }
+  .tag-filter.on {
+    background: var(--accent);
+    color: var(--accent-ink, #fff);
+    box-shadow: 0 3px 8px color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+  .tag-filter.on span { color: inherit; opacity: .75; }
+  .clear-tags {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .chip.small {
     padding: 1px 8px;
@@ -658,7 +864,7 @@
   }
   .shelf li {
     display: grid;
-    grid-template-columns: 58px minmax(0, 1fr) auto;
+    grid-template-columns: 30px 58px minmax(0, 1fr) auto;
     gap: 10px;
     align-items: center;
     padding: 10px 12px;
@@ -715,6 +921,46 @@
     text-align: left;
     cursor: pointer;
   }
+  .entry-menu { position: relative; justify-self: end; }
+  .entry-menu summary {
+    display: grid;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: 50%;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 20px;
+    line-height: 1;
+    list-style: none;
+  }
+  .entry-menu summary::-webkit-details-marker { display: none; }
+  .entry-menu[open] summary,
+  .entry-menu summary:hover { border-color: var(--line); background: var(--surface); color: var(--text); }
+  .menu-items {
+    position: absolute;
+    z-index: 2;
+    top: calc(100% + 4px);
+    right: 0;
+    display: grid;
+    min-width: 130px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-in, 8px);
+    background: var(--surface);
+    box-shadow: 0 12px 28px color-mix(in srgb, var(--text) 18%, transparent);
+  }
+  .menu-items button {
+    padding: 8px 10px;
+    border: 0;
+    border-radius: var(--radius-in, 5px);
+    background: none;
+    color: var(--text);
+    text-align: left;
+    white-space: nowrap;
+  }
+  .menu-items button:hover { background: var(--field, var(--surface-2)); color: var(--accent); }
   .entry-heading {
     display: flex;
     flex-wrap: wrap;
@@ -759,14 +1005,19 @@
     gap: 6px;
   }
   @media (max-width: 600px) {
+    .controls { grid-template-columns: 1fr 1fr; }
+    .controls .find { grid-column: 1 / -1; }
     .requests li,
     .removal-row {
       grid-template-columns: 1fr;
     }
-    .shelf li { grid-template-columns: 58px minmax(0, 1fr); }
-    .shelf li .score-thumb { grid-column: 1; grid-row: 1; }
-    .shelf li .open { grid-column: 2; grid-row: 1; }
-    .shelf li .tools { grid-column: 2; }
+    .shelf li { grid-template-columns: 30px 58px minmax(0, 1fr); }
+    .shelf li .select-entry { grid-column: 1; grid-row: 1; }
+    .shelf li .score-thumb { grid-column: 2; grid-row: 1; }
+    .shelf li .open { grid-column: 3; grid-row: 1; }
+    .shelf li .entry-menu { grid-column: 3; grid-row: 2; justify-self: end; }
+    .tag-input-row { grid-template-columns: 1fr auto; }
+    .tag-input-row .btn:last-child { grid-column: 2; }
     .tools {
       flex-wrap: wrap;
     }
