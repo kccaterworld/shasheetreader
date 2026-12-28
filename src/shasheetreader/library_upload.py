@@ -527,9 +527,11 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --title is for one file only.", file=sys.stderr)
         return 2
 
-    from dotenv import load_dotenv  # the repository's .env, found from here up
+    from dotenv import find_dotenv, load_dotenv
 
-    load_dotenv()
+    # The .env above the folder it's run in, then the repository's: the first one found wins.
+    load_dotenv(find_dotenv(usecwd=True))
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
     env = {k: os.environ.get(k, "").strip() for k in (
         "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "LIBRARY_ADMIN_CODE", "LIBRARY_CODE",
         "OMR_TIMEOUT_SECONDS", "OMR_SECONDS_PER_PAGE")}  # fmt: skip
