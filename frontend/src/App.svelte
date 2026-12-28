@@ -158,10 +158,10 @@
         <button id="tab-library" class={activeTab === 'library' ? 'active' : ''} role="tab" aria-selected={activeTab === 'library'}
           tabindex={activeTab === 'library' ? 0 : -1} onclick={() => selectTab('library')}>Library</button>
       </div>
-      <span class={['server-status', reach]} aria-live="polite">
-        Offline
-      </span>
-      <ThemePicker />
+      <div class="topbar-right">
+        <span class={['server-status', reach]} aria-live="polite">Offline</span>
+        <ThemePicker />
+      </div>
     </header>
     <div class="stage-wrap"><Offline retry={find} /></div>
     {@render credits()}
@@ -170,10 +170,12 @@
   <div class="page">
     <header class="topbar">
       <Brand />
-      <span class={['server-status', reach]} aria-live="polite">
-        {reach === 'online' ? `Online · ${server ?? 'server'}` : 'Offline'}
-      </span>
-      <ThemePicker />
+      <div class="topbar-right">
+        <span class={['server-status', reach]} aria-live="polite">
+          {reach === 'online' ? `Online · ${server ?? 'server'}` : 'Offline'}
+        </span>
+        <ThemePicker />
+      </div>
     </header>
     <div class="stage-wrap">
       <div class="loading"><span class="bar indeterminate" style="width:200px"><i></i></span>Opening the shared score…</div>
@@ -193,10 +195,12 @@
         <button id="tab-library" class={activeTab === 'library' ? 'active' : ''} role="tab" aria-selected={activeTab === 'library'}
           tabindex={activeTab === 'library' ? 0 : -1} onclick={() => selectTab('library')}>Library</button>
       </div>
-      <span class={['server-status', reach]} aria-live="polite">
-        {reach === 'online' ? `Online · ${server ?? 'server'}` : 'Offline'}
-      </span>
-      <ThemePicker />
+      <div class="topbar-right">
+        <span class={['server-status', reach]} aria-live="polite">
+          {reach === 'online' ? `Online · ${server ?? 'server'}` : 'Offline'}
+        </span>
+        <ThemePicker />
+      </div>
     </header>
     <div class="stage-wrap">
       <div class="stack">

@@ -154,7 +154,7 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .page { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
 .page .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; }
 .server-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.page .topbar > .server-status { margin-left: auto; }
+.topbar-right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 .server-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .server-status.online { color: var(--text); }
 .server-status.online::before { background: #35b779; }
