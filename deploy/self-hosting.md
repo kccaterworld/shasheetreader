@@ -323,8 +323,8 @@ Supabase dashboard:
    code, anyone who finds the page can open the library's scores, add to it, and send changes
    for you to accept.
 5. Add the secret `LIBRARY_ADMIN_CODE`, a code only you know. Signed in with it, you change
-   scores and remove tags straight away, and accept or reject what others send; everyone else's
-   corrections, renames and removals wait for you, and they can only add tags. Make it long:
+   scores and tags straight away, and accept or reject what others send; everyone else's
+   corrections, renames, removals and tag changes wait for you. Make it long:
    anyone can try codes.
 6. Optional: to hear of new scores and of what waits for you, the function uses the secrets
    already set for `send-report`. With `DISCORD_WEBHOOK_URL`, it pings Discord for each new
@@ -364,14 +364,12 @@ How the library behaves:
   undo.
 - **Without the code,** a visitor sees the box asking for it, and scores they read aren't kept.
 - **Tags** sort the library: the page shows each tag once, with a count, and picking one shows
-  only its scores. As on AO3, anyone adds tags, under **Tags** on each score, straight away and
-  without a ping, up to 20 a score.
-- **Removing a tag** is the owner's alone. Anyone else asks for it under **Tags**, picking the
-  tag and saying why; the reason is required. The request waits at the top of the library, seen
-  only by the owner, who removes the tag or keeps it, and pings Discord if that's set up. A
-  failed ping doesn't lose the request. Limits: 30 requests an hour in all (the secret
-  `LIBRARY_REQUESTS_PER_HOUR` changes it), and 5 from each visitor. Removing a score removes its
-  requests.
+  only its scores. Visitors can request an existing or new tag under **Add tags**, saying why;
+  the reason is required. The request waits at the top of the library, seen only by the owner,
+  who adds or keeps the tag. Tag removal works the same way. Both requests ping Discord if it is
+  set up, and a failed ping does not lose the request. Limits: 30 requests an hour in all (the
+  secret `LIBRARY_REQUESTS_PER_HOUR` changes it), and 5 from each visitor. Removing a score removes
+  its requests.
 - **Signing in as the owner:** choose **Owner sign-in** under the library and type
   `LIBRARY_ADMIN_CODE`; the device remembers it until you sign out. The owner edits a score's
   tags freely, and the owner's code also opens the library without the chorus code.
