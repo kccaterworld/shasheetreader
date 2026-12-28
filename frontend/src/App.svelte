@@ -148,7 +148,16 @@
   </div>
 {:else if link && !jobId && reach === 'offline' && (!library.available || here === 'failed')}
   <div class="page">
-    <header class="topbar"><Brand /><ThemePicker /></header>
+    <header class="topbar">
+      <Brand />
+      <div class="tabs" role="tablist" aria-label="Home">
+        <button id="tab-upload" class={activeTab === 'upload' ? 'active' : ''} role="tab" aria-selected={activeTab === 'upload'}
+          tabindex={activeTab === 'upload' ? 0 : -1} onclick={() => selectTab('upload')}>New score</button>
+        <button id="tab-library" class={activeTab === 'library' ? 'active' : ''} role="tab" aria-selected={activeTab === 'library'}
+          tabindex={activeTab === 'library' ? 0 : -1} onclick={() => selectTab('library')}>Library</button>
+      </div>
+      <ThemePicker />
+    </header>
     <div class="stage-wrap"><Offline retry={find} /></div>
     {@render credits()}
   </div>
@@ -165,14 +174,17 @@
   {/key}
 {:else}
   <div class="page">
-    <header class="topbar"><Brand /><ThemePicker /></header>
-    <div class="stage-wrap">
+    <header class="topbar">
+      <Brand />
       <div class="tabs" role="tablist" aria-label="Home">
         <button id="tab-upload" class={activeTab === 'upload' ? 'active' : ''} role="tab" aria-selected={activeTab === 'upload'}
           tabindex={activeTab === 'upload' ? 0 : -1} onclick={() => selectTab('upload')}>New score</button>
         <button id="tab-library" class={activeTab === 'library' ? 'active' : ''} role="tab" aria-selected={activeTab === 'library'}
           tabindex={activeTab === 'library' ? 0 : -1} onclick={() => selectTab('library')}>Library</button>
       </div>
+      <ThemePicker />
+    </header>
+    <div class="stage-wrap">
       <div class="stack">
         <div class="tab-panel" role="tabpanel" aria-labelledby="tab-upload" hidden={activeTab !== 'upload'}>
           <Upload onstarted={started} {message} offline={reach === 'offline'} onretry={find} {kept} />
