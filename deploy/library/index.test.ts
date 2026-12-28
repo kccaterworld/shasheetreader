@@ -347,8 +347,11 @@ Deno.test('the page may call it from another site', async () => {
 
 const OWNER = { LIBRARY_ADMIN_CODE: 'Treble Clef Owner', DISCORD_WEBHOOK_URL: 'https://discord.example/hook', DISCORD_USER_ID: '123456789012345678' };
 const asOwner = { 'x-library-admin': encodeURIComponent('treble  clef owner') };
+// Only the owner adds tags directly: this adds them as the owner.
 const addTag = (db: ReturnType<typeof supabase>, id: string, t: unknown, headers: Record<string, string> = {}, changes: Record<string, string> = OWNER) =>
-  call(db, request('POST', `?tag=${id}`, { tag: t }, headers), changes);
+  call(db, request('POST', `?tag=${id}`, { tag: t }, { ...asOwner, ...headers }), changes);
+const askAddition = (db: ReturnType<typeof supabase>, id: string, body: unknown, headers: Record<string, string> = {}, changes: Record<string, string> = OWNER) =>
+  call(db, request('POST', `?request=${id}`, body, { 'cf-connecting-ip': '203.0.113.7', ...headers }), changes);
 const askRemoval = (db: ReturnType<typeof supabase>, id: string, body: unknown, headers: Record<string, string> = {}, changes: Record<string, string> = OWNER) =>
   call(db, request('POST', `?removal=${id}`, body, { 'cf-connecting-ip': '203.0.113.7', ...headers }), changes);
 async function tagged(db: ReturnType<typeof supabase>, tags: string[]) {
@@ -357,9 +360,11 @@ async function tagged(db: ReturnType<typeof supabase>, tags: string[]) {
   return entry.id as string;
 }
 
-Deno.test('anyone may add a tag, once, and no one is pinged for it', async () => {
+Deno.test('the owner adds a tag, once, and no one is pinged for it; nobody else adds one', async () => {
   const db = supabase();
   const { entry } = (await added(db)).body;
+  const visitor = await call(db, request('POST', `?tag=${entry.id}`, { tag: 'Pop' }), OWNER);
+  assertEquals([visitor.status, await visitor.json()], [403, { error: 'Only the owner adds tags directly. Ask for the tag instead, saying why.', need: 'owner' }]);
   const first = await addTag(db, entry.id, '  Hadestown ');
   assertEquals([first.status, (await first.json()).added], [200, true]);
   const again = await addTag(db, entry.id, 'hadestown');
@@ -375,16 +380,33 @@ Deno.test('anyone may add a tag, once, and no one is pinged for it', async () =>
   for (let i = 0; i < 18; i++) await addTag(db, entry.id, `t${i}`);
   const full = await addTag(db, entry.id, 'one more');
   assertEquals([full.status, (await full.json()).error], [409, 'This score has 20 tags already, the most it can have.']);
-  // With a chorus code, adding a tag needs it like everything else.
-  assertEquals((await addTag(db, entry.id, 'x', {}, { ...OWNER, LIBRARY_CODE: 'chorus' })).status, 403);
+  // The owner's code stands for the chorus code too.
+  assertEquals((await addTag(db, entry.id, 'x', {}, { ...OWNER, LIBRARY_CODE: 'chorus' })).status, 409);
 });
 
-Deno.test('a page from before adds the tag it asks for', async () => {
+Deno.test('adding a tag is asked for, with a reason, and pings the owner once', async () => {
   const db = supabase();
-  const { entry } = (await added(db)).body;
-  const asked = await call(db, request('POST', `?request=${entry.id}`, { tag: 'SATB', note: 'please' }), OWNER);
-  assertEquals([asked.status, await asked.json()], [200, { requested: true, already: false }]);
-  assertEquals([db.library()[0].tags, db.requests().length, db.pings.length], [['SATB'], 0, 0]);
+  const id = await tagged(db, ['Hadestown']);
+  const noReason = await askAddition(db, id, { tag: 'SATB', note: 'please' }); // as a page from before asked
+  assertEquals([noReason.status, (await noReason.json()).error], [400, 'Say why the tag should be added.']);
+  assertEquals((await askAddition(db, id, { tag: 'SATB', reason: '  ' })).status, 400);
+  assertEquals((await askAddition(db, id, { tag: '', reason: 'x' })).status, 400);
+  const has = await askAddition(db, id, { tag: 'hadestown', reason: 'it is' });
+  assertEquals([has.status, await has.json()], [200, { requested: true, already: true }]);
+
+  const asked = await askAddition(db, id, { tag: ' Brand  new ', reason: 'four parts' });
+  assertEquals([asked.status, await asked.json()], [201, { requested: true, already: false }]);
+  const [kept] = db.requests();
+  assertEquals([kept.kind, kept.score_id, kept.tag, kept.note], ['add', id, 'Brand new', 'four parts']);
+  assertEquals(db.library()[0].tags, ['Hadestown']); // not until the owner says
+  assertEquals(db.pings.length, 1);
+  assertEquals(
+    db.pings[0].body.content,
+    '<@123456789012345678> **Tag addition asked for** in the chorus library: `Brand new` on “My Way”\n> Why: four parts\nAdd it or decline it in the library, signed in as the owner.',
+  );
+  const again = await askAddition(db, id, { tag: 'brand new', reason: 'still' });
+  assertEquals([again.status, await again.json()], [200, { requested: true, already: true }]);
+  assertEquals([db.requests().length, db.pings.length], [1, 1]);
 });
 
 Deno.test('removing a tag is asked for, with a reason, and pings the owner once', async () => {
@@ -399,7 +421,7 @@ Deno.test('removing a tag is asked for, with a reason, and pings the owner once'
   const asked = await askRemoval(db, id, { tag: 'pop', reason: 'It is a\n musical, `not` pop' });
   assertEquals([asked.status, await asked.json()], [201, { requested: true, already: false }]);
   const [kept] = db.requests();
-  assertEquals([kept.score_id, kept.tag, kept.note], [id, 'Pop', 'It is a musical, `not` pop']);
+  assertEquals([kept.kind, kept.score_id, kept.tag, kept.note], ['remove', id, 'Pop', 'It is a musical, `not` pop']);
   assertMatch(String(kept.visitor), /^[0-9a-f]{16}$/);
   assertEquals(db.library()[0].tags, ['Hadestown', 'Pop']); // still there until the owner says
 
@@ -432,7 +454,7 @@ Deno.test('a removal request is kept when Discord is down or not set up, and ask
   assertEquals((await ask('g', '198.51.100.2', { ...OWNER, LIBRARY_REQUESTS_PER_HOUR: '6' })).status, 429);
 });
 
-Deno.test('only the owner removes tags, or sets them all', async () => {
+Deno.test('only the owner sets the tags, which answer the requests they settle', async () => {
   const db = supabase();
   const id = await tagged(db, ['Hadestown', 'Christmas']);
   const set = (headers: Record<string, string>, changes: Record<string, string> = OWNER, tags: unknown = ['SATB', 'hadestown', 'Hadestown', ' Act  1 ']) =>
@@ -443,15 +465,18 @@ Deno.test('only the owner removes tags, or sets them all', async () => {
     assertEquals([refused.status, (await refused.json()).need], [403, 'owner']);
   }
   const refused = await set({});
-  assertEquals((await refused.json()).error, 'Only the owner can remove tags. Ask for one to be removed instead.');
+  assertEquals((await refused.json()).error, 'Only the owner can change tags directly. Ask for a tag to be added or removed instead.');
   assertEquals(db.library()[0].tags, ['Christmas', 'Hadestown']);
 
   await askRemoval(db, id, { tag: 'Christmas', reason: 'it is not' });
   await askRemoval(db, id, { tag: 'Hadestown', reason: 'hmm' });
+  await askAddition(db, id, { tag: 'satb', reason: 'four parts' });
+  await askAddition(db, id, { tag: 'Pop', reason: 'it is' }, { 'cf-connecting-ip': '198.51.100.9' });
   const done = await set(asOwner);
   assertEquals(done.status, 200);
   assertEquals((await done.json()).entry.tags, ['Act 1', 'hadestown', 'SATB']);
-  assertEquals(db.requests().map((r) => r.tag), ['Hadestown']); // Christmas is gone: done with
+  // Christmas is gone and SATB is there: those are done with. The others still wait.
+  assertEquals(db.requests().map((r) => [r.kind, r.tag]), [['remove', 'Hadestown'], ['add', 'Pop']]);
 
   assertEquals((await set(asOwner, OWNER, Array.from({ length: 21 }, (_, i) => `t${i}`))).status, 400);
   assertEquals((await set(asOwner, OWNER, 'SATB')).status, 400);
@@ -459,7 +484,7 @@ Deno.test('only the owner removes tags, or sets them all', async () => {
   assertEquals((await set(asOwner, { ...OWNER, LIBRARY_CODE: 'chorus' }, ['SSA'])).status, 200);
 });
 
-Deno.test('only the owner sees removal requests, and removes the tag or keeps it', async () => {
+Deno.test('only the owner sees tag requests, and does as they ask or declines', async () => {
   const db = supabase();
   const id = await tagged(db, ['Hadestown', 'SATB']);
   await askRemoval(db, id, { tag: 'Hadestown', reason: 'not the show' });
@@ -484,6 +509,16 @@ Deno.test('only the owner sees removal requests, and removes the tag or keeps it
   assertEquals((await call(db, request('POST', '?approve=1;drop', undefined, asOwner), OWNER)).status, 404);
   assertEquals(db.requests().length, 0);
   assertEquals(db.library()[0].tags, ['SATB']); // kept
+
+  await askAddition(db, id, { tag: 'Christmas', reason: 'it is' });
+  await askAddition(db, id, { tag: 'Pop', reason: 'no' });
+  const [christmas, pop] = db.requests().map((r) => r.id);
+  const listed = await (await call(db, request('GET', '', undefined, asOwner), OWNER)).json();
+  assertEquals(listed.requests.map((r: Record<string, unknown>) => [r.kind, r.tag]), [['add', 'Christmas'], ['add', 'Pop']]);
+  const addedTag = await (await call(db, request('POST', `?approve=${christmas}`, undefined, asOwner), OWNER)).json();
+  assertEquals([addedTag.kind, addedTag.entry.tags], ['add', ['Christmas', 'SATB']]);
+  assertEquals((await call(db, request('DELETE', `?request=${pop}`, undefined, asOwner), OWNER)).status, 204);
+  assertEquals([db.requests().length, db.library()[0].tags], [0, ['Christmas', 'SATB']]); // done with, both
 });
 
 // --- Telling the owner of new scores ------------------------------------------------------------
@@ -701,18 +736,20 @@ Deno.test('Discord: with the bot set up, pings come from it, with buttons', asyn
   await askRemoval(db, entry.id, { tag: 'x', reason: 'r' }, {}, BOT).catch(() => {});
   await addTag(db, entry.id, 'Pop', {}, BOT);
   await askRemoval(db, entry.id, { tag: 'Pop', reason: 'not pop' }, {}, BOT);
-  const [change, request] = [db.changes()[0], db.requests()[0]];
+  await askAddition(db, entry.id, { tag: 'Hymn', reason: 'a hymn' }, {}, BOT);
+  const [change, request, addition] = [db.changes()[0], db.requests()[0], db.requests()[1]];
   const sent = db.discord.filter((d) => d.method === 'POST');
-  assertEquals(sent.map((d) => d.path), ['/api/v10/channels/555555555555/messages', '/api/v10/channels/555555555555/messages']);
+  assertEquals(sent.map((d) => d.path), Array(3).fill('/api/v10/channels/555555555555/messages'));
   assertEquals(sent[0].headers.Authorization, 'Bot bot-token');
   const ids = (d: (typeof sent)[0]) => ((d.body as { components: { components: { custom_id: string }[] }[] }).components[0].components.map((c) => c.custom_id));
   assertEquals(ids(sent[0]), [`change:accept:${change.id}`, `change:reject:${change.id}`]);
   assertEquals(ids(sent[1]), [`tag:remove:${request.id}`, `tag:keep:${request.id}`]);
+  assertEquals(ids(sent[2]), [`tag:add:${addition.id}`, `tag:decline:${addition.id}`]);
   assertEquals((sent[0].body as Record<string, unknown>).allowed_mentions, { parse: [], users: [ME] });
   assertEquals(db.pings.length, 0); // not the webhook as well
 });
 
-Deno.test('Discord: the buttons on a ping accept, reject, remove the tag or keep it', async () => {
+Deno.test('Discord: the buttons on a ping accept, reject, add or remove the tag, or leave it', async () => {
   const db = supabase();
   const { entry } = (await added(db)).body;
   const rename = (await (await edit(db, entry.id, { title: 'Renamed' }, undefined, BOT)).json()).change;
@@ -737,6 +774,12 @@ Deno.test('Discord: the buttons on a ping accept, reject, remove the tag or keep
   assertEquals((await fromDiscord(db, press(`tag:remove:${pop.id}`))).answered!.content, 'the ping\n\n✅ The tag is removed.');
   assertEquals((await fromDiscord(db, press(`tag:keep:${hymn.id}`))).answered!.content, 'the ping\n\n❌ The tag is kept.');
   assertEquals([db.library()[0].tags, db.requests().length], [['Hymn'], 0]);
+  await askAddition(db, entry.id, { tag: 'Psalm', reason: 'it is one' }, {}, BOT);
+  await askAddition(db, entry.id, { tag: 'Pop', reason: 'yes' }, {}, BOT);
+  const [psalm, popAgain] = db.requests();
+  assertEquals((await fromDiscord(db, press(`tag:add:${psalm.id}`))).answered!.content, 'the ping\n\n✅ The tag is added.');
+  assertEquals((await fromDiscord(db, press(`tag:decline:${popAgain.id}`))).answered!.content, 'the ping\n\n❌ The tag is not added.');
+  assertEquals([db.library()[0].tags, db.requests().length], [['Hymn', 'Psalm'], 0]);
   assertMatch(String((await fromDiscord(db, press('drop:table:x'))).answered!.content), /isn't one the library knows/);
 });
 
@@ -749,14 +792,16 @@ Deno.test('Discord: /library pending, accept and reject', async () => {
   const change = (await (await edit(db, entry.id, { title: 'Ave Maria' }, undefined, BOT)).json()).change;
   await addTag(db, entry.id, 'Pop', {}, BOT);
   await askRemoval(db, entry.id, { tag: 'Pop', reason: 'a hymn' }, {}, BOT);
-  const request = db.requests()[0];
+  await askAddition(db, entry.id, { tag: 'Hymn', reason: 'it is one' }, {}, BOT);
+  const [request, addition] = db.requests();
   const listed = String((await fromDiscord(db, slash('pending'))).answered!.content);
-  assertMatch(listed, new RegExp(`^\\*\\*2 waiting\\*\\*.*\\n\\*\\*c${change.id}\\*\\* Rename “Ave” to “Ave Maria” · 0 min ago\\n\\*\\*t${request.id}\\*\\* Remove the tag “Pop” from “Ave” — a hymn`));
+  assertMatch(listed, new RegExp(`^\\*\\*3 waiting\\*\\*.*\\n\\*\\*c${change.id}\\*\\* Rename “Ave” to “Ave Maria” · 0 min ago\\n\\*\\*t${request.id}\\*\\* Remove the tag “Pop” from “Ave” — a hymn.*\\n\\*\\*t${addition.id}\\*\\* Add the tag “Hymn” to “Ave” — it is one`));
 
   const choices = (await fromDiscord(db, slash('accept', { item: 'ren' }, 'item'))).body;
   assertEquals(choices, { type: 8, data: { choices: [{ name: `c${change.id}: Rename “Ave” to “Ave Maria”`, value: `c${change.id}` }] } });
   assertEquals((await fromDiscord(db, slash('accept', { item: `c${change.id}` }))).answered!.content, `✅ Change ${change.id} is accepted: “Ave Maria” is changed.`);
   assertEquals((await fromDiscord(db, slash('reject', { item: `t${request.id}` }))).answered!.content, '❌ The tag is kept.');
+  assertEquals((await fromDiscord(db, slash('accept', { item: `t${addition.id}` }))).answered!.content, '✅ The tag is added to “Ave Maria”.');
   assertEquals((await fromDiscord(db, slash('accept', { item: `c${change.id}` }))).answered!.content, 'That change has been dealt with already.');
   assertMatch(String((await fromDiscord(db, slash('accept', { item: 'nonsense' }))).answered!.content), /isn't waiting/);
 });
@@ -780,7 +825,7 @@ Deno.test('Discord: /library find, list, recent, tags and stats', async () => {
   assertMatch(stats, /Scores: 2 of 2000, 0 corrected · 1 PDF, 1 MusicXML/);
   assertMatch(stats, /Added: 2 today, 2 this week, 2 this month/);
   assertMatch(stats, /Tags: 3 in use, 0 scores without one · most used: /);
-  assertMatch(stats, /Waiting for you: 0 changes \(0 corrections, 0 renames, 0 removals\), 0 tags asked to be removed/);
+  assertMatch(stats, /Waiting for you: 0 changes \(0 corrections, 0 renames, 0 removals\), 0 tag requests \(0 to add, 0 to remove\)/);
   assertMatch(stats, /Shared links kept: 0/);
 
   // A long list fits in one message, saying how many more there were.

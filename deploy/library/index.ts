@@ -65,7 +65,7 @@ export interface Entry {
   updated_at: string;
 }
 
-/** A tag someone asked to have removed, and why, waiting for the owner. */
+/** A tag someone asked to have added or removed, and why, waiting for the owner. */
 export interface TagRequest {
   id: number;
   score_id: string;
@@ -433,14 +433,14 @@ async function post(name: string, send: typeof fetch, url: string, headers: Reco
   }
 }
 
-/** A removal asked for: Discord only, since the owner deals with it in the library. */
+/** A tag addition or removal asked for: Discord only, since the owner deals with it in the library. */
 function ping(env: Env, entry: Entry, kind: TagRequest['kind'], named: string, reason: string, request: number, send: typeof fetch) {
   const content = [
     `**Tag ${kind === 'add' ? 'addition' : 'removal'} asked for** in the chorus library: \`${plain(named)}\` on “${plain(entry.title)}”`,
     `> Why: ${plain(reason)}`,
     `${kind === 'add' ? 'Add it or decline it' : 'Remove it or keep it'} in the library, signed in as the owner.`,
   ].join('\n');
-  return tell(env, send, content, undefined, tagButtons(request));
+  return tell(env, send, content, undefined, tagButtons(request, kind));
 }
 
 const KINDS: Record<Entry['source'], string> = { pdf: 'a PDF', video: 'a score video', musicxml: 'a MusicXML file', midi: 'a MIDI file' };
@@ -470,24 +470,26 @@ async function approve(project: Project, requestId: string | null, now: Date) {
   if (!request) throw new Refused(404, 'That request has been dealt with already.');
   const entry = await find(project, request.score_id);
   const tags = request.kind === 'add' ? [...entry.tags, request.tag] : entry.tags.filter((t) => !same(t, request.tag));
-  return setTags(project, entry.id, tags, now);
+  return { ...(await setTags(project, entry.id, tags, now)), kind: request.kind };
 }
 
-/** Keep the tag a removal request was about. */
-async function dismiss(project: Project, requestId: string | null) {
-  const gone = /^\d{1,18}$/.test(requestId ?? '')
-    ? await project.rows('DELETE', `/rest/v1/${REQUESTS}?id=eq.${requestId}&select=id`)
+/** Leave the score's tags as they are: the request is declined. */
+async function dismiss(project: Project, requestId: string | null): Promise<TagRequest['kind']> {
+  const [gone] = /^\d{1,18}$/.test(requestId ?? '')
+    ? await project.rows<{ kind: TagRequest['kind'] }>('DELETE', `/rest/v1/${REQUESTS}?id=eq.${requestId}&select=kind`)
     : [];
-  if (!gone.length) throw new Refused(404, 'That request has been dealt with already.');
+  if (!gone) throw new Refused(404, 'That request has been dealt with already.');
+  return gone.kind;
 }
 
-/** Set a score's tags; requests to remove tags it no longer has are done with. */
+/** Set a score's tags. A request these tags already answer, a tag to add that it has or one to
+ * remove that it lacks, is done with; the others still wait. */
 async function setTags(project: Project, id: string, value: unknown, now: Date) {
   const tags = tagList(value);
   const [entry] = await project.rows<Entry>('PATCH', `/rest/v1/${TABLE}?id=eq.${id}&select=${COLUMNS}`, { tags, updated_at: now.toISOString() });
   if (!entry) throw new Refused(404, GONE);
   const waiting = await project.rows<TagRequest>('GET', `/rest/v1/${REQUESTS}?score_id=eq.${id}&select=${REQUEST_COLUMNS}`);
-  for (const r of waiting.filter((r) => !tags.some((t) => same(t, r.tag)))) {
+  for (const r of waiting.filter((r) => tags.some((t) => same(t, r.tag)) === (r.kind === 'add'))) {
     await project.rows('DELETE', `/rest/v1/${REQUESTS}?id=eq.${r.id}&select=id`);
   }
   return { entry };
@@ -552,7 +554,7 @@ async function add(project: Project, sent: Record<string, unknown>, env: Env, no
  * tags, only the owner. */
 async function change(project: Project, id: string, sent: Record<string, unknown>, req: Request, env: Env, now: Date, owner: boolean, send: typeof fetch) {
   if (sent.tags !== undefined) {
-    ownerOnly(owner, 'Only the owner can remove tags. Ask for one to be removed instead.');
+    ownerOnly(owner, 'Only the owner can change tags directly. Ask for a tag to be added or removed instead.');
     await find(project, id);
     return { status: 200, body: await setTags(project, id, sent.tags, now) };
   }
@@ -787,7 +789,12 @@ const GREY = 2;
 
 /** The buttons a ping comes with, for what waits for the owner. */
 const changeButtons = (change: Change) => buttons(button('Accept', `change:accept:${change.id}`, GREEN), button('Reject', `change:reject:${change.id}`, RED));
-const tagButtons = (request: number) => buttons(button('Remove the tag', `tag:remove:${request}`, RED), button('Keep it', `tag:keep:${request}`, GREY));
+const tagButtons = (request: number, kind: TagRequest['kind']) =>
+  kind === 'add'
+    ? buttons(button('Add the tag', `tag:add:${request}`, GREEN), button('Decline', `tag:decline:${request}`, GREY))
+    : buttons(button('Remove the tag', `tag:remove:${request}`, RED), button('Keep it', `tag:keep:${request}`, GREY));
+const tagDone = (kind: TagRequest['kind'], done: boolean) =>
+  kind === 'add' ? (done ? '✅ The tag is added' : '❌ The tag is not added') : done ? '✅ The tag is removed' : '❌ The tag is kept';
 
 const SCORE = (description: string) => ({ type: 3, name: 'score', description, required: true, autocomplete: true });
 const ITEM = { type: 3, name: 'item', description: 'What waits, from /library pending', required: true, autocomplete: true };
@@ -802,9 +809,9 @@ export const COMMANDS = [
     default_member_permissions: '0',
     contexts: [0],
     options: [
-      { type: 1, name: 'pending', description: 'What waits for you: changes sent, and tags asked to be removed' },
-      { type: 1, name: 'accept', description: 'Accept a change, or remove a tag as asked', options: [ITEM] },
-      { type: 1, name: 'reject', description: 'Reject a change, or keep a tag', options: [ITEM] },
+      { type: 1, name: 'pending', description: 'What waits for you: changes sent, and tags asked to be added or removed' },
+      { type: 1, name: 'accept', description: 'Accept a change, or add or remove a tag as asked', options: [ITEM] },
+      { type: 1, name: 'reject', description: 'Reject a change, or decline a tag request', options: [ITEM] },
       { type: 1, name: 'find', description: 'Find scores by words in their title or tags', options: [{ type: 3, name: 'words', description: 'Words to find', required: true }] },
       {
         type: 1,
@@ -944,7 +951,7 @@ async function answerLater(send: typeof fetch, interaction: Interaction, out: Re
 /** A button on a ping, or on the "remove it?" question. The ping keeps its words, says what
  * became of it, and loses its buttons. */
 async function press(project: Project, interaction: Interaction, now: Date): Promise<Reply> {
-  const [, kind, act, id] = /^(change|tag|score):(accept|reject|remove|keep|cancel):([\w-]{1,20})$/.exec(interaction.data?.custom_id ?? '') ?? [];
+  const [, kind, act, id] = /^(change|tag|score):(accept|reject|add|decline|remove|keep|cancel):([\w-]{1,20})$/.exec(interaction.data?.custom_id ?? '') ?? [];
   const before = (interaction.message?.content ?? '').replace(/^<@\d+> /, '');
   const after = (said: string) => ({ content: `${before}\n\n${said}`.trim(), components: [] });
   try {
@@ -956,13 +963,13 @@ async function press(project: Project, interaction: Interaction, now: Date): Pro
       await reject(project, id);
       return after('❌ Rejected.');
     }
-    if (kind === 'tag' && act === 'remove') {
-      await approve(project, id, now);
-      return after('✅ The tag is removed.');
+    // The request says which it was: the button only says yes or no.
+    if (kind === 'tag' && (act === 'add' || act === 'remove')) {
+      const done = await approve(project, id, now);
+      return after(`${tagDone(done.kind, true)}.`);
     }
-    if (kind === 'tag' && act === 'keep') {
-      await dismiss(project, id);
-      return after('❌ The tag is kept.');
+    if (kind === 'tag' && (act === 'decline' || act === 'keep')) {
+      return after(`${tagDone(await dismiss(project, id), false)}.`);
     }
     if (kind === 'score' && act === 'remove') {
       const entry = await find(project, entryId(id));
@@ -1024,7 +1031,7 @@ async function named(project: Project, value: string): Promise<Entry> {
   throw new Refused(404, found.length ? `${found.length} scores match “${value}”: pick one from the list as you type.` : `No score matches “${value}”.`);
 }
 
-/** What waits, as items to accept or reject: c12 a change, t7 a tag asked to be removed. */
+/** What waits, as items to accept or reject: c12 a change, t7 a tag asked to be added or removed. */
 async function waiting(project: Project, now: Date) {
   const [scores, sent, asked] = await Promise.all([list(project), changes(project), requests(project)]);
   const title = (id: string) => plain(scores.find((e) => e.id === id)?.title ?? 'a score no longer here');
@@ -1038,7 +1045,7 @@ async function waiting(project: Project, now: Date) {
       }[c.kind],
       at: c.requested_at,
     })),
-    ...asked.map((r) => ({ key: `t${r.id}`, text: `Remove the tag “${plain(r.tag)}” from “${title(r.score_id)}” — ${plain(r.reason)}`, at: r.requested_at })),
+    ...asked.map((r) => ({ key: `t${r.id}`, text: `${r.kind === 'add' ? 'Add' : 'Remove'} the tag “${plain(r.tag)}” ${r.kind === 'add' ? 'to' : 'from'} “${title(r.score_id)}” — ${plain(r.reason)}`, at: r.requested_at })),
   ];
   return items.map((i) => ({ ...i, when: ago(i.at, now) }));
 }
@@ -1067,7 +1074,7 @@ async function suggest(project: Project, interaction: Interaction) {
   return [];
 }
 
-/** An item from /library pending: a change, or a tag asked to be removed. A bare number is a
+/** An item from /library pending: a change, or a tag asked to be added or removed. A bare number is a
  * change. */
 function item(value: string): { change: string } | { request: string } {
   const found = /^(c|t)?(\d{1,18})$/i.exec(value.trim());
@@ -1088,11 +1095,10 @@ async function command(project: Project, env: Env, interaction: Interaction, now
       const what = item(options.item ?? '');
       if ('request' in what) {
         if (sub === 'accept') {
-          const { entry } = await approve(project, what.request, now);
-          return { content: `✅ The tag is removed from “${plain(entry.title)}”.` };
+          const { entry, kind } = await approve(project, what.request, now);
+          return { content: `${tagDone(kind, true)} ${kind === 'add' ? 'to' : 'from'} “${plain(entry.title)}”.` };
         }
-        await dismiss(project, what.request);
-        return { content: '❌ The tag is kept.' };
+        return { content: `${tagDone(await dismiss(project, what.request), false)}.` };
       }
       if (sub === 'reject') {
         await reject(project, what.change);
@@ -1174,7 +1180,7 @@ async function stats(project: Project, env: Env, now: Date): Promise<string> {
     `Scores: ${rows.length} of ${max}, ${rows.filter((r) => r.corrected).length} corrected · ${sources.map(([s, n]) => `${n} ${SHORT_KINDS[s]}`).join(', ') || 'none'}`,
     `Added: ${since(1)} today, ${since(7)} this week, ${since(30)} this month`,
     `Tags: ${counts.size} in use, ${rows.filter((r) => !(r.tags ?? []).length).length} scores without one${top.length ? ` · most used: ${top.map(([t, n]) => `${plain(t)} (${n})`).join(', ')}` : ''}`,
-    `Waiting for you: ${sent.length} changes (${kinds('correct')} corrections, ${kinds('rename')} renames, ${kinds('remove')} removals), ${asked.length} tags asked to be removed`,
+    `Waiting for you: ${sent.length} changes (${kinds('correct')} corrections, ${kinds('rename')} renames, ${kinds('remove')} removals), ${asked.length} tag requests (${asked.filter((r) => r.kind === 'add').length} to add, ${asked.filter((r) => r.kind !== 'add').length} to remove)`,
     `Stored: ${(bytes / 1_048_576).toFixed(1)} MB of scores, compressed`,
     shared === null ? '' : `Shared links kept: ${shared}`,
   ]
@@ -1243,8 +1249,8 @@ async function setUpDiscord(env: Env, send: typeof fetch, gateway: typeof identi
  * PATCH ?id=<id>         { title } renames, { data } keeps corrections, { tags } (owner) -> { entry };
  *                        from anyone but the owner, 202 { entry, pending, change }: it waits
  * DELETE ?id=<id>        remove a score; anyone but the owner says why, { reason }, and it waits
- * POST ?approve=<n>      (owner) remove the tag a request names -> { entry }
- * DELETE ?request=<n>    (owner) keep the tag: the request is dismissed
+ * POST ?approve=<n>      (owner) add or remove the tag, as a request asks -> { entry, kind }
+ * DELETE ?request=<n>    (owner) decline a tag request: the tags stay as they are
  * POST ?accept=<n>       (owner) make a change waiting -> { entry }, entry null for a removal
  * DELETE ?change=<n>     (owner) reject a change waiting
  * POST ?discord=setup    (owner) tell Discord of the /library command, and connect the bot once
@@ -1294,7 +1300,7 @@ export async function handle(
         );
       case 'POST': {
         if (query.has('tag')) {
-          ownerOnly(owner);
+          ownerOnly(owner, 'Only the owner adds tags directly. Ask for the tag instead, saying why.');
           return answer(200, await addTag(project, entryId(query.get('tag')), await body(req), now()));
         }
         if (query.has('request')) {

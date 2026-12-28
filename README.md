@@ -299,9 +299,9 @@ renames and removals by anyone but the library's owner wait for the owner to acc
 read is kept, never the uploaded file, and each score once, found by its digest. The page talks
 to a Supabase Edge Function (`deploy/library/index.ts`), which alone reaches the library's private
 table and bucket (`deploy/library.sql`). An optional `LIBRARY_CODE` secret limits the library to
-people who know the code. Scores carry tags to sort them by: anyone adds them, as on AO3, and
-only the owner, with the `LIBRARY_ADMIN_CODE` secret, removes them; anyone else asks, saying why,
-which pings the owner on Discord. With an optional Discord app, those pings carry Accept and
+people who know the code. Scores carry tags to sort them by: only the owner, with the
+`LIBRARY_ADMIN_CODE` secret, adds or removes them; anyone else asks for a tag to be added or
+removed, saying why, which pings the owner on Discord. With an optional Discord app, those pings carry Accept and
 Reject buttons, and a `/library` command lists, searches, counts and changes the library from
 Discord. Each new score pings Discord and emails the owner too. The same function opens shared links while no computer is on. Setup:
 [deploy/self-hosting.md](deploy/self-hosting.md#the-chorus-library-once).
