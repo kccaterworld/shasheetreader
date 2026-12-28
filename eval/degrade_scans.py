@@ -53,6 +53,10 @@ PROFILES = {
     "clean400": Profile(dpi=400, skew_deg=0.0, blur=0.0, noise=0, paper=255, jpeg_quality=95),
     # A real scan done at a higher setting: the same damage, more pixels to carry it.
     "medium400": Profile(dpi=400, skew_deg=0.8, blur=0.8, noise=9, paper=240, jpeg_quality=70),
+    # Low-resolution scans, as many choir PDFs are: staff lines 8-11 pixels apart, where the
+    # engine wants 11 or more. They measure how a score's quality rating should fall with it.
+    "medium200": Profile(dpi=200, skew_deg=0.8, blur=0.4, noise=9, paper=240, jpeg_quality=70),
+    "medium150": Profile(dpi=150, skew_deg=0.8, blur=0.3, noise=9, paper=240, jpeg_quality=70),
 }
 
 
