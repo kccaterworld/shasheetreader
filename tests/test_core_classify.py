@@ -253,6 +253,32 @@ def test_a_stray_syllable_does_not_make_an_unlabelled_staff_a_singer():
     assert s.part("P3").kind is PartKind.ACCOMPANIMENT
 
 
+def test_a_shows_roles_sing_beside_its_chorus_and_its_lead_sheet_does_not():
+    """A musical's vocal score: roles by name, the Company as S/A over T/B (read as "S" and
+    "B"), and a "Lead Sheet", which is the piano with chord symbols."""
+    s = _score(
+        _part("P1", "Hermes", lyric="a"),
+        _part("P2", "W 5", lyric="b"),
+        _part("P3", "S", lyric="c"),
+        _part("P4", "B"),
+        _part("P5", "Co.", lyric="d"),
+        _part("P6", "Lead Sheet", staves=2),
+        _part("P7", "Vc.", lyric="e"),
+    )
+    classify(s)
+    assert [p.kind for p in s.parts] == [PartKind.VOCAL] * 5 + [PartKind.ACCOMPANIMENT] * 2
+    assert "labelled, with lyrics of its own" in s.part("P1").evidence
+
+
+def test_a_labelled_staff_with_a_few_of_the_singers_words_is_not_a_singer():
+    """Horns "in Es" caught 1-4% of the singers' syllables; a role sings its own words."""
+    horn, events = _part("P3", "in Es", lyric="love")
+    events += [replace(events[0], onset=Fraction(i), lyric=None) for i in range(1, 40)]
+    s = _score(_part("P1", "Soprano", lyric="a"), _part("P2", "Alto"), (horn, events))
+    classify(s)
+    assert s.part("P3").kind is PartKind.ACCOMPANIMENT
+
+
 def test_voice_staves_without_lyrics_stay_singers_when_no_staff_has_a_singers_name():
     """A hymn on staves all called "Voice" prints its words under the top staff only."""
     s = _score(_part("P1", "Voice", lyric="a"), _part("P2", "Voice"))

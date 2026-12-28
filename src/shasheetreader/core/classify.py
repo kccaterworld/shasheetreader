@@ -23,6 +23,7 @@ VOCAL_WORDS = {
     "bass", "basso", "bassi", "basses", "baritone", "bar",
     "choir", "chor", "chorus", "coro", "voice", "voices", "vox", "cantus",
     "solo", "solist", "soli", "lead", "descant",
+    "company", "co", "ensemble", "tutti",  # a show's chorus: "Company", "Co."
 }  # fmt: skip
 # Words for a singer that an instrument can have too ("Violin Solo", "Descant Recorder").
 WEAK_VOCAL_WORDS = {"solo", "solist", "soli", "lead", "descant"}
@@ -40,11 +41,17 @@ INSTRUMENT_WORDS = {
     "horn", "corno", "corni", "trompet", "tromba", "trombe", "trumpet", "trombone",
     "tromboni", "trombones", "tuba", "percussion", "timpani", "drums", "harpa", "harp",
     "guitar", "guitars", "gtr", "keyboard", "keyboards", "synth", "recorder", "recorders",
+    "vc", "vlc", "tambourine",
+    "sheet",  # a show's "Lead Sheet": the piano part, with chord symbols
 }  # fmt: skip
 # What Audiveris names a part it read no label for: no evidence of a singer on its own.
 _ENGINE_DEFAULT = {"voice", "voices"}
 NAMED_SINGER = 0.85  # confidence of a vocal name without lyrics; lyrics alone give 0.6
 STRAY_LYRICS = 0.05  # lyrics on fewer of a staff's notes than this are not its own
+# A labelled staff with lyrics under this share of its notes, beside named singers, is an
+# instrument that caught some of theirs: a cello read 0.09, horns "in Es" 0.04 at most. Roles
+# in a show ("Hermes", "F. 2") and singers OCR misnamed ("Scprano.") read 0.18 and more.
+OWN_LYRICS = 0.10
 # "S1", "A.II", "Ten.3", etc. — a vocal-section stub plus an index. "B2" also matches.
 _SECTION = re.compile(r"^(s|a|t|b|sop|alt|ten|bas)\.?\s*(i{1,3}|iv|\d+)\.?$", re.IGNORECASE)
 # OCR reads the strokes of a roman numeral as l, |, ], [ or !: "Sl" is S I, "All" is A II and
@@ -158,6 +165,11 @@ def classify(score: Score) -> None:
                     # between the staves (they go to the staff above).
                     part.evidence.append("has lyrics between the singers and the piano")
                     continue
+                if _own_label(part) and _lyric_share(part, score) >= OWN_LYRICS:
+                    # A show names its singers by role ("Hermes", "Eur.", "Fate 1") and a
+                    # chorus by section; a labelled staff with lyrics of its own is a role.
+                    part.evidence.append("labelled, with lyrics of its own")
+                    continue
                 # A lyric-only guess next to named singers is almost certainly a lyric that got
                 # attached to an accompaniment staff by mistake.
                 part.kind = PartKind.ACCOMPANIMENT
@@ -216,6 +228,12 @@ def _vocal_name(part: Part) -> str | None:
     return next(
         (hit for label in _labels(part) if (hit := _vocal_hit(_tokens(label), label))), None
     )
+
+
+def _own_label(part: Part) -> bool:
+    """A label of the score's own ("Hermes", "W 5"): a letter, and not the engine's "Voice"."""
+    name = part.name.strip()
+    return bool(re.search(r"[^\W\d_]", name)) and name.lower() not in _ENGINE_DEFAULT
 
 
 def _has_lyrics(part: Part, score: Score) -> bool:
