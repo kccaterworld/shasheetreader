@@ -259,7 +259,8 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
   .kind-body svg { grid-row: span 2; align-self: center; }
 }
 
-/* The theme switch: one swatch a theme, its paper and its accent. */
+/* The theme and mode switch: one swatch a theme, its paper and its accent. */
+.look-picker { display: inline-flex; align-items: center; gap: 10px; }
 .themes { display: inline-flex; align-items: center; gap: 7px; margin: 0; padding: 0; border: 0; }
 .themes label { position: relative; display: block; cursor: pointer; }
 .themes input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
@@ -269,6 +270,10 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .themes label:hover .sw { transform: scale(1.12); }
 .themes input:checked + .sw { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--text); }
 .themes input:focus-visible + .sw { outline: 2px solid var(--accent); outline-offset: 4px; }
+.mode-toggle { display: grid; width: 26px; height: 26px; place-items: center; padding: 0; border: 1px solid var(--line);
+  border-radius: 50%; background: var(--surface-2); color: var(--text); font-size: 16px; line-height: 1; }
+.mode-toggle:hover { border-color: var(--accent); color: var(--accent); }
+.mode-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 /* Player pieces the mockups lacked */
 .side { display: contents; }

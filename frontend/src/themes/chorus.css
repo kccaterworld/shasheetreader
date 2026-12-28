@@ -216,3 +216,39 @@
   .foot th { color: var(--accent); font-weight: 700; }
   .foot td { padding: 5px 12px; }
 }
+
+/* Chorus's night palette keeps the friendly violet and bright voice colours. */
+:root[data-theme="chorus"][data-mode="dark"] {
+  --bg: #171321;
+  --surface: #211b2d;
+  --surface-2: #2b243a;
+  --line: #493d5d;
+  --text: #f2ebff;
+  --muted: #b7a9ca;
+  --accent: #a98aff;
+  --accent-ink: #191225;
+  --score-ink: #eee5ff;
+  --lyric-ink: #cfc1e4;
+  --mark-ink: #f2ebff;
+  --cursor: #a98aff;
+  --flag-bg: rgba(255, 159, 28, .16);
+  --flag-line: #ffb33d;
+  --switch-off: #514565;
+  --switch-knob: #f2ebff;
+  --track: #514565;
+  --thumb: #a98aff;
+  --danger: #ff7890;
+  --danger-bg: rgba(255, 120, 144, .14);
+  --danger-text: #ffd1da;
+  --panel-shadow: 0 26px 60px -26px rgba(0, 0, 0, .65);
+}
+:root[data-theme="chorus"][data-mode="dark"] body {
+  background: radial-gradient(800px 500px at 10% -5%, rgba(255, 92, 122, .13), transparent 60%),
+    radial-gradient(700px 500px at 95% 5%, rgba(124, 77, 255, .16), transparent 60%), var(--bg);
+}
+:root[data-theme="chorus"][data-mode="dark"] .eyebrow { background: #342852; }
+:root[data-theme="chorus"][data-mode="dark"] .btn.ghost:hover { background: #342852; }
+:root[data-theme="chorus"][data-mode="dark"] .drop { border-color: #65568a; background: var(--surface-2); }
+:root[data-theme="chorus"][data-mode="dark"] .drop:hover,
+:root[data-theme="chorus"][data-mode="dark"] .drop.over,
+:root[data-theme="chorus"][data-mode="dark"] .drop:focus-within { background: #342852; }

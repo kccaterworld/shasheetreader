@@ -203,3 +203,35 @@
   .foot td { padding: 5px 12px; }
   .empty { font: italic 500 17px/1.4 var(--display); }
 }
+
+/* Nocturne's alternate daylight palette keeps the warm concert-hall character. */
+:root[data-theme="nocturne"][data-mode="light"] {
+  --bg: #f5f0e7;
+  --surface: #fffdf8;
+  --surface-2: #eee7d9;
+  --line: #d8cdbb;
+  --text: #2d261f;
+  --muted: #756a5d;
+  --accent: #9a681b;
+  --accent-ink: #fffdf8;
+  --paper: #fffdf8;
+  --score-ink: #3b332a;
+  --lyric-ink: #5d5144;
+  --mark-ink: #2d261f;
+  --cursor: #9a681b;
+  --cursor-text: #fffdf8;
+  --flag-bg: rgba(154, 104, 27, .12);
+  --flag-line: #9a681b;
+  --switch-off: #cfc3b0;
+  --switch-knob: #fffdf8;
+  --track: #cfc3b0;
+  --thumb: #9a681b;
+  --panel-shadow: 0 22px 55px -36px rgba(73, 50, 25, .35);
+}
+:root[data-theme="nocturne"][data-mode="light"] body {
+  background: radial-gradient(900px 500px at 75% -10%, rgba(214, 176, 106, .14), transparent 60%), var(--bg);
+}
+:root[data-theme="nocturne"][data-mode="light"] .drop { background: var(--surface-2); }
+:root[data-theme="nocturne"][data-mode="light"] .drop:hover,
+:root[data-theme="nocturne"][data-mode="light"] .drop.over,
+:root[data-theme="nocturne"][data-mode="light"] .drop:focus-within { background: #f5eee0; }

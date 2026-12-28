@@ -263,3 +263,35 @@
   .kind input:checked + .kind-body svg { filter: drop-shadow(0 0 6px rgba(46, 242, 184, .6)); }
   .themes .sw { border-radius: 3px; }
 }
+
+/* Studio's alternate daytime palette. */
+:root[data-theme="studio"][data-mode="light"] {
+  --bg: #eef2f6;
+  --surface: #ffffff;
+  --surface-2: #e5ebf1;
+  --line: #cbd5df;
+  --text: #1b2633;
+  --muted: #5e6d7d;
+  --accent: #087d61;
+  --accent-ink: #ffffff;
+  --score-ink: #344150;
+  --lyric-ink: #4e5d6d;
+  --label-ink: #607080;
+  --mark-ink: #1b2633;
+  --cursor: #087d61;
+  --flag-bg: rgba(255, 145, 35, .14);
+  --flag-line: #d47700;
+  --switch-off: #b8c4cf;
+  --switch-knob: #ffffff;
+  --track: #b8c4cf;
+  --thumb: #087d61;
+  --panel-shadow: 0 20px 50px -34px rgba(30, 48, 66, .35);
+}
+:root[data-theme="studio"][data-mode="light"] body { background: var(--bg); }
+:root[data-theme="studio"][data-mode="light"] .transport { background: linear-gradient(180deg, #f8fafc, #e8edf2); color: var(--text); }
+:root[data-theme="studio"][data-mode="light"] .play { background: var(--surface-2); color: var(--accent); border-color: var(--line); }
+:root[data-theme="studio"][data-mode="light"] .scrub { background: #dce4eb; border-color: var(--line); }
+:root[data-theme="studio"][data-mode="light"] .toggles .switch { background: var(--surface-2); }
+:root[data-theme="studio"][data-mode="light"] .beat { background: var(--surface-2); }
+:root[data-theme="studio"][data-mode="light"] .step { background: var(--surface); }
+:root[data-theme="studio"][data-mode="light"] .foot { background: #e5ebf1; border-top-color: var(--line); }

@@ -198,3 +198,35 @@
   .empty { font: italic 400 16px/1.45 var(--display); }
   .themes .sw { border-radius: 0; }
 }
+
+/* Folio's night palette: ink becomes paper and the vermilion accent stays sharp. */
+:root[data-theme="folio"][data-mode="dark"] {
+  --bg: #12110f;
+  --surface: #1d1b18;
+  --surface-2: #28241f;
+  --line: #4a443b;
+  --rule: #f0e8d9;
+  --text: #f0e8d9;
+  --muted: #b5aa99;
+  --accent: #ef6b58;
+  --accent-ink: #1d1b18;
+  --field: #28241f;
+  --score-ink: #e8dfd0;
+  --lyric-ink: #c8bdae;
+  --mark-ink: #f0e8d9;
+  --flag-bg: rgba(239, 107, 88, .14);
+  --flag-line: #ef6b58;
+  --switch-off: #4a443b;
+  --switch-knob: #f0e8d9;
+  --track: #4a443b;
+  --thumb: #ef6b58;
+  --danger: #ef6b58;
+  --danger-bg: rgba(239, 107, 88, .14);
+  --danger-text: #ffd0c8;
+}
+:root[data-theme="folio"][data-mode="dark"] body { background: var(--bg); }
+:root[data-theme="folio"][data-mode="dark"] .drop { background: var(--surface-2); border-color: var(--rule); }
+:root[data-theme="folio"][data-mode="dark"] .drop:hover,
+:root[data-theme="folio"][data-mode="dark"] .drop.over,
+:root[data-theme="folio"][data-mode="dark"] .drop:focus-within { background: #332d26; }
+:root[data-theme="folio"][data-mode="dark"] .kind input:checked + .kind-body small { color: var(--muted); }

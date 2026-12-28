@@ -11,6 +11,9 @@
       try {
         var saved = localStorage.getItem('theme');
         if (/^(studio|nocturne|folio|chorus)$/.test(saved)) document.documentElement.dataset.theme = saved;
+        var savedMode = localStorage.getItem('mode');
+        if (/^(light|dark)$/.test(savedMode)) document.documentElement.dataset.mode = savedMode;
+        else document.documentElement.dataset.mode = /^(folio|chorus)$/.test(document.documentElement.dataset.theme) ? 'light' : 'dark';
       } catch (e) {}
     </script>
   </head>
