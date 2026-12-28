@@ -733,7 +733,7 @@
                       <input type="checkbox" checked={selected.includes(entry.id)} onchange={() => toggleSelected(entry.id)} aria-label="Select {entry.title}" />
                     </td>
                     <td class="col-title">
-                      <a class="open" href={`#/library/${entry.id}`} title="Open: {about(entry)}">{entry.title}</a>
+                      <a class="open" href={`#/library/${entry.id}`} title="Open: {entry.title}, ({about(entry)})">{entry.title}</a>
                       {#if doing(entry, 'remove')}
                         <small class="state">Removing…</small>
                       {/if}
@@ -753,7 +753,7 @@
                       <span class="tags">
                         {#each otherTags(entry) as t (t)}
                           <button type="button" class={['chip', 'small', 'tag-chip', { on: only.includes(t) }]}
-                            onclick={() => filterByTag(t)} aria-label="Filter to scores tagged {t}" title="Filter to scores tagged {t}">{t}</button>
+                            onclick={() => filterByTag(t)} aria-label="Click to filter scores tagged {t}" title="Click to filter scores tagged {t}">{t}</button>
                         {/each}
                         {#each pendingFor(entry.id) as pending (pending.kind + pending.tag)}
                           <span class={['chip', 'small', 'pending-tag', pending.kind]} title="Waiting for the owner: {pending.kind === 'add' ? 'add' : 'remove'} {pending.tag}">
@@ -1390,7 +1390,6 @@
     border: 1px solid var(--line);
     border-radius: var(--radius-in, 8px);
     background: var(--surface);
-    box-shadow: 0 12px 28px color-mix(in srgb, var(--text) 18%, transparent);
   }
   .menu-items button {
     padding: 8px 10px;
