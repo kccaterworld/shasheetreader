@@ -181,8 +181,6 @@
   .tabs { gap: 8px; }
   .tabs button { border-radius: 99px; border: 0; padding: 10px 18px; }
   .tabs button.active { background: var(--surface); box-shadow: 0 4px 14px rgba(60, 30, 120, .14); }
-  .stack { width: min(1480px, 100%); }
-  .stack > .tab-panel > .panel { width: min(1480px, 100%); }
   .stack > .tab-panel:first-child > .panel { background: transparent; border: 0; box-shadow: none; }
   .stack > .tab-panel:first-child > .panel > .panel-head { background: transparent; border: 0; }
   .panel { border: 0; }

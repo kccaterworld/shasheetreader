@@ -173,8 +173,6 @@
   .page .brand { grid-column: auto; }
   .tabs button { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; }
   .tabs button.active { color: var(--accent); }
-  .stack { width: min(1480px, 100%); }
-  .stack > .tab-panel > .panel { width: min(1480px, 100%); }
   .stack > .tab-panel:first-child > .panel { background: transparent; border: 0; box-shadow: none; }
   .stack > .tab-panel:first-child > .panel > .panel-head { background: transparent; border: 0; }
   .panel { border-color: var(--line); }

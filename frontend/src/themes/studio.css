@@ -186,8 +186,6 @@
   .tabs { gap: 0; justify-content: start; border-bottom: 1px solid var(--line); }
   .tabs button { border-radius: 0; font: 600 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
   .tabs button.active { background: var(--surface-2); color: var(--accent); }
-  .stack { width: min(1480px, 100%); }
-  .stack > .tab-panel > .panel { width: min(1480px, 100%); }
   .stack > .tab-panel:first-child > .panel { background: transparent; border: 0; box-shadow: none; }
   .stack > .tab-panel:first-child > .panel > .panel-head { background: transparent; border: 0; }
   .panel { width: min(900px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
