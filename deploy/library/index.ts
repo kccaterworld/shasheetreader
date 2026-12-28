@@ -36,6 +36,7 @@ const COLUMNS = 'id,title,composer,arranger,filename,source,corrected,tags,added
 const REQUEST_COLUMNS = 'id,score_id,kind,tag,reason:note,requested_at'; // the table's note is the reason
 const CHANGE_COLUMNS = 'id,score_id,kind,title,composer,arranger,reason,requested_at';
 const MAX_PENDING = 200; // changes waiting for the owner, in all
+const OWNER_VISITOR = 'owner'; // who the owner's own held changes are from: no visitor's hash is
 const MAX_TAGS = 20; // on one score
 const USER_AGENT = 'shasheetreader (+https://github.com/kccaterworld/shasheetreader)'; // Discord wants one
 const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
@@ -610,14 +611,17 @@ async function change(project: Project, id: string, sent: Record<string, unknown
     throw new Refused(400, 'send a title, composer, arranger, tags or the corrected score');
   }
   const entry = await find(project, id);
-  if (owner) return { status: 200, body: { entry: await apply(project, id, { title, composer, arranger, gz }, now) } };
+  // `hold`: the owner's change waits like anyone's, for a ping with buttons to accept it from
+  // Discord; theirs alone skips the hourly limits.
+  const hold = owner && sent.hold === true;
+  if (owner && !hold) return { status: 200, body: { entry: await apply(project, id, { title, composer, arranger, gz }, now) } };
   // Anyone else's waits for the owner: corrections and new details are separate changes, and
   // only what differs from the score's is asked for.
   const differs = (wanted: string | null, was: string | undefined) => (wanted !== null && wanted !== (was ?? '') ? wanted : null);
   const details = { title: differs(title, entry.title), composer: differs(composer, entry.composer), arranger: differs(arranger, entry.arranger) };
   let change: Change | null = null;
-  if (gz) change = await propose(project, entry, 'correct', { gz }, req, env, now, send);
-  if (Object.values(details).some((v) => v !== null)) change = await propose(project, entry, 'rename', details, req, env, now, send);
+  if (gz) change = await propose(project, entry, 'correct', { gz }, req, env, now, send, hold);
+  if (Object.values(details).some((v) => v !== null)) change = await propose(project, entry, 'rename', details, req, env, now, send, hold);
   return { status: 202, body: { entry, pending: true, change } };
 }
 
@@ -679,8 +683,10 @@ async function propose(
   env: Env,
   now: Date,
   send: typeof fetch,
+  unlimited = false, // the owner's own, held for themselves
 ): Promise<Change> {
-  const who = await visitor(req);
+  // The owner's are kept as the owner's, so they never count against anyone else's limits.
+  const who = unlimited ? OWNER_VISITOR : await visitor(req);
   const mine = kind === 'remove' ? '' : `&visitor=eq.${who}`;
   const [waiting] = await project.rows<Change>('GET', `/rest/v1/${CHANGES}?score_id=eq.${entry.id}&kind=eq.${kind}${mine}&select=${CHANGE_COLUMNS}&limit=1`);
   if (waiting) {
@@ -699,10 +705,10 @@ async function propose(
   if ((await project.count(`/rest/v1/${CHANGES}?select=id`)) >= MAX_PENDING) {
     throw new Refused(429, 'Many changes are waiting for the owner already. Please try again later.');
   }
-  if ((await project.count(`/rest/v1/${CHANGES}?select=id&requested_at=gte.${hourAgo}`)) >= whole(env, 'LIBRARY_CHANGES_PER_HOUR', 30)) {
+  if (!unlimited && (await project.count(`/rest/v1/${CHANGES}?select=id&visitor=neq.${OWNER_VISITOR}&requested_at=gte.${hourAgo}`)) >= whole(env, 'LIBRARY_CHANGES_PER_HOUR', 30)) {
     throw new Refused(429, 'Many changes were sent this hour. Please try again later.');
   }
-  if ((await project.count(`/rest/v1/${CHANGES}?select=id&visitor=eq.${who}&requested_at=gte.${hourAgo}`)) >= 10) {
+  if (!unlimited && (await project.count(`/rest/v1/${CHANGES}?select=id&visitor=eq.${who}&requested_at=gte.${hourAgo}`)) >= 10) {
     throw new Refused(429, "You've sent several changes this hour. Please try again later.");
   }
   const [change] = await project.rows<Change>('POST', `/rest/v1/${CHANGES}?select=${CHANGE_COLUMNS}`, {
@@ -1317,7 +1323,8 @@ async function setUpDiscord(env: Env, send: typeof fetch, gateway: typeof identi
  * POST ?request=<id>     ask the owner to add a tag: { tag, reason } -> { requested, already }
  * POST ?removal=<id>     ask the owner to remove a tag: { tag, reason } -> { requested, already }
  * PATCH ?id=<id>         { title?, composer?, arranger? } changes details, { data } keeps corrections,
- *                        { tags } (owner) -> { entry };
+ *                        { tags } (owner) -> { entry }; the owner's with { hold: true } waits too,
+ *                        for its ping's buttons, and skips the hourly limits
  *                        from anyone but the owner, 202 { entry, pending, change }: it waits
  * DELETE ?id=<id>        remove a score; anyone but the owner says why, { reason }, and it waits
  * POST ?approve=<n>      (owner) add or remove the tag, as a request asks -> { entry, kind }

@@ -72,6 +72,7 @@ function supabase(options: { failInsert?: boolean; down?: boolean; discordDown?:
           const value = rest.join('.');
           if (op === 'eq') return String(row[key]) === value;
           if (op === 'gte') return String(row[key]) >= value;
+          if (op === 'neq') return String(row[key]) !== value;
           throw new Error(`no ${op} filter here`);
         });
       const select = url.searchParams.get('select');
@@ -946,4 +947,30 @@ Deno.test('the owner sets the composer and arranger; anyone else’s wait, as ne
 
   const accepted = await (await call(db, request('POST', `?accept=${change.id}`, undefined, asOwner), OWNER)).json();
   assertEquals([accepted.entry.title, accepted.entry.composer, accepted.entry.arranger], ['Ave Maria', '', 'Someone']);
+});
+
+Deno.test('the owner may hold their own details for a ping with buttons, without the hourly limits', async () => {
+  const db = supabase();
+  const ids: string[] = [];
+  for (let i = 0; i < 12; i++) ids.push((await added(db, SCORE.replace('4.0', `4.${i}`), { title: `Song ${i}` })).body.entry.id);
+  for (const id of ids) {
+    const held = await call(db, request('PATCH', `?id=${id}`, { composer: 'Ana Ruiz', arranger: '', hold: true }, asOwner), BOT);
+    assertEquals(held.status, 202); // twelve: past the ten an hour anyone else may send
+  }
+  assertEquals([db.changes().length, db.library().every((e) => e.composer === '')], [12, true]);
+  const sent = db.discord.filter((d) => d.method === 'POST');
+  assertEquals(sent.length, 12);
+  assertMatch(String((sent[0].body as { content: string }).content), /\*\*New details asked\*\* \(change \d+\) for “Song 0”: composer “Ana Ruiz”\./);
+  // Nothing new held is no change, and no ping.
+  const same = await call(db, request('PATCH', `?id=${ids[0]}`, { composer: '', arranger: '', hold: true }, asOwner), BOT);
+  assertEquals([(await same.json()).change, db.discord.filter((d) => d.method === 'POST').length], [null, 12]);
+  // They're kept as the owner's, so they count against nobody's limits.
+  assertEquals(db.changes().every((c) => c.visitor === 'owner'), true);
+  // Only the owner's code holds without limits; anyone else's `hold` is an ordinary change.
+  for (let i = 0; i < 10; i++) await edit(db, ids[i], { title: `New ${i}`, hold: true }, '198.51.100.4', BOT);
+  assertEquals((await edit(db, ids[10], { title: 'New 10', hold: true }, '198.51.100.4', BOT)).status, 429);
+  // Accepted from its button, it goes in.
+  const first = db.changes()[0];
+  await fromDiscord(db, press(`change:accept:${first.id}`));
+  assertEquals(db.library().find((e) => e.id === first.score_id)!.composer, 'Ana Ruiz');
 });
