@@ -7,7 +7,7 @@
   import Upload from './components/Upload.svelte';
   import { ApiError, openShared, openSharedHere } from './lib/api';
   import { library, LibraryError } from './lib/library';
-  import { connect, servers } from './lib/server';
+  import { connect, currentServer, servers } from './lib/server';
   import type { JobStatus } from './lib/types';
 
   // The job lives in the address (#/score/<id>), so a reload finds it again while it lasts. A
@@ -31,9 +31,11 @@
   // none on, MusicXML and MIDI files open in the browser (lib/local.ts), and the page keeps
   // looking, now and then and at a press, for scans and shared links.
   let reach = $state<'finding' | 'online' | 'offline'>(servers.length ? 'finding' : 'online');
+  let server = $state<string | null>(servers.length ? null : 'This server');
   async function find(): Promise<boolean> {
     const on = await connect();
     reach = on ? 'online' : 'offline';
+    server = on ? currentServer() : null;
     return on;
   }
   if (servers.length) void find();
@@ -156,6 +158,9 @@
         <button id="tab-library" class={activeTab === 'library' ? 'active' : ''} role="tab" aria-selected={activeTab === 'library'}
           tabindex={activeTab === 'library' ? 0 : -1} onclick={() => selectTab('library')}>Library</button>
       </div>
+      <span class={['server-status', reach]} aria-live="polite">
+        Offline
+      </span>
       <ThemePicker />
     </header>
     <div class="stage-wrap"><Offline retry={find} /></div>
@@ -163,7 +168,13 @@
   </div>
 {:else if link && !jobId}
   <div class="page">
-    <header class="topbar"><Brand /><ThemePicker /></header>
+    <header class="topbar">
+      <Brand />
+      <span class={['server-status', reach]} aria-live="polite">
+        {reach === 'online' ? `Online · ${server ?? 'server'}` : 'Offline'}
+      </span>
+      <ThemePicker />
+    </header>
     <div class="stage-wrap">
       <div class="loading"><span class="bar indeterminate" style="width:200px"><i></i></span>Opening the shared score…</div>
     </div>
@@ -182,6 +193,9 @@
         <button id="tab-library" class={activeTab === 'library' ? 'active' : ''} role="tab" aria-selected={activeTab === 'library'}
           tabindex={activeTab === 'library' ? 0 : -1} onclick={() => selectTab('library')}>Library</button>
       </div>
+      <span class={['server-status', reach]} aria-live="polite">
+        {reach === 'online' ? `Online · ${server ?? 'server'}` : 'Offline'}
+      </span>
       <ThemePicker />
     </header>
     <div class="stage-wrap">

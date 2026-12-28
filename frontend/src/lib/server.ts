@@ -18,6 +18,18 @@ export const servers = parseServers(env?.VITE_SERVERS ?? '');
 let base = '';
 let none = false;
 
+/** The host selected by the last health check, or this server when the page serves itself. */
+export function currentServer(): string | null {
+  if (none) return null;
+  if (!servers.length) return 'This server';
+  if (!base) return null;
+  try {
+    return new URL(base).hostname;
+  } catch {
+    return base;
+  }
+}
+
 /** No computer answered: files that need none open in the browser instead (lib/local.ts). */
 export const offline = () => none;
 

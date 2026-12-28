@@ -153,6 +153,11 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 
 .page { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
 .page .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; }
+.server-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.server-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.server-status.online { color: var(--text); }
+.server-status.online::before { background: #35b779; }
+.server-status.offline::before { background: #d14343; }
 .stage-wrap { display: grid; place-items: center; padding: 48px 20px; }
 .tabs { display: flex; justify-content: center; gap: 6px; margin: 0 20px; }
 .page .topbar > .tabs { flex: 0 0 auto; justify-content: flex-start; margin: 0 0 0 16px; }
