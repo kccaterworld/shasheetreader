@@ -804,9 +804,14 @@ The video enlarger was trained on blur from video compression, not scan damage, 
 better than resizing; at 200 DPI the pages were too large for it to run at all, so both columns
 are the same resize. The reader now enlarges any scanned page whose staff lines sit under 10
 pixels apart to 20 apart, by resizing, before reading it (`omr/audiveris.py`, `scan_image`).
-Read that way, through the reader itself, the 150 DPI scans scored AUTO_F1 (run
-`dev-scan-medium150-auto`). The grade still says poor: resizing recovers what the engine
-missed, not what the scan lost.
+Through the reader itself, the 150 DPI scans first scored 0.523 (run `dev-scan-medium150-auto`):
+the reader rendered each page at its image's resolution and enlarged that, and the rendering,
+two pixels taller than the image, resampled it enough to smear flags, beams and dots. Pitches
+held (pitch sequence F1 0.87 on piece 629) while rhythm fell apart (durations 0.99 to 0.30). A
+page that is one upright image filling the page is now enlarged from the image's own pixels, and
+the reader scores 0.689 (run `dev-scan-medium150-auto2`), the same as the enlarged copies on
+every piece but one. The grade still says poor: enlarging recovers what the engine missed, not
+what the scan lost.
 
 Not fixed: Time's pages 13 and 19 crash the engine (a NullPointerException in `StackRhythm`)
 at any size, and reading them a system at a time rescued only the top systems, badly.
