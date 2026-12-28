@@ -286,9 +286,12 @@ export class Library {
   }
 
   /** Keep corrections: the corrected score takes the place of the one kept, once the owner
-   * accepts them, or straight away when the owner sends them. */
-  async correct(id: string, xml: string): Promise<Changed> {
-    const r = await this.call<{ entry: Entry; pending?: boolean }>('PATCH', `?id=${encodeURIComponent(id)}`, { data: await pack(xml) });
+   * accepts them, or straight away when the owner sends them. `hold` makes the owner review
+   * their own correction too. */
+  async correct(id: string, xml: string, hold = false): Promise<Changed> {
+    const body: Record<string, unknown> = { data: await pack(xml) };
+    if (hold) body.hold = true;
+    const r = await this.call<{ entry: Entry; pending?: boolean }>('PATCH', `?id=${encodeURIComponent(id)}`, body);
     return { entry: r.entry, pending: r.pending === true };
   }
 
@@ -377,11 +380,11 @@ export class Library {
 
   /** Corrections just saved: sent to the library too, if the job holds a score there. Never
    * throws. */
-  async saved(jobId: string, xml: string): Promise<Saving> {
+  async saved(jobId: string, xml: string, hold = false): Promise<Saving> {
     const id = this.heldBy(jobId);
     if (!this.available || !id) return { saved: 'no' };
     try {
-      return (await this.correct(id, xml)).pending ? { saved: 'pending' } : { saved: 'yes' };
+      return (await this.correct(id, xml, hold)).pending ? { saved: 'pending' } : { saved: 'yes' };
     } catch (e) {
       return { saved: 'failed', message: e instanceof Error ? e.message : String(e) };
     }

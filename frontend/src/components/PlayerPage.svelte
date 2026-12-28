@@ -53,6 +53,9 @@
   let count = $state(0);
   let reportOpen = $state(false);
   let shareOpen = $state(false);
+  type SavePolicy = 'publish' | 'private';
+  let saveDialog = $state<HTMLDialogElement>();
+  let choosingSave: ((policy: SavePolicy | null) => void) | null = null;
   // The chorus library (lib/library.ts): a score just read goes in, and saved corrections follow
   // it. When the library has this score corrected already, this reading isn't kept: it offers
   // the corrected one instead.
@@ -201,7 +204,30 @@
     if (preview !== null && engine && !engine.playing) engine.preview(preview, 0.6);
   }
 
+  function chooseSavePolicy(): Promise<SavePolicy | null> {
+    return new Promise((resolve) => {
+      choosingSave = resolve;
+      requestAnimationFrame(() => saveDialog?.showModal());
+    });
+  }
+
+  function finishSaveChoice(policy: SavePolicy | null) {
+    const resolve = choosingSave;
+    choosingSave = null;
+    if (saveDialog?.open) saveDialog.close();
+    resolve?.(policy);
+  }
+
   async function saveScore(text: string): Promise<Player> {
+    const held = library.heldBy(jobId);
+    let policy: SavePolicy | null = null;
+    if (held) {
+      policy = await chooseSavePolicy();
+      if (!policy) throw new Error('Save cancelled.');
+    }
+    // A score with no library entry is private by definition; the user can still share it.
+    policy ??= 'private';
+
     const p = await api.saveScore(jobId, text);
     const before = saved;
     saved = p;
@@ -209,14 +235,29 @@
     unsaved = 0;
     link = null; // a new link carries the corrected score
     saves++;
-    void library.saved(jobId, text).then((r) => {
-      libraryNote =
-        r.saved === 'failed'
-          ? `Your corrections are saved here, but not in the chorus library: ${r.message}`
-          : r.saved === 'pending'
-            ? "Your corrections are saved here, and sent to the chorus library's owner. Everyone gets them once the owner accepts them."
-            : '';
-    });
+    if (held && policy === 'publish') {
+      void library.saved(jobId, text, true).then((r) => {
+        libraryNote =
+          r.saved === 'failed'
+            ? `Your corrections are saved here, but not in the chorus library: ${r.message}`
+            : r.saved === 'pending'
+              ? "Your corrections are saved here, and sent to the chorus library's owner. Everyone gets them once the owner accepts them."
+              : '';
+      });
+    } else if (policy === 'private') {
+      if (status.sharing && !here) {
+        try {
+          const made = await api.share(jobId);
+          link = made.id;
+          shareOpen = true;
+          libraryNote = 'This private edit has a share link. The library was not changed.';
+        } catch (e) {
+          libraryNote = e instanceof api.ApiError ? e.message : 'The private edit was saved, but its link could not be made.';
+        }
+      } else {
+        libraryNote = 'This edit is private to this session. A persistent link needs a server.';
+      }
+    }
     marks = new Map(); // they were for the notes as they were
     const last = Math.max(0, p.measures.length - 1);
     loop = { ...loop, first: Math.min(loop.first, last), last: Math.min(loop.last, last) };
@@ -503,6 +544,17 @@
       <ShareDialog {jobId} {link} title={player.title || player.filename} bind:open={shareOpen} />
     {/key}
   {/if}
+  <dialog class="save-choice" bind:this={saveDialog} onclose={() => choosingSave && finishSaveChoice(null)}>
+    <div class="save-choice-body">
+      <h2>Save this correction</h2>
+      <p>Choose whether this edit should replace the chorus library after approval, or stay private.</p>
+      <div class="save-choice-buttons">
+        <button class="btn primary" type="button" onclick={() => finishSaveChoice('publish')}>Publish for approval</button>
+        <button class="btn ghost" type="button" onclick={() => finishSaveChoice('private')}>Keep private</button>
+        <button class="link" type="button" onclick={() => finishSaveChoice(null)}>Cancel</button>
+      </div>
+    </div>
+  </dialog>
   <ReportDialog
     {jobId}
     bind:open={reportOpen}
@@ -510,3 +562,36 @@
     measures={Math.max(...player.measures.map((m) => m.number))}
   />
 {/if}
+
+<style>
+  .save-choice {
+    width: min(440px, calc(100vw - 32px));
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius, 14px);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 20px 60px color-mix(in srgb, var(--text) 28%, transparent);
+  }
+  .save-choice::backdrop {
+    background: color-mix(in srgb, var(--text) 45%, transparent);
+  }
+  .save-choice-body {
+    display: grid;
+    gap: 14px;
+    padding: 24px;
+  }
+  .save-choice-body h2,
+  .save-choice-body p {
+    margin: 0;
+  }
+  .save-choice-body p {
+    color: var(--muted);
+  }
+  .save-choice-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+</style>

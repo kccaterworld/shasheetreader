@@ -44,6 +44,7 @@
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
 
   $effect(() => {
+    if (link !== null && id !== link) id = link;
     if (open && !dialog.open) {
       error = '';
       copied = stopping = stopped = false;
