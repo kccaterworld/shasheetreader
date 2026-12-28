@@ -7,6 +7,12 @@ information, but glyphs become bigger relative to the engine's fixed pixel thres
 
 Usage: uv run --group eval python eval/upscale_scans.py --dpi 400 \
            --corpus eval/corpus/mutopia-scan-medium
+
+`--spacing 20` enlarges each page instead until its staff lines are 20 pixels apart, the way the
+app enlarges a score video's pages (video/convert.py: paper made white, print black), with
+`--method clean` by interpolation and `--method enlarger` with the trained enlarger around the
+staves as well. This asks whether a low-resolution scan, whose staff lines are closer than the
+engine's minimum, reads better enlarged.
 """
 
 from __future__ import annotations
@@ -66,15 +72,40 @@ def upscale_pdf(source: Path, dest: Path, dpi: int, quality: int = 90) -> tuple[
     return doc.page_count, note
 
 
+def enlarge_pdf(source: Path, dest: Path, spacing: float, method: str) -> tuple[int, str]:
+    """Each page enlarged until its staff lines are `spacing` pixels apart."""
+    import numpy as np
+
+    from shasheetreader.omr.scan_spacing import page_spacing
+    from shasheetreader.video import convert
+    from shasheetreader.video.pages import find_staves
+
+    doc = pymupdf.open(source)
+    images, notes = [], []
+    for page in doc:
+        grey = np.asarray(page_image(doc, page).convert("L"))
+        found = page_spacing(grey) or spacing
+        boxes = find_staves(grey).boxes if method == "enlarger" else ()
+        convert.MODEL_UP_TO = 99.0  # let the network see a scan, for this experiment
+        model = method == "enlarger"
+        images.append(convert.enlarge(grey, found, spacing, model=model, boxes=boxes))
+        notes.append(f"{found:.1f}")
+    convert.write_pdf(images, dest)
+    return doc.page_count, f"staff spacing {', '.join(notes)} -> {spacing:g}"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--corpus", type=Path, required=True)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--dpi", type=int, default=400, help="resolution to enlarge pages to")
     ap.add_argument("--split", choices=["dev", "test"])
+    ap.add_argument("--spacing", type=float, help="enlarge to this staff spacing instead")
+    ap.add_argument("--method", choices=["clean", "enlarger"], default="clean")
     args = ap.parse_args()
 
-    out_root = args.out or args.corpus.with_name(f"{args.corpus.name}-up{args.dpi}")
+    name = f"-{args.method}{args.spacing:g}" if args.spacing else f"-up{args.dpi}"
+    out_root = args.out or args.corpus.with_name(f"{args.corpus.name}{name}")
     split_file = args.corpus / "split.json"
     split = json.loads(split_file.read_text()) if split_file.exists() else {}
     wanted = set(split.get(args.split, [])) if args.split else None
@@ -88,7 +119,10 @@ def main() -> None:
         if wanted is not None and (not piece.isdigit() or int(piece) not in wanted):
             continue
         dest_dir = out_root / piece
-        pages, note = upscale_pdf(pdf, dest_dir / pdf.name, args.dpi)
+        if args.spacing:
+            pages, note = enlarge_pdf(pdf, dest_dir / pdf.name, args.spacing, args.method)
+        else:
+            pages, note = upscale_pdf(pdf, dest_dir / pdf.name, args.dpi)
         for pattern in ("*.mid", "*.musicxml", "*.ly", "meta.json"):
             for found in pdf.parent.glob(pattern):
                 shutil.copy2(found, dest_dir / found.name)
