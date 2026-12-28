@@ -207,6 +207,23 @@
       <div class="loading"><span class="bar indeterminate" style="width:200px"><i></i></span>Opening the shared score…</div>
     </div>
   </div>
+{:else if libraryId}
+  <div class="page">
+    <header class="topbar">
+      <Brand />
+      <div class="topbar-right">
+        <span class={['server-status', reach]} aria-live="polite">
+          {reach === 'online' ? `Online · ${server ?? 'server'}` : 'Offline'}
+        </span>
+        <ThemePicker />
+      </div>
+    </header>
+    <div class="stage-wrap">
+      <div class="loading" role="status">
+        <span class="bar indeterminate" style="width:220px"><i></i></span>Opening the library score…
+      </div>
+    </div>
+  </div>
 {:else if jobId}
   {#key jobId}
     <JobView {jobId} initial={initial?.id === jobId ? initial : null} onleave={leave} />
