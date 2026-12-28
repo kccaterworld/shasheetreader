@@ -124,6 +124,12 @@
     only = only.includes(t) ? only.filter((x) => x !== t) : [...only, t];
   }
 
+  /** Clicking a score's tag narrows the list without toggling an existing filter off. */
+  function filterByTag(t: string) {
+    excluded = excluded.filter((x) => x !== t);
+    if (!only.includes(t)) only = [...only, t];
+  }
+
   function exclude(t: string) {
     only = only.filter((x) => x !== t);
     excluded = excluded.includes(t) ? excluded.filter((x) => x !== t) : [...excluded, t];
@@ -737,7 +743,10 @@
                     <td class="col-voicing">{voicingOf(entry)}</td>
                     <td class="col-tags">
                       <span class="tags">
-                        {#each otherTags(entry) as t (t)}<span class="chip small">{t}</span>{/each}
+                        {#each otherTags(entry) as t (t)}
+                          <button type="button" class={['chip', 'small', 'tag-chip', { on: only.includes(t) }]}
+                            onclick={() => filterByTag(t)} aria-label="Filter to scores tagged {t}" title="Filter to scores tagged {t}">{t}</button>
+                        {/each}
                         {#each pendingFor(entry.id) as pending (pending.kind + pending.tag)}
                           <span class={['chip', 'small', 'pending-tag', pending.kind]} title="Waiting for the owner: {pending.kind === 'add' ? 'add' : 'remove'} {pending.tag}">
                             {pending.tag} <small>pending</small>
@@ -1261,6 +1270,15 @@
   .chip.small {
     padding: 1px 8px;
     font-size: 12px;
+  }
+  .tag-chip {
+    color: var(--text);
+    cursor: pointer;
+  }
+  .tag-chip:hover,
+  .tag-chip:focus-visible {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .chip button {
     padding: 0 2px;
