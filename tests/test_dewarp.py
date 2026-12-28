@@ -6,14 +6,16 @@ import numpy as np
 import pymupdf
 import pytest
 
-from shasheetreader.omr.audiveris import prepare_pages
+from shasheetreader.omr.audiveris import ENLARGE_TO, MAX_SHEET_PIXELS, PIXEL_HEADROOM, prepare_pages
 from shasheetreader.omr.dewarp import (
     ink_mask,
     line_spacings,
+    render_gray,
     straighten_page,
     trace_staves,
     warp_of,
 )
+from shasheetreader.omr.scan_spacing import page_spacing
 
 W, H = 1600, 2200
 TOPS = [150, 470, 790, 1110, 1430, 1750]  # top lines at the page centre
@@ -169,6 +171,22 @@ def test_prepare_pages_replaces_only_bent_scans(tmp_path):
         [info] = out[0].get_image_info()
         assert (info["width"], info["height"]) == (W, H)  # one pixel per pixel at 200 DPI
         assert len(out[2].get_drawings()) == 30  # vector page copied as it was
+
+
+def test_prepare_pages_enlarges_scans_whose_staff_lines_are_too_close(tmp_path):
+    """The engine misreads staff lines under 10 pixels apart; enlarged, it reads them far better."""
+    pdf = _pdf_with([page(interlines=(8.0,) * 6), page()], tmp_path / "score.pdf")
+    dest = tmp_path / "out.pdf"
+    done = prepare_pages(pdf, dest, 200, scanned=[1, 2])
+    assert done.enlarged == [1] and done.straightened == []
+    factor = min(ENLARGE_TO / 8, (MAX_SHEET_PIXELS * PIXEL_HEADROOM / (W * H)) ** 0.5)
+    with pymupdf.open(dest) as out:
+        [info] = out[0].get_image_info()
+        assert (info["width"], info["height"]) == (round(W * factor), round(H * factor))
+        assert info["width"] * info["height"] <= MAX_SHEET_PIXELS
+        assert page_spacing(render_gray(out[0], 200 / 72)) == pytest.approx(8 * factor, rel=0.05)
+        [info] = out[1].get_image_info()
+        assert (info["width"], info["height"]) == (W, H)  # 20 pixels apart already: left alone
 
 
 def test_prepare_pages_writes_nothing_when_nothing_changes(tmp_path):

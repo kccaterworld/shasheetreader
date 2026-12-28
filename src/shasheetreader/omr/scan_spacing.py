@@ -8,6 +8,9 @@ is rendered at whatever resolution the engine asks for.
 Measured as the period at which darkness repeats down narrow vertical strips of the page: five
 evenly spaced lines dominate that, the strips are narrow enough that a crooked page's lines stay
 level in each, and counting runs of ink instead fails on blurred scans, whose lines break up.
+
+A page whose lines are too close is enlarged before reading (`enlarged`): resolution lost is not
+recovered, but the engine reads the same detail far better at a size it was made for.
 """
 
 from __future__ import annotations
@@ -83,3 +86,24 @@ def scan_spacing(pdf: Path, pages: list[int]) -> float | None:
             if (spacing := page_spacing(grey)) is not None:
                 found.append(spacing)
     return round(statistics.median(found), 1) if found else None
+
+
+def levels(image, size: tuple[int, int]):
+    """image resized to size (width, height), with its darkest print stretched to black and its
+    paper to white, as float32."""
+    import numpy as np
+    from PIL import Image
+
+    big = np.asarray(Image.fromarray(image).resize(size, Image.LANCZOS), dtype=np.float32)
+    ink, paper = np.percentile(big, 0.5), np.percentile(big, 75)
+    if paper - ink < 32:
+        return big.clip(0, 255)
+    return ((big - ink) * (255 / (paper - ink))).clip(0, 255)
+
+
+def enlarged(image, factor: float):
+    """A grey page enlarged by factor and cleaned up as `levels` does, as uint8."""
+    import numpy as np
+
+    h, w = image.shape
+    return np.rint(levels(image, (round(w * factor), round(h * factor)))).astype(np.uint8)

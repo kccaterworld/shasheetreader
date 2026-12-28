@@ -40,7 +40,8 @@ from shasheetreader.omr.base import (
 )
 from shasheetreader.omr.dewarp import render_gray, straighten_page
 from shasheetreader.omr.printed_tempo import restore_tempo
-from shasheetreader.omr.scan_spacing import scan_spacing
+from shasheetreader.omr.quality import FAIR_SPACING
+from shasheetreader.omr.scan_spacing import enlarged, page_spacing, scan_spacing
 
 _logger = logging.getLogger(__name__)
 
@@ -73,15 +74,53 @@ def fit_scale(page_sq_in: float, dpi: int) -> float:
     return min(1.0, (MAX_SHEET_PIXELS * PIXEL_HEADROOM / (page_sq_in * dpi**2)) ** 0.5)
 
 
+# A scan whose staff lines are under FAIR_SPACING pixels apart is enlarged until they are this
+# far apart. On the dev split's 150 DPI scans (lines about 8 pixels apart) that raised note F1
+# from 0.30 to 0.70; enlarging 200 DPI scans (about 11 apart) gained nothing, and the trained
+# enlarger did no better than plain resizing (eval/RESULTS.md, "Rating a score").
+ENLARGE_TO = 20.0
+
+
 @dataclass
 class Prepared:
     """What prepare_pages changed: 1-based page numbers."""
 
     shrunk: list[int] = field(default_factory=list)
     straightened: list[int] = field(default_factory=list)
+    enlarged: list[int] = field(default_factory=list)
 
     def __bool__(self) -> bool:
-        return bool(self.shrunk or self.straightened)
+        return bool(self.shrunk or self.straightened or self.enlarged)
+
+
+def native_zoom(page: pymupdf.Page) -> float | None:
+    """The zoom that renders a scanned page at its biggest image's own resolution."""
+    images = page.get_images(full=True)
+    if not images:
+        return None
+    xref, _, w, h = max(images, key=lambda i: i[2] * i[3])[:4]
+    rects = page.get_image_rects(xref)
+    if not rects or rects[0].is_empty:
+        return None
+    return max(w, h) / max(rects[0].width, rects[0].height)
+
+
+def scan_image(page: pymupdf.Page, zoom: float) -> tuple:
+    """A scanned page as grey pixels to read, and whether it was enlarged.
+
+    Rendered at zoom, as the engine would render it, unless its staff lines sit under
+    FAIR_SPACING pixels apart in the scan's own pixels: then the scan's own pixels are enlarged
+    until they sit ENLARGE_TO apart, within the engine's pixel limit."""
+    native = native_zoom(page)
+    if native:
+        small = render_gray(page, native)
+        spacing = page_spacing(small)
+        if spacing is not None and spacing < FAIR_SPACING:
+            h, w = small.shape
+            factor = min(ENLARGE_TO / spacing, (MAX_SHEET_PIXELS * PIXEL_HEADROOM / (w * h)) ** 0.5)
+            if factor > 1:
+                return enlarged(small, factor), True
+    return render_gray(page, zoom), False
 
 
 def prepare_pages(
@@ -93,10 +132,10 @@ def prepare_pages(
 ) -> Prepared:
     """Write pdf to dest as Audiveris should read it, and say what changed.
 
-    A page too large to render at dpi is shrunk to fit. A scanned page whose staves bend, or
-    whose barlines slant, is replaced by a straightened image of it, at the size Audiveris would
-    render it (a little wider if squaring it up needed the room). Other pages are copied
-    untouched.
+    A page too large to render at dpi is shrunk to fit. A scanned page whose staff lines are too
+    close is enlarged (`scan_image`). A scanned page whose staves bend, or whose barlines slant,
+    is replaced by a straightened image of it, at the size Audiveris would render it (a little
+    wider if squaring it up needed the room). Other pages are copied untouched.
     """
     done = Prepared()
     with pymupdf.open(pdf) as src, pymupdf.open() as out:
@@ -106,15 +145,18 @@ def prepare_pages(
             scale = fit_scale(page.rect.width * page.rect.height / 72**2, dpi)
             size = pymupdf.Rect(0, 0, page.rect.width * scale, page.rect.height * scale)
             if number in scanned:
-                image = render_gray(page, dpi * scale / 72)
+                image, bigger = scan_image(page, dpi * scale / 72)
                 straight, warp = straighten_page(image)
-                if warp.changed:
+                if warp.changed or bigger:
                     h, w = straight.shape
                     pix = pymupdf.Pixmap(pymupdf.csGRAY, w, h, straight.tobytes(), 0)
                     # Exactly one image pixel per rendered pixel at dpi.
                     new = out.new_page(width=w * 72 / dpi, height=h * 72 / dpi)
                     new.insert_image(new.rect, pixmap=pix)
-                    done.straightened.append(number)
+                    if bigger:
+                        done.enlarged.append(number)
+                    if warp.changed:
+                        done.straightened.append(number)
                     continue
             if scale >= 1:
                 out.insert_pdf(src, from_page=number - 1, to_page=number - 1)
@@ -611,9 +653,9 @@ class AudiverisBackend:
     def _prepared(
         self, pdf: Path, info: PdfInfo, workdir: Path, progress: Progress | None
     ) -> tuple[Path, list[OmrWarning]]:
-        """The PDF to read: pdf itself, or a copy with oversized pages shrunk to fit and warped
-        scans straightened. The copy keeps pdf's name, so Audiveris names its output files the
-        same either way."""
+        """The PDF to read: pdf itself, or a copy with oversized pages shrunk to fit, small scans
+        enlarged and warped scans straightened. The copy keeps pdf's name, so Audiveris names its
+        output files the same either way."""
         dpi = int(self.constants.get(PDF_RESOLUTION, 300))
         if fit_scale(info.largest_page_sq_in, dpi) >= 1 and not info.scanned_pages:
             return pdf, []
@@ -632,6 +674,9 @@ class AudiverisBackend:
         if done.straightened:
             pages = ", ".join(map(str, done.straightened))
             notes.append(f"bent or slanted page(s) {pages} straightened")
+        if done.enlarged:
+            pages = ", ".join(map(str, done.enlarged))
+            notes.append(f"low-resolution page(s) {pages} enlarged before reading")
         warnings = [OmrWarning(WarningKind.ENGINE_WARNING, n) for n in notes]
         return (source if done else pdf), warnings
 

@@ -22,6 +22,7 @@ from shasheetreader.omr.audiveris import (
     PIXEL_HEADROOM,
 )
 from shasheetreader.omr.base import OmrResult, OmrWarning, WarningKind
+from shasheetreader.omr.scan_spacing import levels as _levels
 from shasheetreader.video import enlarger
 from shasheetreader.video.frames import VideoError, VideoInfo, probe
 from shasheetreader.video.pages import Page, find_pages
@@ -127,15 +128,6 @@ def enlarge(
 
 def _grey(image: np.ndarray) -> np.ndarray:
     return np.rint(image).astype(np.uint8)
-
-
-def _levels(image: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-    """The image resized, with its darkest print stretched to black and its paper to white."""
-    big = np.asarray(Image.fromarray(image).resize(size, Image.LANCZOS), dtype=np.float32)
-    ink, paper = np.percentile(big, 0.5), np.percentile(big, 75)
-    if paper - ink < 32:
-        return big.clip(0, 255)
-    return ((big - ink) * (255 / (paper - ink))).clip(0, 255)
 
 
 def _music(
