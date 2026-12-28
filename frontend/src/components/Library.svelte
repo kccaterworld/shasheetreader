@@ -1241,17 +1241,21 @@
     padding-top: 9px;
   }
   .col-title {
-    width: 32%;
+    width: 27%;
   }
   .col-composer,
   .col-arranger {
-    width: 15%;
+    width: 13%;
   }
-  .col-changed {
+  .col-tags {
+    width: 19%;
+  }
+  /* As narrow as their headings, whatever the rows shown: a long date or voicing wraps rather
+     than widen the column, so Tags keeps the same room with or without a filter. */
+  .col-changed,
+  .col-voicing {
     width: 1%;
-    white-space: nowrap;
   }
-  .col-voicing,
   .col-reading {
     width: 1%;
     white-space: nowrap;
