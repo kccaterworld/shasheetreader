@@ -757,6 +757,60 @@ should come before more training. Parts that disagree on the length of a pickup 
 settled by the shortest, since blur loses flags far more often than it adds them; not tried.
 `make_videos.py pages` takes `--model` and `--whole-page` to repeat these comparisons.
 
+## Rating a score (2026-12-28)
+
+The chorus library now shows how well each score was likely read, so singers know which to check
+before rehearsal. The grade comes from what decides accuracy, not from the result, which nothing
+can check without the original (`omr/quality.py`): MusicXML and MIDI are **digital**, a typeset
+PDF is **good**, a scan is **fair**, and a scan whose staff lines sit under 10 pixels apart, or a
+score video, is **poor**. A page the engine fails on lowers the grade a step.
+
+**Staff spacing.** Resolution is what a scan's accuracy follows ("What the damage actually is",
+above), and the spacing between staff lines measures it in the units the engine cares about.
+`omr/scan_spacing.py` finds it as the period at which darkness repeats down 40 narrow strips of
+the page; counting runs of ink failed on blurred scans, whose lines break up (it gave 119 pixels
+on Time's phone photos). The median over up to five scanned pages is kept with the result.
+
+**Where fair ends.** Two more damage profiles (`degrade_scans.py`) put the dev split's pieces at
+lower resolutions with the "medium" damage, and set the boundary:
+
+| run | DPI | staff spacing (median) | onset+pitch F1 |
+| --- | --- | --- | --- |
+| `dev-scan-medium` | 300 | 16.0 | 0.803 |
+| `dev-scan-medium200` | 200 | 10.7 | 0.737 |
+| `dev-scan-medium150` | 150 | 7.9 | 0.301 |
+
+Accuracy holds to about 10 pixels and falls apart below, so fair starts at 10. Of the library's
+83 scores this rates 50 good, 27 fair and 6 poor (Time, Viva La Vida, goldenhour, Can't Sleep,
+Winter Wonderland, and Ndikhokhele Bawo, which lost a page).
+
+**What good means.** Five typeset choir PDFs with their MuseScore originals as ground truth (run
+`musescore-1`; `eval/corpus/real/musescore/`, not committed) scored 0.934 onset+pitch F1
+(0.868-0.994) but only 0.630 lyric accuracy (0.504-0.741). `eval/singer_report.py` scores each
+singer: the notes are mostly right, but in River from bar 14 and God Rest Ye from bar 68 a bar
+read a beat long shifts everything after it, and words per singer ranged from 0.07 to 0.88.
+Hence good's note: "the notes are usually right, but check the words".
+
+**Enlarging poor scans.** A 150 DPI scan holds less detail than the engine needs, but the engine
+also reads the detail it has far worse at that size. Enlarged before reading
+(`upscale_scans.py --spacing 20`) to 20 pixels between staff lines:
+
+| scans | as scanned | resized (Lanczos, paper made white) | the video enlarger |
+| --- | --- | --- | --- |
+| 150 DPI (7.9) | 0.301 | 0.697 | 0.661 |
+| 200 DPI (10.7) | 0.737 | 0.715 | 0.715 |
+
+The video enlarger was trained on blur from video compression, not scan damage, and did no
+better than resizing; at 200 DPI the pages were too large for it to run at all, so both columns
+are the same resize. The reader now enlarges any scanned page whose staff lines sit under 10
+pixels apart to 20 apart, by resizing, before reading it (`omr/audiveris.py`, `scan_image`).
+Read that way, through the reader itself, the 150 DPI scans scored AUTO_F1 (run
+`dev-scan-medium150-auto`). The grade still says poor: resizing recovers what the engine
+missed, not what the scan lost.
+
+Not fixed: Time's pages 13 and 19 crash the engine (a NullPointerException in `StackRhythm`)
+at any size, and reading them a system at a time rescued only the top systems, badly.
+
 ## Training Audiveris's classifier (2026-10-18)
 
 Findings from building the training pipeline, since the spec assumed otherwise:

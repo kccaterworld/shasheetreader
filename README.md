@@ -349,8 +349,10 @@ rather than from the result, which nothing can check without the original
 | Fair | A scan whose staff lines are 10 or more pixels apart | Some wrong notes and words. |
 | Poor | A scan with staff lines closer than that, or a score video | Many wrong notes, rhythms and words. |
 
-A page the engine fails on lowers the grade a step, and the note says how many are missing. For
-a scan, a better copy helps more than anything else: scan at 300-400 DPI.
+A page the engine fails on lowers the grade a step, and the note says how many are missing. A
+scanned page with staff lines under 10 pixels apart is enlarged before it is read, which more
+than doubles how many of its notes come out right, but it stays poor: a better copy helps more
+than anything else, so scan at 300-400 DPI.
 
 ### Diagnostics CLI
 
