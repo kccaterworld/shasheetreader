@@ -155,7 +155,7 @@ dialog.report::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(3px
 .page .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; }
 .stage-wrap { display: grid; place-items: center; padding: 48px 20px; }
 .tabs { display: flex; justify-content: center; gap: 6px; margin: 0 20px; }
-.page .topbar > .tabs { flex: 1; }
+.page .topbar > .tabs { flex: 1; justify-content: flex-start; }
 .tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
   padding: 10px 18px; font-weight: 600; }
 .tabs button:hover { color: var(--text); }
