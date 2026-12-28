@@ -23,6 +23,7 @@ dependencies = [
 [project.scripts]
 shasheetreader = "shasheetreader.convert_cli:main"
 shasheetreader-omr = "shasheetreader.cli:main"
+shasheetreader-library = "shasheetreader.library_upload:main"
 shasheetreader-reports = "shasheetreader.diagnostics.cli:main"
 shasheetreader-train = "shasheetreader.training.cli:main"
 shasheetreader-web = "shasheetreader.web.server:main"

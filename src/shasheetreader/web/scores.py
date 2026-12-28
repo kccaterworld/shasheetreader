@@ -51,13 +51,19 @@ def is_midi(path: Path) -> bool:
     return path.suffix.lower() in MIDI_SUFFIXES
 
 
+def musicxml_of(path: Path) -> bytes:
+    """A MusicXML file's score, as plain MusicXML (unpacked if it came compressed), refused when
+    it has no music in it. The file itself is left alone."""
+    data = musicxml_bytes(path)
+    if parse_musicxml(data).find("part/measure") is None:
+        raise MusicXmlError("This MusicXML file has no music in it.")
+    return data
+
+
 def check_musicxml(upload: Path, dest: Path) -> Path:
     """Upload-time check of MusicXML: a score with music in it. Written to `dest` as plain
     MusicXML, unpacked if it came compressed, for the pipeline and the page's engraver."""
-    data = musicxml_bytes(upload)
-    if parse_musicxml(data).find("part/measure") is None:
-        raise MusicXmlError("This MusicXML file has no music in it.")
-    dest.write_bytes(data)
+    dest.write_bytes(musicxml_of(upload))
     upload.unlink()
     return dest
 

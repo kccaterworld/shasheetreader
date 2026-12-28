@@ -12,6 +12,7 @@ uv run shasheetreader score.pdf --out out/ --written --tempo 84
 uv run shasheetreader score.mp4 --out out/          # a video showing the score page by page
 uv run shasheetreader score.musicxml --out out/     # skip OMR
 uv run shasheetreader-web                           # the web API on http://127.0.0.1:8000
+uv run shasheetreader-library scores/ --tag Spring  # add a file or folder to the chorus library
 ```
 
 **Status:** Milestones 1-3 done: OMR (Audiveris, with post-processing repairs), error reporting
@@ -304,6 +305,31 @@ which pings the owner on Discord. With an optional Discord app, those pings carr
 Reject buttons, and a `/library` command lists, searches, counts and changes the library from
 Discord. Each new score pings Discord and emails the owner too. The same function opens shared links while no computer is on. Setup:
 [deploy/self-hosting.md](deploy/self-hosting.md#the-chorus-library-once).
+
+#### Adding scores from your computer
+
+`shasheetreader-library` adds a file, or every PDF, score video, MusicXML and MIDI file in a
+folder and the folders inside it, as if each had been read on the page. PDFs and videos are read
+here, by Audiveris, so it needs the same setup as the server. It reads `SUPABASE_URL`,
+`SUPABASE_PUBLISHABLE_KEY`, `LIBRARY_ADMIN_CODE` and `LIBRARY_CODE` from `.env`; with the owner's
+code, scores go in straight away and nobody is pinged.
+
+```bash
+uv run shasheetreader-library "Ave Maria.pdf" --title "Ave Maria (Biebl)"
+uv run shasheetreader-library scores/ --dry-run        # read everything, show what would happen
+uv run shasheetreader-library scores/ --tag "Spring 2027" --jobs 2
+```
+
+Each score is tagged with every `--tag`, the folders it sits in below the one given (so
+`scores/Hadestown/Wait for Me.pdf` gets "Hadestown"; `--no-folder-tags` turns this off), and what
+the score shows: its voicing (SATB, SSAA, SSA, TTBB, TTB, SAB) from its title or part names,
+"Christmas" from its title, and "Classical" from its composer or a title such as Requiem
+(`--no-auto-tags` turns these off). A tag the library already has keeps the library's spelling.
+Files added before are remembered by their contents, in
+`~/.cache/shasheetreader/library-uploads.json`, and not read again, though new tags are still
+added; `--again` reads them anyway. Problems are emailed and pinged as the server's are (see
+[Error reporting](#error-reporting)): a reading that fails, or one with warnings worth a look,
+whose score is still added. `--no-reports` turns that off, and a dry run sends nothing.
 
 ### Diagnostics CLI
 
